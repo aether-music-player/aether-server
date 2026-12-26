@@ -42,6 +42,48 @@ func (h *TagsHandler) Routes(r *mux.Router) {
 	r.Path("/metadata/tracks/raw-tags").Methods(http.MethodPost).HandlerFunc(h.rawTags)
 	r.Path("/metadata/tracks").Methods(http.MethodGet).HandlerFunc(h.tracks)
 	r.Path("/metadata/tracks").Methods(http.MethodPut).HandlerFunc(h.updateTracks)
+	r.Path("/metadata/reindex").Methods(http.MethodPost).HandlerFunc(h.reindex)
+}
+
+// reindexRequest is the body of POST /metadata/reindex: the files an edit
+// session wrote with defer_reindex, folder-relative like the write endpoints.
+type reindexRequest struct {
+	ScanFolder string   `json:"scan_folder"`
+	Paths      []string `json:"paths"`
+}
+
+// reindex queues one background re-index for files written with
+// defer_reindex, so an edit session costs one task instead of one per save.
+// Validation matches updateTracks: same selection cap and path confinement.
+func (h *TagsHandler) reindex(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxSelectionBodyBytes)
+	var body reindexRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		return
+	}
+	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, h.Problems)
+	if !ok {
+		return
+	}
+	resolved := make([]string, 0, len(body.Paths))
+	for _, p := range body.Paths {
+		abs, err := metadataedit.ResolveInRoot(folder.Path, p)
+		if err != nil {
+			h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", err.Error())
+			return
+		}
+		resolved = append(resolved, abs)
+	}
+	out := map[string]any{}
+	rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, resolved)
+	if rx != nil {
+		out["reindex"] = rx
+	}
+	if failed {
+		out["reindex_failed"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 type folderDTO struct {
@@ -160,6 +202,9 @@ type updateRequest struct {
 	ScanFolder string   `json:"scan_folder"`
 	Paths      []string `json:"paths"`
 	Fields     fields   `json:"fields"`
+	// DeferReindex skips the per-write re-index: the client queues one for the
+	// whole edit session through POST /metadata/reindex.
+	DeferReindex bool `json:"defer_reindex,omitempty"`
 }
 
 type fields struct {
@@ -328,12 +373,14 @@ func (h *TagsHandler) updateTracks(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"results": results}
 	// Only the files that were actually written need re-indexing; enqueueReindex
 	// returns nothing for an empty list, so an all-failed batch carries no reindex.
-	rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, written)
-	if rx != nil {
-		out["reindex"] = rx
-	}
-	if failed {
-		out["reindex_failed"] = true
+	if !body.DeferReindex {
+		rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, written)
+		if rx != nil {
+			out["reindex"] = rx
+		}
+		if failed {
+			out["reindex_failed"] = true
+		}
 	}
 	// A partial write of an album-identity edit leaves the album inconsistent on
 	// disk: the files that wrote carry the new identity, the ones that failed

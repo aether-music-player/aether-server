@@ -471,6 +471,40 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /metadata/reindex:
+    post:
+      operationId: reindexTracks
+      summary: Queue one re-index for files written with `defer_reindex`.
+      description: >
+        An edit session writes every file with `defer_reindex: true` on
+        `updateTracks` and calls this once at the end with all the written
+        paths, so a save costs one background task, not one per request.
+        Validation matches `updateTracks`: a path outside the scan folder
+        root answers 400, an unconfigured scan folder 404, and a `paths`
+        list over `maxSelectionPaths` (50) answers 422 `ValidationProblem`.
+      tags: [metadata-browse]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReindexRequest' }
+      responses:
+        '200':
+          description: >
+            `reindex` references the queued job (poll it via
+            `listTaskExecutions`). It is absent when the task runner is
+            disabled and when the job could not be queued (queue full); in
+            that last case the response carries `reindex_failed: true`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReindexResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
   /metadata/capabilities:
     get:
       operationId: getMetadataCapabilities
@@ -2863,7 +2897,38 @@ components:
             `maxSelectionPaths` (50) as the picture-selection endpoints — an
             oversized selection answers 422, itemising `/paths`.
         fields: { $ref: '#/components/schemas/UpdateTracksFields' }
+        defer_reindex:
+          type: boolean
+          description: >
+            When true the write queues no re-index and the response carries
+            neither `reindex` nor `reindex_failed`; the client queues one for
+            the whole edit session through `reindexTracks`.
       required: [scan_folder, paths, fields]
+
+    ReindexRequest:
+      type: object
+      properties:
+        scan_folder: { type: string, minLength: 1 }
+        paths:
+          type: array
+          items: { type: string }
+          minItems: 1
+          maxItems: 50
+          description: >
+            Written track paths, folder-relative, as sent to the write
+            endpoints. Capped at `maxSelectionPaths` (50); an oversized
+            list answers 422, itemising `/paths`.
+      required: [scan_folder, paths]
+
+    ReindexResponse:
+      type: object
+      properties:
+        reindex: { $ref: '#/components/schemas/ReindexRef' }
+        reindex_failed:
+          type: boolean
+          description: >
+            true when the re-index could not be queued; the index catches up
+            on the next scan. Absent otherwise.
 
     UpdateTracksResult:
       type: object

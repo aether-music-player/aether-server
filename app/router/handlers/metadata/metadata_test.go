@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -951,5 +952,112 @@ func TestUpdateTracks_NoReindexerOmitsTheField(t *testing.T) {
 	}
 	if bytes.Contains(w.Body.Bytes(), []byte(`"reindex"`)) {
 		t.Fatalf("expected no reindex field without a reindexer: %s", w.Body.String())
+	}
+}
+
+// postReindex posts a body to the reindex endpoint.
+func postReindex(r *mux.Router, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/metadata/reindex", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+// A deferred write touches the file but queues nothing: the client sends one
+// reindex request at the end of its edit session.
+func TestUpdateTracksDeferReindexQueuesNothing(t *testing.T) {
+	rx := &fakeReindexer{}
+	r, folder := reindexTestHandler(t, rx)
+	body := `{"scan_folder": "` + folder.Name + `", "paths": ["ok.flac"], "fields": {"title": "T"}, "defer_reindex": true}`
+	req := httptest.NewRequest("PUT", "/metadata/tracks", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp reindexResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 1 || !resp.Results[0].OK {
+		t.Fatalf("expected the write to succeed: %s", w.Body.String())
+	}
+	if len(rx.calls) != 0 {
+		t.Fatalf("expected no reindex call, got %v", rx.calls)
+	}
+	if resp.Reindex != nil || resp.ReindexFailed {
+		t.Fatalf("expected neither reindex nor reindex_failed: %s", w.Body.String())
+	}
+}
+
+func TestReindexEndpointQueuesResolvedPaths(t *testing.T) {
+	rx := &fakeReindexer{}
+	r, folder := reindexTestHandler(t, rx)
+	w := postReindex(r, `{"scan_folder": "`+folder.Name+`", "paths": ["ok.flac"]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(rx.calls) != 1 || len(rx.calls[0]) != 1 || rx.calls[0][0] != filepath.Join(folder.Path, "ok.flac") {
+		t.Fatalf("unexpected reindex calls: %v", rx.calls)
+	}
+	if rx.folders[0] != folder.Name {
+		t.Fatalf("expected scan folder %q, got %q", folder.Name, rx.folders[0])
+	}
+	var resp reindexResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reindex == nil || resp.Reindex.ExecutionID != "exec-1" {
+		t.Fatalf("expected execution id exec-1, got %+v", resp.Reindex)
+	}
+}
+
+func TestReindexEndpointRejectsEscapingPath(t *testing.T) {
+	rx := &fakeReindexer{}
+	r, folder := reindexTestHandler(t, rx)
+	w := postReindex(r, `{"scan_folder": "`+folder.Name+`", "paths": ["../x.flac"]}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(rx.calls) != 0 {
+		t.Fatalf("expected no reindex call, got %v", rx.calls)
+	}
+}
+
+func TestReindexEndpointRejectsOverCap(t *testing.T) {
+	rx := &fakeReindexer{}
+	r, folder := reindexTestHandler(t, rx)
+	paths := make([]string, 51)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("%d.flac", i)
+	}
+	b, err := json.Marshal(map[string]any{"scan_folder": folder.Name, "paths": paths})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := postReindex(r, string(b))
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(rx.calls) != 0 {
+		t.Fatalf("expected no reindex call, got %v", rx.calls)
+	}
+}
+
+func TestReindexEndpointReportsFailed(t *testing.T) {
+	rx := &fakeReindexer{err: errors.New("TaskQueue full")}
+	r, folder := reindexTestHandler(t, rx)
+	w := postReindex(r, `{"scan_folder": "`+folder.Name+`", "paths": ["ok.flac"]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp reindexResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reindex != nil || !resp.ReindexFailed {
+		t.Fatalf("expected reindex_failed and no reference: %s", w.Body.String())
 	}
 }
