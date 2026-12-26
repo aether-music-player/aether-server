@@ -492,9 +492,7 @@ paths:
         '200':
           description: >
             `reindex` references the queued job (poll it via
-            `listTaskExecutions`). It is absent when the task runner is
-            disabled and when the job could not be queued (queue full); in
-            that last case the response carries `reindex_failed: true`.
+            `listTaskExecutions`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ReindexResponse' }
@@ -503,7 +501,15 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '429':
+          description: >
+            The task queue is full (`queue_full`); nothing was queued. Retry
+            later; the next scheduled scan reconciles the written files.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
         '500': { $ref: '#/components/responses/InternalServerError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /metadata/capabilities:
     get:
@@ -2922,13 +2928,13 @@ components:
 
     ReindexResponse:
       type: object
+      description: >
+        The queued re-index job. A failure to queue is a problem+json
+        rejection (429 `queue_full`, 500, or 503 when re-indexing is
+        disabled), never a 200.
       properties:
         reindex: { $ref: '#/components/schemas/ReindexRef' }
-        reindex_failed:
-          type: boolean
-          description: >
-            true when the re-index could not be queued; the index catches up
-            on the next scan. Absent otherwise.
+      required: [reindex]
 
     UpdateTracksResult:
       type: object

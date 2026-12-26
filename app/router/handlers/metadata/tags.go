@@ -2,12 +2,14 @@ package metadata
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/internal/tags"
+	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/gorilla/mux"
 )
@@ -56,6 +58,10 @@ type reindexRequest struct {
 // defer_reindex, so an edit session costs one task instead of one per save.
 // Validation matches updateTracks: same selection cap and path confinement.
 func (h *TagsHandler) reindex(w http.ResponseWriter, r *http.Request) {
+	if h.Reindex == nil {
+		h.Problems.Write(w, r, http.StatusServiceUnavailable, "unavailable", "Re-indexing is disabled on this server.")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxSelectionBodyBytes)
 	var body reindexRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -75,15 +81,20 @@ func (h *TagsHandler) reindex(w http.ResponseWriter, r *http.Request) {
 		}
 		resolved = append(resolved, abs)
 	}
-	out := map[string]any{}
-	rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, resolved)
-	if rx != nil {
-		out["reindex"] = rx
+	// Unlike the write endpoints, queueing is this request's only action, so a
+	// failure to queue is a rejection, not a flag on a 200 (the writes' reindex
+	// is a side effect of a write that already landed). Same mapping as
+	// triggerTask in the tasks handler.
+	id, err := h.Reindex.EnqueueReindex(r.Context(), folder.Name, resolved)
+	if errors.Is(err, taskrunner.ErrQueueFull) {
+		h.Problems.Write(w, r, http.StatusTooManyRequests, "queue_full", "Task queue is full. Try again later.")
+		return
 	}
-	if failed {
-		out["reindex_failed"] = true
+	if err != nil || id == "" {
+		h.Problems.Write(w, r, http.StatusInternalServerError, "internal", "Failed to queue the re-index.")
+		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, map[string]any{"reindex": reindexRef{ExecutionID: id}})
 }
 
 type folderDTO struct {

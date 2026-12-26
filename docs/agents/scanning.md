@@ -234,11 +234,15 @@ over `taskrunner.Enqueue` and `Runner.TaskStatus`.
 
 **One reindex per save.** `PUT /metadata/tracks` accepts `defer_reindex: true`
 to skip its own reindex; the client then calls `POST /metadata/reindex`
-(`{scan_folder, paths}` → `{reindex?, reindex_failed?}`, paths folder-relative
+(`{scan_folder, paths}` → `{reindex: {execution_id}}`, paths folder-relative
 and resolved in the root like the write endpoints) once for the whole session.
-The SPA (`useEditSession.ts`) writes every tag batch with `defer_reindex`, then
-sends the written paths in chunks of 50; a chunk that fails to enqueue, by
-`reindex_failed` or transport error, surfaces as a "not confirmed" warning.
+Queueing is that request's only action, so a failure is a problem+json
+rejection, not a flag: 429 `queue_full` (`taskrunner.ErrQueueFull`, as in
+`triggerTask`), 500 `internal` (any other error or an empty id), 503
+`unavailable` (re-indexing disabled). The SPA (`useEditSession.ts`) writes every
+tag batch with `defer_reindex`, then sends the written paths in chunks of 50; a
+chunk whose request is rejected (any of the above, or a transport error)
+surfaces as a "not confirmed" warning.
 
 The SPA polls the enqueued job instead of trusting the write to mean "the
 index is current" — a guarantee the old synchronous call gave for free and

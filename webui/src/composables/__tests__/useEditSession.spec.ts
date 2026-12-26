@@ -359,7 +359,7 @@ describe('picture staging', () => {
         updateTracksSpy.mockReset()
         updateTracksSpy.mockResolvedValue({ results: [{ path: 'album/a.mp3', ok: true }] })
         reindexTracksSpy.mockReset()
-        reindexTracksSpy.mockResolvedValue({})
+        reindexTracksSpy.mockResolvedValue({ reindex: { execution_id: 'r-default' } })
         applyPictureSpy.mockReset()
         applyPictureSpy.mockResolvedValue({ ok: true, slot: 'folder', type: 'Back Cover' })
         deletePictureSpy.mockReset()
@@ -582,7 +582,7 @@ describe('picture staging', () => {
         const paths = Array.from({ length: 50 }, (_, i) => `album/${i}.mp3`)
         const session = mkSession(paths.map((path) => mkTrack({ path })))
         updateTracksSpy.mockImplementation(async (body: { paths: string[] }) => okRows(body.paths))
-        reindexTracksSpy.mockResolvedValue({ reindex_failed: true })
+        reindexTracksSpy.mockRejectedValue(new Error('429 queue_full'))
         session.stageField(paths, 'title', 'Same')
         await session.save()
         expect(reindexWarnings()).toEqual([
@@ -610,7 +610,7 @@ describe('picture staging', () => {
 
     it('save warns when the reindex could not be queued', async () => {
         const session = mkSession()
-        reindexTracksSpy.mockResolvedValue({ reindex_failed: true })
+        reindexTracksSpy.mockRejectedValue(new Error('429 queue_full'))
         session.stageField(['album/a.mp3'], 'title', 'New')
         await session.save()
         expect(reindexWarnings()).toEqual([

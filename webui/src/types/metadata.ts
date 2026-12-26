@@ -282,9 +282,10 @@ export interface ReindexRequest {
     paths: string[]
 }
 
+// A failure to queue is a problem+json rejection (429/500/503), so a resolved
+// response always carries the job.
 export interface ReindexResponse {
-    reindex?: ReindexRef
-    reindex_failed?: boolean
+    reindex: ReindexRef
 }
 
 // A reference to a reindex execution that the server is running after a write.

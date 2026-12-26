@@ -964,11 +964,11 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                 const chunk = written.slice(i, i + REINDEX_CHUNK)
                 try {
                     const queued = await reindexTracks({ scan_folder: folder, paths: chunk })
-                    if (queued.reindex) executionIds.push(queued.reindex.execution_id)
-                    // Count tracks, not requests, so the warning reads true.
-                    if (queued.reindex_failed) notQueued += chunk.length
+                    executionIds.push(queued.reindex.execution_id)
                 } catch {
-                    // The tags are on disk; only the index is behind.
+                    // The tags are on disk; only the index is behind. A rejected
+                    // request (queue full, reindexing off) lands here too. Count
+                    // tracks, not requests, so the warning reads true.
                     notQueued += chunk.length
                 }
             }
