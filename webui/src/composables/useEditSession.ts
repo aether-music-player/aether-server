@@ -8,7 +8,7 @@ import {
     useDeletePicture
 } from '@/composables/useMetadataEditor'
 import { pollReindex } from '@/composables/useReindexPolling'
-import { applyArtistImage, deleteArtistImage } from '@/lib/api/Metadata'
+import { applyArtistImage, deleteArtistImage, reindexTracks } from '@/lib/api/Metadata'
 import { albumKey, dirOf } from '@/lib/albumIdentity'
 import { apiErrorMessage } from '@/lib/apiError'
 import type {
@@ -699,11 +699,16 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
 
     // ----- Save -----
 
+    // The server accepts at most this many paths per reindex request.
+    const REINDEX_CHUNK = 50
+
     // One savePictures run: whether every staged op was written, plus every
     // reindex job any of them enqueued (save() polls them all in one batch).
     interface SavePicturesOutcome {
         ok: boolean
         executionIds: string[]
+        // How many writes reported the server could not queue their reindex.
+        notQueued: number
         // Whether any op reached disk. save() owns the one post-write cache
         // invalidation, so each step reports whether it wrote.
         wrote: boolean
@@ -722,15 +727,16 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
     async function savePictures(): Promise<SavePicturesOutcome> {
         const folder = scanFolder()
         if (folder === null) {
-            return { ok: pictures.value.size === 0, executionIds: [], wrote: false }
+            return { ok: pictures.value.size === 0, executionIds: [], notQueued: 0, wrote: false }
         }
         let wrote = false
+        let notQueued = 0
         const executionIds: string[] = []
         for (const [key, entry] of pictures.value) {
             for (const [type, slots] of entry.ops) {
                 for (const [slot, op] of [...slots]) {
                     try {
-                        let out: { reindex?: ReindexRef } | undefined
+                        let out: { reindex?: ReindexRef; reindex_failed?: boolean } | undefined
                         if (op.kind === 'set') {
                             const form = new FormData()
                             form.append('scan_folder', folder)
@@ -753,19 +759,20 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                             })
                         }
                         if (out?.reindex) executionIds.push(out.reindex.execution_id)
+                        if (out?.reindex_failed) notQueued++
                         releaseOpPreview(op)
                         slots.delete(slot)
                         wrote = true
                     } catch {
                         if (wrote) picturesSavedAt.value = Date.now()
-                        return { ok: false, executionIds, wrote }
+                        return { ok: false, executionIds, notQueued, wrote }
                     }
                 }
             }
             prunePictureEntry(key)
         }
         if (wrote) picturesSavedAt.value = Date.now()
-        return { ok: true, executionIds, wrote }
+        return { ok: true, executionIds, notQueued, wrote }
     }
 
     // saveArtistImages persists staged artist-folder image ops (writes and
@@ -778,13 +785,14 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
     async function saveArtistImages(): Promise<SavePicturesOutcome> {
         const folder = scanFolder()
         if (folder === null) {
-            return { ok: artistImages.value.size === 0, executionIds: [], wrote: false }
+            return { ok: artistImages.value.size === 0, executionIds: [], notQueued: 0, wrote: false }
         }
         let wrote = false
+        let notQueued = 0
         const executionIds: string[] = []
         for (const [folderPath, op] of [...artistImages.value]) {
             try {
-                let out: { reindex?: ReindexRef } | undefined
+                let out: { reindex?: ReindexRef; reindex_failed?: boolean } | undefined
                 if (op.kind === 'set') {
                     const form = new FormData()
                     form.append('scan_folder', folder)
@@ -799,6 +807,7 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                     out = await deleteArtistImage(folder, folderPath)
                 }
                 if (out?.reindex) executionIds.push(out.reindex.execution_id)
+                if (out?.reindex_failed) notQueued++
                 releaseArtistOpPreview(op)
                 artistImages.value.delete(folderPath)
                 wrote = true
@@ -815,19 +824,20 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                     life: 8000
                 })
                 if (wrote) picturesSavedAt.value = Date.now()
-                return { ok: false, executionIds, wrote }
+                return { ok: false, executionIds, notQueued, wrote }
             }
         }
         if (wrote) picturesSavedAt.value = Date.now()
-        return { ok: true, executionIds, wrote }
+        return { ok: true, executionIds, notQueued, wrote }
     }
 
     // reportReindexFailure warns that some writes landed on disk but their
     // re-index did not complete (as polled, in one batch, from every
     // execution id the save collected — pictures, artist images and tag
-    // batches alike).
-    function reportReindexFailure(result: { failed: number; pending: number }) {
-        const unconfirmed = result.failed + result.pending
+    // batches alike). notQueued counts the writes whose reindex the server could
+    // not queue at all (no execution to poll): they are unconfirmed too.
+    function reportReindexFailure(result: { failed: number; pending: number }, notQueued = 0) {
+        const unconfirmed = result.failed + result.pending + notQueued
         if (unconfirmed === 0) return
         toast.add({
             severity: 'warn',
@@ -869,16 +879,19 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
         // useApplyPicture/useDeletePicture, which skips their internal poll for
         // exactly this reason).
         const executionIds: string[] = []
+        // Writes whose reindex the server could not queue (nothing to poll).
+        let notQueued = 0
         try {
             const pics = await savePictures()
             wrote = wrote || pics.wrote
             executionIds.push(...pics.executionIds)
+            notQueued += pics.notQueued
             if (!pics.ok) {
                 // The images collected so far are on disk regardless of the
                 // abort; settle their re-index before reporting so the warning
                 // (if any) reflects a terminal status, not a job still running.
                 const result = await pollReindex(executionIds, { signal: saveAbort.signal })
-                reportReindexFailure(result)
+                reportReindexFailure(result, notQueued)
                 reportSkippedTagEdits()
                 return
             }
@@ -886,9 +899,10 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
             const arts = await saveArtistImages()
             wrote = wrote || arts.wrote
             executionIds.push(...arts.executionIds)
+            notQueued += arts.notQueued
             if (!arts.ok) {
                 const result = await pollReindex(executionIds, { signal: saveAbort.signal })
-                reportReindexFailure(result)
+                reportReindexFailure(result, notQueued)
                 reportSkippedTagEdits()
                 return
             }
@@ -898,7 +912,7 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                 // Overlays may exist whose patch is a no-op; nothing to write.
                 overlays.value.clear()
                 const result = await pollReindex(executionIds, { signal: saveAbort.signal })
-                reportReindexFailure(result)
+                reportReindexFailure(result, notQueued)
                 return
             }
             const results: UpdateResult[] = []
@@ -911,10 +925,11 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                     const out = await updateTracksPartitioned({
                         scan_folder: folder,
                         paths: batch.paths,
-                        fields: batch.fields
+                        fields: batch.fields,
+                        // One reindex for the whole save, queued below.
+                        defer_reindex: true
                     })
                     results.push(...out.results)
-                    if (out.reindex) executionIds.push(out.reindex.execution_id)
                     // A partial album-identity edit may have split the album;
                     // keep the warning so it survives a later clean batch.
                     if (out.warning) albumMoved = out.warning
@@ -931,12 +946,30 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
             // Reached only with tag batches to write; mark so the finally invalidates.
             wrote = true
 
+            // One reindex request per 50 written paths covers every tag batch,
+            // so a save cannot flood the task queue with one job per track.
+            // A path that failed to write has nothing new on disk to index.
+            const written = [...new Set(results.filter((r) => r.ok).map((r) => r.path))]
+            for (let i = 0; i < written.length; i += REINDEX_CHUNK) {
+                try {
+                    const queued = await reindexTracks({
+                        scan_folder: folder,
+                        paths: written.slice(i, i + REINDEX_CHUNK)
+                    })
+                    if (queued.reindex) executionIds.push(queued.reindex.execution_id)
+                    if (queued.reindex_failed) notQueued++
+                } catch {
+                    // The tags are on disk; only the index is behind.
+                    notQueued++
+                }
+            }
+
             // Poll every write's reindex job in one batch — pictures, artist
             // images and tag writes alike — now that the whole save has run.
             // isSaving stays true through this await, which is the
             // "re-indexing…" state the Save button reflects.
             const result = await pollReindex(executionIds, { signal: saveAbort.signal })
-            reportReindexFailure(result)
+            reportReindexFailure(result, notQueued)
             if (albumMoved !== null) {
                 toast.add({
                     severity: 'warn',

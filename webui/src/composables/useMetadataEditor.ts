@@ -100,6 +100,8 @@ export function mergeUpdateResults(a: UpdateResult[], b: UpdateResult[]): Update
 export interface UpdateTracksResult {
     results: UpdateResult[]
     reindex?: ReindexRef
+    // True when any of the writes could not queue its reindex.
+    reindexFailed: boolean
     // A partial album-identity edit may have split the album; see the server's
     // updateTracks handler. Human-readable, surfaced once per save.
     warning?: string
@@ -115,13 +117,19 @@ export async function updateTracksPartitioned(
     body: UpdateTracksRequest
 ): Promise<UpdateTracksResult> {
     const parts = partitionFields(body.fields)
-    if (!parts) return MetadataApi.updateTracks(body)
+    if (!parts) {
+        const out = await MetadataApi.updateTracks(body)
+        return { ...out, reindexFailed: out.reindex_failed === true }
+    }
     const first = await MetadataApi.updateTracks({ ...body, fields: parts.names })
-    if (!first.results.some((r) => r.ok)) return first
+    if (!first.results.some((r) => r.ok)) {
+        return { ...first, reindexFailed: first.reindex_failed === true }
+    }
     const second = await MetadataApi.updateTracks({ ...body, fields: parts.mbids })
     return {
         results: mergeUpdateResults(first.results, second.results),
         reindex: second.reindex ?? first.reindex,
+        reindexFailed: first.reindex_failed === true || second.reindex_failed === true,
         // The identity fields ride in the names batch (first), so its warning
         // is the one that matters; fall back either way since it is one message.
         warning: first.warning ?? second.warning
@@ -143,7 +151,7 @@ export function useUpdateTracks() {
                 out.reindex ? [out.reindex.execution_id] : [],
                 { signal: abort.signal }
             )
-            return { ...out, reindexFailed: failed > 0 || pending > 0 }
+            return { ...out, reindexFailed: failed > 0 || pending > 0 || out.reindexFailed }
         },
         onSuccess: (out) => {
             invalidateAfterMetadataWrite(qc)
@@ -303,7 +311,10 @@ export function useApplyPicture(opts: PictureMutationOptions = {}) {
                 out.reindex ? [out.reindex.execution_id] : [],
                 { signal: abort.signal }
             )
-            return { ...out, reindexFailed: failed > 0 || pending > 0 }
+            return {
+                ...out,
+                reindexFailed: failed > 0 || pending > 0 || out.reindex_failed === true
+            }
         },
         onSuccess: (out) => {
             // A quiet caller (batch/session save) owns invalidation and the
@@ -355,7 +366,10 @@ export function useDeletePicture(opts: PictureMutationOptions = {}) {
                 out?.reindex ? [out.reindex.execution_id] : [],
                 { signal: abort.signal }
             )
-            return { ...out, reindexFailed: failed > 0 || pending > 0 }
+            return {
+                ...out,
+                reindexFailed: failed > 0 || pending > 0 || out.reindex_failed === true
+            }
         },
         onSuccess: (out) => {
             // A quiet caller (batch/session save) owns invalidation and the

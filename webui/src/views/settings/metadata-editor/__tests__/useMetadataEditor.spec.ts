@@ -253,5 +253,28 @@ describe('updateTracksPartitioned', () => {
         expect(updateTracksMock).toHaveBeenCalledTimes(1)
         expect(out.reindex).toEqual({ execution_id: 'first' })
     })
-})
 
+    it('passes defer_reindex to both writes of a split patch and reports reindex_failed', async () => {
+        updateTracksMock
+            .mockResolvedValueOnce({ results: [{ path: 'a.mp3', ok: true }] })
+            .mockResolvedValueOnce({ results: [{ path: 'a.mp3', ok: true }], reindex_failed: true })
+        const out = await updateTracksPartitioned({
+            scan_folder: 'Main',
+            paths: ['a.mp3'],
+            fields: { artists: ['New'], artist_mbids: { New: 'id' } },
+            defer_reindex: true
+        })
+        expect(updateTracksMock.mock.calls.map((c) => c[0].defer_reindex)).toEqual([true, true])
+        expect(out.reindexFailed).toBe(true)
+    })
+
+    it('reports reindexFailed false when no write flagged it', async () => {
+        updateTracksMock.mockResolvedValue({ results: [{ path: 'a.mp3', ok: true }] })
+        const out = await updateTracksPartitioned({
+            scan_folder: 'Main',
+            paths: ['a.mp3'],
+            fields: { title: 'T' }
+        })
+        expect(out.reindexFailed).toBe(false)
+    })
+})

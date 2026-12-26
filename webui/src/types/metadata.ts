@@ -266,12 +266,25 @@ export interface UpdateTracksRequest {
     scan_folder: string
     paths: string[]
     fields: PatchFields
+    // Skip the post-write reindex; the caller queues one for the whole save
+    // through POST /metadata/reindex.
+    defer_reindex?: boolean
 }
 
 export interface UpdateResult {
     path: string
     ok: boolean
     error?: string
+}
+
+export interface ReindexRequest {
+    scan_folder: string
+    paths: string[]
+}
+
+export interface ReindexResponse {
+    reindex?: ReindexRef
+    reindex_failed?: boolean
 }
 
 // A reference to a reindex execution that the server is running after a write.
@@ -282,6 +295,7 @@ export interface ReindexRef {
 export interface UpdateTracksResponse {
     results: UpdateResult[]
     reindex?: ReindexRef
+    reindex_failed?: boolean
     // Set when a partial write of an album-identity edit may have split the
     // album, stranding its manual cover, stars and created_at. Human-readable.
     warning?: string
@@ -363,11 +377,17 @@ export interface ApplyPictureResult {
     slot: PictureSlot
     type: string
     reindex?: ReindexRef
+    // True when the server could not queue the reindex: the write is on disk,
+    // the index is not catching up.
+    reindex_failed?: boolean
 }
 
 export interface DeletePictureResult {
     ok: boolean
     reindex?: ReindexRef
+    // True when the server could not queue the reindex: the write is on disk,
+    // the index is not catching up.
+    reindex_failed?: boolean
 }
 
 // Whether the SELECTED folder is an artist folder, and the artist image it
@@ -392,11 +412,17 @@ export interface ApplyArtistImageResult {
     // Scan-folder-relative path of the written file, e.g. "Radiohead/artist.jpg".
     path: string
     reindex?: ReindexRef
+    // True when the server could not queue the reindex: the write is on disk,
+    // the index is not catching up.
+    reindex_failed?: boolean
 }
 
 export interface DeleteArtistImageResult {
     ok: boolean
     reindex?: ReindexRef
+    // True when the server could not queue the reindex: the write is on disk,
+    // the index is not catching up.
+    reindex_failed?: boolean
 }
 
 // An image chosen in the picker but not yet persisted: it previews in the
