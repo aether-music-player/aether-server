@@ -293,10 +293,16 @@ export interface ReindexRef {
     execution_id: string
 }
 
-export interface UpdateTracksResponse {
-    results: UpdateResult[]
+// What a write endpoint reports about the reindex it queued: a reference to
+// the job, or reindex_failed when the server could not queue one (the write is
+// on disk, the index is not catching up).
+export interface ReindexOutcome {
     reindex?: ReindexRef
     reindex_failed?: boolean
+}
+
+export interface UpdateTracksResponse extends ReindexOutcome {
+    results: UpdateResult[]
     // Set when a partial write of an album-identity edit may have split the
     // album, stranding its manual cover, stars and created_at. Human-readable.
     warning?: string
@@ -373,22 +379,14 @@ export interface PicturesResponse {
     pictures: PictureInfo[]
 }
 
-export interface ApplyPictureResult {
+export interface ApplyPictureResult extends ReindexOutcome {
     ok: boolean
     slot: PictureSlot
     type: string
-    reindex?: ReindexRef
-    // True when the server could not queue the reindex: the write is on disk,
-    // the index is not catching up.
-    reindex_failed?: boolean
 }
 
-export interface DeletePictureResult {
+export interface DeletePictureResult extends ReindexOutcome {
     ok: boolean
-    reindex?: ReindexRef
-    // True when the server could not queue the reindex: the write is on disk,
-    // the index is not catching up.
-    reindex_failed?: boolean
 }
 
 // Whether the SELECTED folder is an artist folder, and the artist image it
@@ -408,22 +406,14 @@ export interface ArtistFolderInfo {
     current_image_meta?: ImageMeta
 }
 
-export interface ApplyArtistImageResult {
+export interface ApplyArtistImageResult extends ReindexOutcome {
     ok: boolean
     // Scan-folder-relative path of the written file, e.g. "Radiohead/artist.jpg".
     path: string
-    reindex?: ReindexRef
-    // True when the server could not queue the reindex: the write is on disk,
-    // the index is not catching up.
-    reindex_failed?: boolean
 }
 
-export interface DeleteArtistImageResult {
+export interface DeleteArtistImageResult extends ReindexOutcome {
     ok: boolean
-    reindex?: ReindexRef
-    // True when the server could not queue the reindex: the write is on disk,
-    // the index is not catching up.
-    reindex_failed?: boolean
 }
 
 // An image chosen in the picker but not yet persisted: it previews in the

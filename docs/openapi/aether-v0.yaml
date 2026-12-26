@@ -4651,7 +4651,10 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ValidationProblem' }
     TooManyRequests:
-      description: A third-party upstream service is rate-limiting Aether's requests.
+      description: >
+        Too many requests: either a third-party upstream service is
+        rate-limiting Aether's requests, or the server's own task queue is full
+        (`queue_full`) and the request cannot be queued yet.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

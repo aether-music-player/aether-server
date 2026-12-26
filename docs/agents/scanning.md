@@ -191,7 +191,9 @@ in the response (`enqueueReindex`; omitted when nothing was written, or
 re-indexing is disabled because no task runner is configured). When the enqueue
 itself fails (the queue is full) the write still succeeds and the response
 carries `reindex_failed: true` instead; the SPA warns that the edit is not
-indexed until the next scan. The metadata API
+indexed until the next scan. `POST /metadata/reindex` has no write to keep, so
+it answers problem+json instead (429 `queue_full`, 500 `internal`, 503
+`unavailable` when re-indexing is disabled). The metadata API
 addresses the selection by `scan_folder` (the configured folder's name)
 directly, and `RescanPaths` stamps the ADDRESSED folder's name, so for a
 file reachable from two folders an edit made through the non-owning folder
@@ -228,8 +230,8 @@ Running, Gone — cancelled, finished, failed or unknown to the runner all read
 as Gone, so a vanished job is never mergeable). A cancelled waiting job thus
 gets a new job on the next `Add`; cancelling a waiting reindex on the Tasks page
 discards every save merged into it, so the prune logs a warning (job, scan
-folder, path count) when it drops a batch that still holds paths. The task calls `Take(params)` at the start of
-the run: it returns the batch's sorted, de-duplicated paths and removes the
+folder, path count) when it drops a batch that still holds paths. The task
+calls `Take(params)` at the start of the run: it returns the batch's sorted, de-duplicated paths and removes the
 batch; after a restart the batch is unknown (batches live in memory only, while
 tempo reloads the waiting job from the DB) and it falls back to `params.Paths`
 (the first request's paths) and logs a warning naming the batch token, scan
