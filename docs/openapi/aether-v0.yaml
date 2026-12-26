@@ -481,7 +481,8 @@ paths:
         paths, so a save costs one background task, not one per request.
         Validation matches `updateTracks`: a path outside the scan folder
         root answers 400, an unconfigured scan folder 404, and a `paths`
-        list over `maxSelectionPaths` (50) answers 422 `ValidationProblem`.
+        list over `maxSelectionPaths` (50) or an empty `paths` list answers
+        422 `ValidationProblem`.
       tags: [metadata-browse]
       requestBody:
         required: true
@@ -725,8 +726,9 @@ paths:
         Removes the same file `getArtistImage` serves, then enqueues a
         re-index of one representative track so the scanner's reconcile
         clears (or re-detects a fallback) artist image. `MutationResult`
-        here only ever sets `ok`/`reindex` — `slot`/`type` are absent
-        entirely, meaningless for an artist-folder image.
+        here only ever sets `ok`, `reindex` and `reindex_failed` —
+        `slot`/`type` are absent entirely, meaningless for an artist-folder
+        image.
       tags: [metadata-artist-image]
       parameters:
         - $ref: '#/components/parameters/ScanFolderName'
