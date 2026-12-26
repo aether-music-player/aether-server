@@ -20,7 +20,15 @@ type AppCfg struct {
 	TaskRunner   TaskRunnerCfg
 	ArtistImages ArtistImagesCfg
 	Auth         AuthCfg
+	Identify     IdentifyCfg
 	ScanFolders  []ScanFolderCfg
+}
+
+// IdentifyCfg tunes audio identification.
+type IdentifyCfg struct {
+	// FingerprintWorkers caps how many fpcalc processes run at once across the
+	// whole server; 0 means the number of CPUs.
+	FingerprintWorkers int
 }
 
 // ScanFolderCfg declares one directory to scan for music. Scan folders live
@@ -207,6 +215,7 @@ var defaultCfg = AppCfg{
 		FanartApiKey:     "",
 		TheAudioDBApiKey: "",
 	},
+	Identify: IdentifyCfg{FingerprintWorkers: 0},
 	Auth: AuthCfg{
 		Method: AuthMethodNone,
 		AdminBootstrap: AdminBootstrapCfg{

@@ -144,7 +144,7 @@ func newRealIdentifier(t *testing.T, bin string, srv *httptest.Server, cache *id
 	ac := acoustid.New("test-key", "test-agent")
 	ac.BaseURL = srv.URL
 	ac.Client = srv.Client()
-	id := identify.New(fpcalc.New(bin), ac)
+	id := identify.New(fpcalc.New(bin, 0), ac)
 	id.Cache = cache
 	return id
 }

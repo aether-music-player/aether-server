@@ -48,7 +48,7 @@ func TestCacheServesASecondLookupOfTheSameFile(t *testing.T) {
 	file := writeAudioFile(t, "song.mp3", "audio")
 	bin := writeFakeFpcalc(t, `{"duration": 245.7, "fingerprint": "ABC123"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	first, dur, err := id.IdentifyFileWithDuration(context.Background(), file)
@@ -79,7 +79,7 @@ func TestCacheIsSharedAcrossCallers(t *testing.T) {
 	file := writeAudioFile(t, "song.mp3", "audio")
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	// IdentifyFile is what /metadata/identify uses; IdentifyFileWithDuration is
@@ -102,7 +102,7 @@ func TestCacheMissesAfterTheFileChanges(t *testing.T) {
 	file := writeAudioFile(t, "song.mp3", "audio")
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	if _, err := id.IdentifyFile(context.Background(), file); err != nil {
@@ -134,7 +134,7 @@ func TestCacheMissesAfterOnlyTheModTimeChanges(t *testing.T) {
 	file := writeAudioFile(t, "song.mp3", "audio")
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	if _, err := id.IdentifyFile(context.Background(), file); err != nil {
@@ -166,7 +166,7 @@ func TestCacheKeepsFilesApart(t *testing.T) {
 	}
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	if _, err := id.IdentifyFile(context.Background(), one); err != nil {
@@ -197,7 +197,7 @@ func TestCacheDoesNotStoreFailures(t *testing.T) {
 	file := writeAudioFile(t, "song.mp3", "audio")
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	if _, err := id.IdentifyFile(context.Background(), file); err == nil {
@@ -224,7 +224,7 @@ func TestCacheStoresAnEmptyMatch(t *testing.T) {
 	file := writeAudioFile(t, "song.mp3", "audio")
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	for i := 0; i < 2; i++ {
@@ -249,7 +249,7 @@ func TestCacheBypassedWhenTheFileCannotBeStatted(t *testing.T) {
 	srv := countingAcoustID(t, &calls)
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	missing := filepath.Join(t.TempDir(), "not-there.mp3")
@@ -271,7 +271,7 @@ func TestNilCacheIdentifiesEveryTime(t *testing.T) {
 	file := writeAudioFile(t, "song.mp3", "audio")
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 
 	for i := 0; i < 2; i++ {
 		if _, err := id.IdentifyFile(context.Background(), file); err != nil {
@@ -298,7 +298,7 @@ func TestCacheEvictsTheLeastRecentlyUsedEntry(t *testing.T) {
 	}
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(2)
 
 	// Fill the cache, then read the oldest so it is no longer least-recently-used.
@@ -335,7 +335,7 @@ func TestCacheIsSafeForConcurrentUse(t *testing.T) {
 	file := writeAudioFile(t, "song.mp3", "audio")
 	bin := writeFakeFpcalc(t, `{"duration": 100, "fingerprint": "ABC"}`)
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	id.Cache = NewCache(10)
 
 	// The handlers fingerprint a selection in a loop today, but nothing stops a

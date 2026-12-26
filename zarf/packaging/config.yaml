@@ -155,6 +155,13 @@ TaskRunner:
   # Per-execution task logs. Empty -> <DataDir>/task-logs.
   LogDir: ""
 
+# Audio identification.
+Identify:
+  # How many fpcalc processes may run at once across the server; 0 = number of
+  # CPUs. A low value makes concurrent identify runs wait for each other, and a
+  # wait longer than a reverse proxy's timeout fails the request.
+  FingerprintWorkers: 0
+
 # Artist image fetching. Provide at least one provider API key to enable it;
 # with both empty the "fetch-artist-images" task reports "not configured".
 # A value starting with "@" is read from that file's content, e.g.
