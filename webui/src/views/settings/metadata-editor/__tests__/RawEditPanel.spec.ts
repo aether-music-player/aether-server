@@ -9,14 +9,16 @@ import type { RawTagsResult, Track } from '@/types/metadata'
 // side-effecting pieces (pattern shared with EditPanel.spec.ts).
 // vi.hoisted runs before imports, so the holder is a plain object exposed to
 // the component through reactive refs created inside mountRaw.
-const rawTagsData = vi.hoisted(() => ({ current: undefined as unknown }))
+const rawTagsData = vi.hoisted(() => ({ current: undefined as unknown, error: null as unknown }))
 vi.mock('@/composables/useMetadataEditor', async (importActual) => {
     const actual = await importActual<typeof import('@/composables/useMetadataEditor')>()
     return {
         ...actual,
         useRawTags: () => ({
             data: rawTagsData.current,
-            isLoading: { __v_isRef: true, value: false }
+            isLoading: { __v_isRef: true, value: false },
+            isError: { __v_isRef: true, value: rawTagsData.error !== null },
+            error: { __v_isRef: true, value: rawTagsData.error }
         }),
         useApplyPicture: () => ({ mutateAsync: vi.fn(), isPending: { __v_isRef: true, value: false } }),
         useDeletePicture: () => ({ mutateAsync: vi.fn(), isPending: { __v_isRef: true, value: false } })
@@ -96,10 +98,22 @@ function rawPatch(session: EditSession, path: string) {
 
 beforeEach(() => {
     rawTagsData.current = ref(undefined)
+    rawTagsData.error = null
 })
 
 describe('RawEditPanel', () => {
     const track = mkTrack()
+
+    it('shows the server message when the raw-tag read fails, not "No tags found."', () => {
+        rawTagsData.error = {
+            response: { status: 422, data: { detail: 'too many paths in one request' } }
+        }
+        const { wrapper } = mountRaw([track], [])
+        expect(wrapper.find('[data-test="raw-error"]').text()).toContain(
+            'too many paths in one request'
+        )
+        expect(wrapper.text()).not.toContain('No tags found.')
+    })
     const singleResult: RawTagsResult[] = [
         {
             path: 'a.mp3',
