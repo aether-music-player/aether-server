@@ -2,12 +2,14 @@ package metadata
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/internal/tags"
+	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/gorilla/mux"
 )
@@ -42,6 +44,57 @@ func (h *TagsHandler) Routes(r *mux.Router) {
 	r.Path("/metadata/tracks/raw-tags").Methods(http.MethodPost).HandlerFunc(h.rawTags)
 	r.Path("/metadata/tracks").Methods(http.MethodGet).HandlerFunc(h.tracks)
 	r.Path("/metadata/tracks").Methods(http.MethodPut).HandlerFunc(h.updateTracks)
+	r.Path("/metadata/reindex").Methods(http.MethodPost).HandlerFunc(h.reindex)
+}
+
+// reindexRequest is the body of POST /metadata/reindex: the files an edit
+// session wrote with defer_reindex, folder-relative like the write endpoints.
+type reindexRequest struct {
+	ScanFolder string   `json:"scan_folder"`
+	Paths      []string `json:"paths"`
+}
+
+// reindex queues one background re-index for files written with
+// defer_reindex, so an edit session costs one task instead of one per save.
+// Validation matches updateTracks: same selection cap and path confinement.
+func (h *TagsHandler) reindex(w http.ResponseWriter, r *http.Request) {
+	if h.Reindex == nil {
+		h.Problems.Write(w, r, http.StatusServiceUnavailable, "unavailable", "Re-indexing is disabled on this server.")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSelectionBodyBytes)
+	var body reindexRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		return
+	}
+	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, h.Problems)
+	if !ok {
+		return
+	}
+	resolved := make([]string, 0, len(body.Paths))
+	for _, p := range body.Paths {
+		abs, err := metadataedit.ResolveInRoot(folder.Path, p)
+		if err != nil {
+			h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", err.Error())
+			return
+		}
+		resolved = append(resolved, abs)
+	}
+	// Unlike the write endpoints, queueing is this request's only action, so a
+	// failure to queue is a rejection, not a flag on a 200 (the writes' reindex
+	// is a side effect of a write that already landed). Same mapping as
+	// triggerTask in the tasks handler.
+	id, err := h.Reindex.EnqueueReindex(r.Context(), folder.Name, resolved)
+	if errors.Is(err, taskrunner.ErrQueueFull) {
+		h.Problems.Write(w, r, http.StatusTooManyRequests, "queue_full", "Task queue is full. Try again later.")
+		return
+	}
+	if err != nil || id == "" {
+		h.Problems.Write(w, r, http.StatusInternalServerError, "internal", "Failed to queue the re-index.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reindex": reindexRef{ExecutionID: id}})
 }
 
 type folderDTO struct {
@@ -160,6 +213,9 @@ type updateRequest struct {
 	ScanFolder string   `json:"scan_folder"`
 	Paths      []string `json:"paths"`
 	Fields     fields   `json:"fields"`
+	// DeferReindex skips the per-write re-index: the client queues one for the
+	// whole edit session through POST /metadata/reindex.
+	DeferReindex bool `json:"defer_reindex,omitempty"`
 }
 
 type fields struct {
@@ -327,9 +383,10 @@ func (h *TagsHandler) updateTracks(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"results": results}
 	// Only the files that were actually written need re-indexing; enqueueReindex
-	// returns nil for an empty list, so an all-failed batch carries no reindex.
-	if rx := enqueueReindex(r.Context(), h.Reindex, folder.Name, written); rx != nil {
-		out["reindex"] = rx
+	// returns nothing for an empty list, so an all-failed batch carries no reindex.
+	if !body.DeferReindex {
+		rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, written)
+		addReindexOutcome(out, rx, failed)
 	}
 	// A partial write of an album-identity edit leaves the album inconsistent on
 	// disk: the files that wrote carry the new identity, the ones that failed

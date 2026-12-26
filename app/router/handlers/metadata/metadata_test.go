@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	metaHandler "github.com/aether-music-player/aether-server/app/router/handlers/metadata"
 	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
+	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/aether-music-player/aether-server/internal/tags"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/gorilla/mux"
@@ -762,17 +764,22 @@ func TestUpdateTracks_RejectsAlbumArtistRenameWithMBID(t *testing.T) {
 }
 
 // fakeReindexer records what the handler asked to re-index. It returns a
-// canned execution id (defaulting to "exec-1"), or the configured error.
+// canned execution id (defaulting to "exec-1"; empty when noID), or the
+// configured error.
 type fakeReindexer struct {
 	calls   [][]string
 	folders []string
 	id      string
+	noID    bool
 	err     error
 }
 
 func (f *fakeReindexer) EnqueueReindex(_ context.Context, scanFolder string, absPaths []string) (string, error) {
 	f.calls = append(f.calls, absPaths)
 	f.folders = append(f.folders, scanFolder)
+	if f.noID {
+		return "", f.err
+	}
 	if f.id == "" {
 		f.id = "exec-1"
 	}
@@ -810,6 +817,7 @@ type reindexResponse struct {
 	Reindex *struct {
 		ExecutionID string `json:"execution_id"`
 	} `json:"reindex"`
+	ReindexFailed bool `json:"reindex_failed"`
 }
 
 // putTitle saves a title to ok.flac and decodes the response, asserting the
@@ -892,14 +900,42 @@ func TestUpdateTracks_ReindexesWrittenPaths(t *testing.T) {
 }
 
 // A failure to enqueue is never fatal to the write — the file already landed
-// on disk — and enqueueReindex swallows it silently (see rescan.go), so the
-// response simply carries no "reindex" field.
+// on disk — so the response carries no "reindex" field (and reports
+// reindex_failed, see rescan.go).
 func TestUpdateTracks_ReindexEnqueueFailureStillSucceeds(t *testing.T) {
 	rx := &fakeReindexer{err: errors.New("db is on fire")}
 	r, folder := reindexTestHandler(t, rx)
 	resp := putTitle(t, r, folder.Name)
 	if resp.Reindex != nil {
 		t.Fatalf("expected no reindex reference when enqueue fails, got %+v", resp.Reindex)
+	}
+}
+
+// A full queue is reported, not swallowed: the write landed, the re-index did
+// not, and the client is told so it can warn.
+func TestUpdateTracksReportsReindexFailed(t *testing.T) {
+	rx := &fakeReindexer{err: errors.New("TaskQueue full")}
+	r, folder := reindexTestHandler(t, rx)
+	resp := putTitle(t, r, folder.Name)
+	if resp.Reindex != nil {
+		t.Fatalf("expected no reindex reference, got %+v", resp.Reindex)
+	}
+	if !resp.ReindexFailed {
+		t.Fatal("expected reindex_failed to be true")
+	}
+}
+
+func TestUpdateTracksNoReindexFailedWhenDisabled(t *testing.T) {
+	root := t.TempDir()
+	fx := "../../../../internal/metadataedit/testdata/empty.flac"
+	if _, err := os.Stat(fx); err != nil {
+		t.Skipf("no fixture: %v", err)
+	}
+	copyTestFile(t, fx, filepath.Join(root, "ok.flac"))
+	r, folder := newTestHandler(t, root) // no Reindex wired
+	resp := putTitle(t, r, folder.Name)
+	if resp.ReindexFailed {
+		t.Fatal("reindex_failed must be false when re-indexing is disabled")
 	}
 }
 
@@ -922,5 +958,141 @@ func TestUpdateTracks_NoReindexerOmitsTheField(t *testing.T) {
 	}
 	if bytes.Contains(w.Body.Bytes(), []byte(`"reindex"`)) {
 		t.Fatalf("expected no reindex field without a reindexer: %s", w.Body.String())
+	}
+}
+
+// postReindex posts a body to the reindex endpoint.
+func postReindex(r *mux.Router, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/metadata/reindex", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+// A deferred write touches the file but queues nothing: the client sends one
+// reindex request at the end of its edit session.
+func TestUpdateTracksDeferReindexQueuesNothing(t *testing.T) {
+	rx := &fakeReindexer{}
+	r, folder := reindexTestHandler(t, rx)
+	body := `{"scan_folder": "` + folder.Name + `", "paths": ["ok.flac"], "fields": {"title": "T"}, "defer_reindex": true}`
+	req := httptest.NewRequest("PUT", "/metadata/tracks", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp reindexResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Results) != 1 || !resp.Results[0].OK {
+		t.Fatalf("expected the write to succeed: %s", w.Body.String())
+	}
+	if len(rx.calls) != 0 {
+		t.Fatalf("expected no reindex call, got %v", rx.calls)
+	}
+	if resp.Reindex != nil || resp.ReindexFailed {
+		t.Fatalf("expected neither reindex nor reindex_failed: %s", w.Body.String())
+	}
+}
+
+func TestReindexEndpointQueuesResolvedPaths(t *testing.T) {
+	rx := &fakeReindexer{}
+	r, folder := reindexTestHandler(t, rx)
+	w := postReindex(r, `{"scan_folder": "`+folder.Name+`", "paths": ["ok.flac"]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(rx.calls) != 1 || len(rx.calls[0]) != 1 || rx.calls[0][0] != filepath.Join(folder.Path, "ok.flac") {
+		t.Fatalf("unexpected reindex calls: %v", rx.calls)
+	}
+	if rx.folders[0] != folder.Name {
+		t.Fatalf("expected scan folder %q, got %q", folder.Name, rx.folders[0])
+	}
+	var resp reindexResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reindex == nil || resp.Reindex.ExecutionID != "exec-1" {
+		t.Fatalf("expected execution id exec-1, got %+v", resp.Reindex)
+	}
+}
+
+func TestReindexEndpointRejectsEscapingPath(t *testing.T) {
+	rx := &fakeReindexer{}
+	r, folder := reindexTestHandler(t, rx)
+	w := postReindex(r, `{"scan_folder": "`+folder.Name+`", "paths": ["../x.flac"]}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(rx.calls) != 0 {
+		t.Fatalf("expected no reindex call, got %v", rx.calls)
+	}
+}
+
+func TestReindexEndpointRejectsOverCap(t *testing.T) {
+	rx := &fakeReindexer{}
+	r, folder := reindexTestHandler(t, rx)
+	paths := make([]string, 51)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("%d.flac", i)
+	}
+	b, err := json.Marshal(map[string]any{"scan_folder": folder.Name, "paths": paths})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := postReindex(r, string(b))
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(rx.calls) != 0 {
+		t.Fatalf("expected no reindex call, got %v", rx.calls)
+	}
+}
+
+// The reindex endpoint's only action is the enqueue, so a failure to queue is a
+// problem+json rejection, not a 200 carrying a flag.
+func TestReindexEndpointRejectsFailedEnqueue(t *testing.T) {
+	tests := []struct {
+		name   string
+		rx     *fakeReindexer
+		status int
+		slug   string
+	}{
+		{"queue full", &fakeReindexer{err: fmt.Errorf("add reindex: %w", taskrunner.ErrQueueFull)}, http.StatusTooManyRequests, "queue_full"},
+		{"other error", &fakeReindexer{err: errors.New("db is on fire")}, http.StatusInternalServerError, "internal"},
+		{"empty id", &fakeReindexer{noID: true}, http.StatusInternalServerError, "internal"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r, folder := reindexTestHandler(t, tc.rx)
+			w := postReindex(r, `{"scan_folder": "`+folder.Name+`", "paths": ["ok.flac"]}`)
+			assertProblem(t, w, tc.status, tc.slug)
+		})
+	}
+}
+
+func TestReindexEndpointUnavailableWhenReindexingDisabled(t *testing.T) {
+	r, folder := newTestHandler(t, t.TempDir()) // no Reindex wired
+	w := postReindex(r, `{"scan_folder": "`+folder.Name+`", "paths": ["ok.flac"]}`)
+	assertProblem(t, w, http.StatusServiceUnavailable, "unavailable")
+}
+
+func assertProblem(t *testing.T, w *httptest.ResponseRecorder, status int, slug string) {
+	t.Helper()
+	if w.Code != status {
+		t.Fatalf("expected %d, got %d: %s", status, w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/problem+json" {
+		t.Fatalf("Content-Type = %q, want application/problem+json", ct)
+	}
+	var body problemjson.Details
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body is not problem+json: %s", w.Body.String())
+	}
+	if got := problemjson.Slug(body.Type); got != slug {
+		t.Fatalf("slug = %q, want %q", got, slug)
 	}
 }

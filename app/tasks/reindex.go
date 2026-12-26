@@ -24,6 +24,9 @@ const ReindexTaskName = "reindex"
 type ReindexParams struct {
 	ScanFolder string   `json:"scan_folder"`
 	Paths      []string `json:"paths"`
+	// Batch ties the job to the ReindexBatcher batch it was enqueued for; the
+	// job reads the merged paths back with Take.
+	Batch string `json:"batch,omitempty"`
 }
 
 var ReindexTaskDef = TaskDef{
@@ -36,16 +39,23 @@ var ReindexTaskDef = TaskDef{
 // NewScanTaskFn does) and calls RescanPaths, which re-reads the given files'
 // tags, reconciles them, and prunes only the aggregates the edit could have
 // emptied — never the whole-catalog Cleanup.
-func NewReindexTaskFn(cfg scanner.Config, s *store.Store, tagReader tags.Reader) func(ctx context.Context, log *slog.Logger, p ReindexParams) error {
+//
+// The paths come from batcher.Take (every request merged into the job while it
+// waited), read once before any file is touched; a nil batcher uses p.Paths.
+func NewReindexTaskFn(cfg scanner.Config, s *store.Store, tagReader tags.Reader, batcher *ReindexBatcher) func(ctx context.Context, log *slog.Logger, p ReindexParams) error {
 	sc := scanner.New(cfg, s, tagReader)
 	return func(ctx context.Context, log *slog.Logger, p ReindexParams) error {
+		paths := p.Paths
+		if batcher != nil {
+			paths = batcher.Take(p)
+		}
 		// Deferred so it also runs after a failed or cancelled pass (see scan.go).
 		defer reconcileWishlist(s, log)
 		log.Info("starting metadata re-index",
 			slog.String("scan_folder", p.ScanFolder),
-			slog.Int("paths", len(p.Paths)))
+			slog.Int("paths", len(paths)))
 
-		stats, err := sc.RescanPaths(ctx, p.ScanFolder, p.Paths)
+		stats, err := sc.RescanPaths(ctx, p.ScanFolder, paths)
 		if err != nil {
 			log.Error("re-index failed", slog.String("error", err.Error()))
 			return err

@@ -24,6 +24,7 @@ vi.mock('primevue/usetoast', () => ({
 }))
 
 import {
+    SplitWriteError,
     useUpdateTracks,
     useApplyPicture,
     useDeletePicture
@@ -199,6 +200,34 @@ describe('metadata write reindex polling', () => {
         expect(toastAddSpy).toHaveBeenCalledWith(
             expect.objectContaining({ severity: 'success', summary: '1 of 1 saved' })
         )
+    })
+
+    it('useUpdateTracks warns on reindex_failed', async () => {
+        updateTracksMock.mockResolvedValue({
+            results: [{ path: 'a.mp3', ok: true }],
+            reindex_failed: true
+        })
+        const { mutation } = mountMutation(useUpdateTracks)
+        await mutation.mutateAsync({ scan_folder: 'Main', paths: ['a.mp3'], fields: { title: 'T' } })
+        expect(reindexWarnings()).toEqual([expect.objectContaining({ severity: 'warn', life: 8000 })])
+    })
+
+    it('useUpdateTracks rejects with the original error when the second split write throws', async () => {
+        const original = new Error('network down')
+        updateTracksMock
+            .mockResolvedValueOnce({ results: [{ path: 'a.mp3', ok: true }] })
+            .mockRejectedValueOnce(original)
+        const { mutation } = mountMutation(useUpdateTracks)
+        const err = await mutation
+            .mutateAsync({
+                scan_folder: 'Main',
+                paths: ['a.mp3'],
+                fields: { artists: ['New'], artist_mbids: { New: 'new-id' } }
+            })
+            .catch((e: unknown) => e)
+        expect(updateTracksMock).toHaveBeenCalledTimes(2)
+        expect(err).toBe(original)
+        expect(err).not.toBeInstanceOf(SplitWriteError)
     })
 
     // The edit session raises one aggregate warning per save and owns the cache

@@ -120,6 +120,9 @@ type artistImageResult struct {
 	OK      bool        `json:"ok"`
 	Path    string      `json:"path"` // folder-relative path of the written file
 	Reindex *reindexRef `json:"reindex,omitempty"`
+	// ReindexFailed is true when the write landed but its re-index could not be
+	// queued; the index catches up on the next scan.
+	ReindexFailed bool `json:"reindex_failed,omitempty"`
 }
 
 // setArtistImage writes an artist portrait as artist.<ext> into the SELECTED
@@ -171,10 +174,12 @@ func (h *ImagesHandler) setArtistImage(w http.ResponseWriter, r *http.Request) {
 	}
 	rel, _ := filepath.Rel(folder.Path, written)
 
+	rx, failed := h.reindexArtistFolder(r, folder.Name, abs)
 	writeJSON(w, http.StatusOK, artistImageResult{
-		OK:      true,
-		Path:    filepath.ToSlash(rel),
-		Reindex: h.reindexArtistFolder(r, folder.Name, abs),
+		OK:            true,
+		Path:          filepath.ToSlash(rel),
+		Reindex:       rx,
+		ReindexFailed: failed,
 	})
 }
 
@@ -197,21 +202,20 @@ func (h *ImagesHandler) deleteArtistImage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	out := map[string]any{"ok": true}
-	if rx := h.reindexArtistFolder(r, folder.Name, abs); rx != nil {
-		out["reindex"] = rx
-	}
+	rx, failed := h.reindexArtistFolder(r, folder.Name, abs)
+	addReindexOutcome(out, rx, failed)
 	writeJSON(w, http.StatusOK, out)
 }
 
 // reindexArtistFolder enqueues a re-index of one representative track under
 // the artist folder, which is enough for the scanner's reconcile to re-probe
 // the artist and pick up (or drop) the folder image — without re-indexing the
-// whole discography. Returns nil when re-indexing is disabled or the folder
-// has no readable track.
-func (h *ImagesHandler) reindexArtistFolder(r *http.Request, scanFolder string, absDir string) *reindexRef {
+// whole discography. Returns (nil, false) when re-indexing is disabled or the
+// folder has no readable track; failed is true when the enqueue was refused.
+func (h *ImagesHandler) reindexArtistFolder(r *http.Request, scanFolder string, absDir string) (*reindexRef, bool) {
 	p, ok := metadataedit.FirstAudioPath(absDir, h.Reader)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	return enqueueReindex(r.Context(), h.Reindex, scanFolder, []string{p})
 }

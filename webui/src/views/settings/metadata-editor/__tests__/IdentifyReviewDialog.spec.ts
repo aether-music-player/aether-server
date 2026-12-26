@@ -434,6 +434,42 @@ describe('IdentifyReviewDialog field selection', () => {
         await w.find('[data-test="identify-apply"]').trigger('click')
         expect(w.emitted('apply')![0][1]).toEqual(['title', 'year'])
     })
+
+    it('greys out the preview of an unticked field and drops its change mark', async () => {
+        const w = mountDialog([highResult])
+        const title = () => w.find('[data-test="identify-title-a.mp3"]')
+        expect(title().classes()).toContain('changed')
+        expect(title().classes()).not.toContain('skipped')
+
+        await w.find('[data-test="identify-field-title"]').setValue(false)
+        expect(title().classes()).toContain('skipped')
+        expect(title().classes()).not.toContain('changed')
+        expect(w.find('[data-test="identify-artist-a.mp3"]').classes()).not.toContain('skipped')
+    })
+
+    it('greys out the artist and genres columns when their fields are unticked', async () => {
+        genresMock.mockResolvedValue(['Grunge'])
+        const w = mountDialog([highResult])
+        await flushPromises()
+        await w.find('[data-test="identify-field-artists"]').setValue(false)
+        await w.find('[data-test="identify-field-genres"]').setValue(false)
+        expect(w.find('[data-test="identify-artist-a.mp3"]').classes()).toContain('skipped')
+        expect(w.find('[data-test="identify-genres-a.mp3"]').classes()).toContain('skipped')
+        expect(w.find('[data-test="identify-genres-a.mp3"]').classes()).not.toContain('changed')
+    })
+
+    it('ticks every field again each time the dialog opens', async () => {
+        const w = mountDialog([highResult])
+        await w.find('[data-test="identify-fields-none"]').trigger('click')
+
+        await w.setProps({ visible: false })
+        await w.setProps({ visible: true })
+
+        for (const field of IDENTIFY_FIELDS) {
+            const box = w.find(`[data-test="identify-field-${field.id}"]`)
+            expect((box.element as HTMLInputElement).checked).toBe(true)
+        }
+    })
 })
 
 describe('IdentifyReviewDialog genres', () => {

@@ -457,9 +457,10 @@ paths:
             `reindex` references the background re-index job enqueued for the
             written files; poll it via `listTaskExecutions` to know when the
             index reflects the edit. It is absent when nothing was
-            written, and also when the re-index could not be enqueued (task
-            runner disabled or queue full) — the writes still landed on disk
-            and the next scheduled scan reconciles them.
+            written, when the task runner is disabled, and when the re-index
+            could not be enqueued (queue full) — in that last case the
+            response carries `reindex_failed: true` instead. The writes
+            still landed on disk and the next scheduled scan reconciles them.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UpdateTracksResponse' }
@@ -469,6 +470,47 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /metadata/reindex:
+    post:
+      operationId: reindexTracks
+      summary: Queue one re-index for files written with `defer_reindex`.
+      description: >
+        An edit session writes every file with `defer_reindex: true` on
+        `updateTracks` and calls this once at the end with all the written
+        paths, so a save costs one background task, not one per request.
+        Validation matches `updateTracks`: a path outside the scan folder
+        root answers 400, an unconfigured scan folder 404, and a `paths`
+        list over `maxSelectionPaths` (50) or an empty `paths` list answers
+        422 `ValidationProblem`.
+      tags: [metadata-browse]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReindexRequest' }
+      responses:
+        '200':
+          description: >
+            `reindex` references the queued job (poll it via
+            `listTaskExecutions`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReindexResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '429':
+          description: >
+            The task queue is full (`queue_full`); nothing was queued. Retry
+            later; the next scheduled scan reconciles the written files.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /metadata/capabilities:
     get:
@@ -684,8 +726,9 @@ paths:
         Removes the same file `getArtistImage` serves, then enqueues a
         re-index of one representative track so the scanner's reconcile
         clears (or re-detects a fallback) artist image. `MutationResult`
-        here only ever sets `ok`/`reindex` — `slot`/`type` are absent
-        entirely, meaningless for an artist-folder image.
+        here only ever sets `ok`, `reindex` and `reindex_failed` —
+        `slot`/`type` are absent entirely, meaningless for an artist-folder
+        image.
       tags: [metadata-artist-image]
       parameters:
         - $ref: '#/components/parameters/ScanFolderName'
@@ -2673,26 +2716,43 @@ components:
         when the music-UI index reflects the edit; `complete` = current, any
         other terminal status = the write landed on disk but the index did not
         catch up and a scan is required. Absent when nothing needed
-        re-indexing, or when the re-index could not be enqueued (task runner
-        disabled or queue full) — the write still landed on disk and the next
-        scheduled scan reconciles it.
+        re-indexing, when the task runner is disabled, or when the re-index
+        could not be enqueued (queue full) — the response then carries
+        `reindex_failed: true`. Either way the write still landed on disk and
+        the next scheduled scan reconciles it.
       properties:
         execution_id: { type: string, format: uuid }
       required: [execution_id]
 
-    MutationResult:
+    ReindexOutcome:
       type: object
       description: >
-        Shared response shape: applyPicture always sets `ok`/`slot`/`type`
-        (plus `reindex` when a re-index was enqueued); clearPictureSelection
-        sets only `ok` (plus `reindex`) — `slot`/`type` are absent from that
-        response entirely, not merely empty.
+        How the re-index a write enqueues went, shared by every write
+        response. At most one of the two properties is present; neither when
+        nothing needed re-indexing or re-indexing is disabled.
       properties:
-        ok: { type: boolean }
-        slot: { $ref: '#/components/schemas/PictureSlot' }
-        type: { $ref: '#/components/schemas/PictureType' }
         reindex: { $ref: '#/components/schemas/ReindexRef' }
-      required: [ok]
+        reindex_failed:
+          type: boolean
+          description: >
+            true when the write landed but its re-index could not be queued;
+            the index catches up on the next scan. Absent otherwise.
+
+    MutationResult:
+      description: >
+        Shared response shape: applyPicture always sets `ok`/`slot`/`type`;
+        clearPictureSelection and deleteArtistImage set only `ok` —
+        `slot`/`type` are absent from those responses entirely, not merely
+        empty. All three also carry the `ReindexOutcome` (`reindex` when a
+        re-index was enqueued, `reindex_failed` when it could not be).
+      allOf:
+        - $ref: '#/components/schemas/ReindexOutcome'
+        - type: object
+          properties:
+            ok: { type: boolean }
+            slot: { $ref: '#/components/schemas/PictureSlot' }
+            type: { $ref: '#/components/schemas/PictureType' }
+          required: [ok]
 
     PictureCandidate:
       type: object
@@ -2856,7 +2916,38 @@ components:
             `maxSelectionPaths` (50) as the picture-selection endpoints — an
             oversized selection answers 422, itemising `/paths`.
         fields: { $ref: '#/components/schemas/UpdateTracksFields' }
+        defer_reindex:
+          type: boolean
+          description: >
+            When true the write queues no re-index and the response carries
+            neither `reindex` nor `reindex_failed`; the client queues one for
+            the whole edit session through `reindexTracks`.
       required: [scan_folder, paths, fields]
+
+    ReindexRequest:
+      type: object
+      properties:
+        scan_folder: { type: string, minLength: 1 }
+        paths:
+          type: array
+          items: { type: string }
+          minItems: 1
+          maxItems: 50
+          description: >
+            Written track paths, folder-relative, as sent to the write
+            endpoints. Capped at `maxSelectionPaths` (50); an oversized
+            list answers 422, itemising `/paths`.
+      required: [scan_folder, paths]
+
+    ReindexResponse:
+      type: object
+      description: >
+        The queued re-index job. A failure to queue is a problem+json
+        rejection (429 `queue_full`, 500, or 503 when re-indexing is
+        disabled), never a 200.
+      properties:
+        reindex: { $ref: '#/components/schemas/ReindexRef' }
+      required: [reindex]
 
     UpdateTracksResult:
       type: object
@@ -2870,18 +2961,19 @@ components:
       required: [path, ok]
 
     UpdateTracksResponse:
-      type: object
       description: >
-        One row per requested path, in request order, plus a reference to
-        the re-index job enqueued for the written files. Returned on
+        One row per requested path, in request order, plus the
+        `ReindexOutcome` for the written files. Returned on
         `updateTracks`' only success status, `200` — including when every
         row failed; see the operation's description for the status rule.
-      properties:
-        results:
-          type: array
-          items: { $ref: '#/components/schemas/UpdateTracksResult' }
-        reindex: { $ref: '#/components/schemas/ReindexRef' }
-      required: [results]
+      allOf:
+        - $ref: '#/components/schemas/ReindexOutcome'
+        - type: object
+          properties:
+            results:
+              type: array
+              items: { $ref: '#/components/schemas/UpdateTracksResult' }
+          required: [results]
 
     MetadataCapabilities:
       type: object
@@ -3212,14 +3304,15 @@ components:
       required: [scan_folder, path]
 
     ApplyArtistImageResult:
-      type: object
-      properties:
-        ok: { type: boolean }
-        path:
-          type: string
-          description: Folder-relative path of the written file, e.g. "Radiohead/artist.jpg".
-        reindex: { $ref: '#/components/schemas/ReindexRef' }
-      required: [ok, path]
+      allOf:
+        - $ref: '#/components/schemas/ReindexOutcome'
+        - type: object
+          properties:
+            ok: { type: boolean }
+            path:
+              type: string
+              description: Folder-relative path of the written file, e.g. "Radiohead/artist.jpg".
+          required: [ok, path]
 
     HealthStatus:
       type: object
@@ -4558,7 +4651,10 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ValidationProblem' }
     TooManyRequests:
-      description: A third-party upstream service is rate-limiting Aether's requests.
+      description: >
+        Too many requests: either a third-party upstream service is
+        rate-limiting Aether's requests, or the server's own task queue is full
+        (`queue_full`) and the request cannot be queued yet.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

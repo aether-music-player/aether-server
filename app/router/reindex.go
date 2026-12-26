@@ -6,13 +6,13 @@ import (
 
 	metadataHandler "github.com/aether-music-player/aether-server/app/router/handlers/metadata"
 	apptasks "github.com/aether-music-player/aether-server/app/tasks"
-	"github.com/aether-music-player/aether-server/internal/taskrunner"
 )
 
-// reindexEnqueuer adapts the task runner to the metadata handlers' Reindexer
-// interface: it enqueues a typed reindex job and returns its execution id.
+// reindexEnqueuer adapts the reindex batcher to the metadata handlers' Reindexer
+// interface: it merges the paths into the waiting reindex job (or enqueues a
+// new one) and returns that job's execution id.
 type reindexEnqueuer struct {
-	runner *taskrunner.Runner
+	batcher *apptasks.ReindexBatcher
 	// logger records a dropped enqueue (see EnqueueReindex); nil is safe,
 	// it just leaves that failure unlogged.
 	logger *slog.Logger
@@ -21,23 +21,20 @@ type reindexEnqueuer struct {
 var _ metadataHandler.Reindexer = reindexEnqueuer{}
 
 // metadataReindexer builds the metadata handlers' Reindexer over h's task
-// runner; nil when no task runner is configured, which disables re-indexing
+// reindex batcher; nil when none is configured, which disables re-indexing
 // but leaves the file writes themselves working.
 func (h *MainAppHandler) metadataReindexer() metadataHandler.Reindexer {
-	if h.taskRunner == nil {
+	if h.reindexBatcher == nil {
 		return nil
 	}
-	return reindexEnqueuer{runner: h.taskRunner, logger: h.logger}
+	return reindexEnqueuer{batcher: h.reindexBatcher, logger: h.logger}
 }
 
 func (e reindexEnqueuer) EnqueueReindex(_ context.Context, scanFolder string, absPaths []string) (string, error) {
-	id, _, err := taskrunner.Enqueue[apptasks.ReindexParams](
-		e.runner, apptasks.ReindexTaskName,
-		apptasks.ReindexParams{ScanFolder: scanFolder, Paths: absPaths},
-	)
+	id, err := e.batcher.Add(scanFolder, absPaths)
 	if err != nil {
-		// The caller (enqueueReindex) only drops the "reindex" field from the
-		// response and lets the next scheduled scan reconcile the edit — log
+		// The caller (enqueueReindex) drops the "reindex" field from the
+		// response, sets "reindex_failed" and lets the next scan reconcile the edit — log
 		// here so a dropped enqueue (e.g. a queue-full burst behind a long
 		// scan) still leaves an operator-visible trace.
 		if e.logger != nil {

@@ -264,6 +264,19 @@ func (r *Runner) List() []tempo.TaskInfo {
 	return r.queue.List()
 }
 
+// TaskStatus reports the status string ("waiting", "running", "complete", ...)
+// of an execution still in the runner's list; found is false for an id the
+// runner no longer (or never) knew.
+func (r *Runner) TaskStatus(id uuid.UUID) (status string, found bool) {
+	t, err := r.queue.GetTask(id)
+	if err != nil {
+		// tempo.ErrTaskNotFound for an unknown id; a store failure reads the
+		// same, as it did when this scanned List (which hides its errors).
+		return "", false
+	}
+	return t.Status.Str(), true
+}
+
 // ExecutionProgress is a running task's latest progress. done/total are raw work
 // units (the scan reports files×2 — one unit per file for the read pass, one for
 // the save pass); the UI derives the percentage. Absent unless the run is running.

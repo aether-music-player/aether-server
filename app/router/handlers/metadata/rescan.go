@@ -18,20 +18,34 @@ type reindexRef struct {
 	ExecutionID string `json:"execution_id"`
 }
 
-// enqueueReindex enqueues a re-index of absPaths, returning nil when
-// re-indexing is disabled (reindexer nil) or there is nothing to do (empty
-// list), in which case the response carries no "reindex" field. A failure to
-// enqueue is logged by the reindexer (the router's adapter over the task
-// runner) — this handler has no logger of its own. Either way the response
-// just omits "reindex": the file write already landed, and the next
-// scheduled scan reconciles it, so callers never fail the write on it.
-func enqueueReindex(ctx context.Context, reindexer Reindexer, scanFolder string, absPaths []string) *reindexRef {
+// addReindexOutcome records enqueueReindex's result on a response map:
+// "reindex" when a job was queued, "reindex_failed" when it could not be, and
+// neither when there was nothing to do.
+func addReindexOutcome(out map[string]any, rx *reindexRef, failed bool) {
+	if rx != nil {
+		out["reindex"] = rx
+	}
+	if failed {
+		out["reindex_failed"] = true
+	}
+}
+
+// enqueueReindex enqueues a re-index of absPaths. It returns a nil ref and
+// failed=false when re-indexing is disabled (reindexer nil) or there is nothing
+// to do (empty list): the response then carries neither "reindex" nor
+// "reindex_failed". When the reindexer is present and the list is not empty but
+// the enqueue errors (the queue is full) or yields no id, it returns a nil ref
+// and failed=true so the response can say "reindex_failed": the file write
+// already landed and the next scan reconciles it, so callers never fail the
+// write on it. The reindexer (the router's adapter over the task runner)
+// logs the cause; this handler has no logger of its own.
+func enqueueReindex(ctx context.Context, reindexer Reindexer, scanFolder string, absPaths []string) (ref *reindexRef, failed bool) {
 	if reindexer == nil || len(absPaths) == 0 {
-		return nil
+		return nil, false
 	}
 	id, err := reindexer.EnqueueReindex(ctx, scanFolder, absPaths)
 	if err != nil || id == "" {
-		return nil
+		return nil, true
 	}
-	return &reindexRef{ExecutionID: id}
+	return &reindexRef{ExecutionID: id}, false
 }

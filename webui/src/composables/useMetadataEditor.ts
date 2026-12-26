@@ -100,9 +100,28 @@ export function mergeUpdateResults(a: UpdateResult[], b: UpdateResult[]): Update
 export interface UpdateTracksResult {
     results: UpdateResult[]
     reindex?: ReindexRef
+    // True when any of the writes could not queue its reindex.
+    reindexFailed: boolean
+    // Every path any of the writes put on disk. Wider than the ok rows of a
+    // split patch: a path whose first write landed but whose second failed is
+    // not ok, yet its tags changed and the index must catch up.
+    written: string[]
     // A partial album-identity edit may have split the album; see the server's
     // updateTracks handler. Human-readable, surfaced once per save.
     warning?: string
+}
+
+// Thrown when the second write of a split patch fails after the first landed.
+// `cause` is the original error; `written` the paths the first write put on
+// disk, which still need a reindex.
+export class SplitWriteError extends Error {
+    constructor(
+        cause: unknown,
+        readonly written: string[]
+    ) {
+        super(cause instanceof Error ? cause.message : String(cause), { cause })
+        this.name = 'SplitWriteError'
+    }
 }
 
 // updateTracksPartitioned performs one logical tracks update, transparently
@@ -114,14 +133,29 @@ export interface UpdateTracksResult {
 export async function updateTracksPartitioned(
     body: UpdateTracksRequest
 ): Promise<UpdateTracksResult> {
+    const okPaths = (rows: UpdateResult[]) => rows.filter((r) => r.ok).map((r) => r.path)
     const parts = partitionFields(body.fields)
-    if (!parts) return MetadataApi.updateTracks(body)
+    if (!parts) {
+        const out = await MetadataApi.updateTracks(body)
+        return { ...out, reindexFailed: out.reindex_failed === true, written: okPaths(out.results) }
+    }
     const first = await MetadataApi.updateTracks({ ...body, fields: parts.names })
-    if (!first.results.some((r) => r.ok)) return first
-    const second = await MetadataApi.updateTracks({ ...body, fields: parts.mbids })
+    if (!first.results.some((r) => r.ok)) {
+        return { ...first, reindexFailed: first.reindex_failed === true, written: [] }
+    }
+    let second: Awaited<ReturnType<typeof MetadataApi.updateTracks>>
+    try {
+        second = await MetadataApi.updateTracks({ ...body, fields: parts.mbids })
+    } catch (err) {
+        // The names write is already on disk; hand its paths to the caller so
+        // the reindex still covers them.
+        throw new SplitWriteError(err, okPaths(first.results))
+    }
     return {
         results: mergeUpdateResults(first.results, second.results),
+        written: [...new Set([...okPaths(first.results), ...okPaths(second.results)])],
         reindex: second.reindex ?? first.reindex,
+        reindexFailed: first.reindex_failed === true || second.reindex_failed === true,
         // The identity fields ride in the names batch (first), so its warning
         // is the one that matters; fall back either way since it is one message.
         warning: first.warning ?? second.warning
@@ -138,12 +172,19 @@ export function useUpdateTracks() {
     onScopeDispose(() => abort.abort(), true)
     return useMutation({
         mutationFn: async (body: UpdateTracksRequest) => {
-            const out = await updateTracksPartitioned(body)
+            let out: UpdateTracksResult
+            try {
+                out = await updateTracksPartitioned(body)
+            } catch (err) {
+                // This path does not defer its reindex, so the original error
+                // is all the caller needs.
+                throw err instanceof SplitWriteError ? err.cause : err
+            }
             const { failed, pending } = await pollReindex(
                 out.reindex ? [out.reindex.execution_id] : [],
                 { signal: abort.signal }
             )
-            return { ...out, reindexFailed: failed > 0 || pending > 0 }
+            return { ...out, reindexFailed: failed > 0 || pending > 0 || out.reindexFailed }
         },
         onSuccess: (out) => {
             invalidateAfterMetadataWrite(qc)
@@ -303,7 +344,10 @@ export function useApplyPicture(opts: PictureMutationOptions = {}) {
                 out.reindex ? [out.reindex.execution_id] : [],
                 { signal: abort.signal }
             )
-            return { ...out, reindexFailed: failed > 0 || pending > 0 }
+            return {
+                ...out,
+                reindexFailed: failed > 0 || pending > 0 || out.reindex_failed === true
+            }
         },
         onSuccess: (out) => {
             // A quiet caller (batch/session save) owns invalidation and the
@@ -355,7 +399,10 @@ export function useDeletePicture(opts: PictureMutationOptions = {}) {
                 out?.reindex ? [out.reindex.execution_id] : [],
                 { signal: abort.signal }
             )
-            return { ...out, reindexFailed: failed > 0 || pending > 0 }
+            return {
+                ...out,
+                reindexFailed: failed > 0 || pending > 0 || out.reindex_failed === true
+            }
         },
         onSuccess: (out) => {
             // A quiet caller (batch/session save) owns invalidation and the

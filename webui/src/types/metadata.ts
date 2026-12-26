@@ -266,6 +266,9 @@ export interface UpdateTracksRequest {
     scan_folder: string
     paths: string[]
     fields: PatchFields
+    // Skip the post-write reindex; the caller queues one for the whole save
+    // through POST /metadata/reindex.
+    defer_reindex?: boolean
 }
 
 export interface UpdateResult {
@@ -274,14 +277,32 @@ export interface UpdateResult {
     error?: string
 }
 
+export interface ReindexRequest {
+    scan_folder: string
+    paths: string[]
+}
+
+// A failure to queue is a problem+json rejection (429/500/503), so a resolved
+// response always carries the job.
+export interface ReindexResponse {
+    reindex: ReindexRef
+}
+
 // A reference to a reindex execution that the server is running after a write.
 export interface ReindexRef {
     execution_id: string
 }
 
-export interface UpdateTracksResponse {
-    results: UpdateResult[]
+// What a write endpoint reports about the reindex it queued: a reference to
+// the job, or reindex_failed when the server could not queue one (the write is
+// on disk, the index is not catching up).
+export interface ReindexOutcome {
     reindex?: ReindexRef
+    reindex_failed?: boolean
+}
+
+export interface UpdateTracksResponse extends ReindexOutcome {
+    results: UpdateResult[]
     // Set when a partial write of an album-identity edit may have split the
     // album, stranding its manual cover, stars and created_at. Human-readable.
     warning?: string
@@ -358,16 +379,14 @@ export interface PicturesResponse {
     pictures: PictureInfo[]
 }
 
-export interface ApplyPictureResult {
+export interface ApplyPictureResult extends ReindexOutcome {
     ok: boolean
     slot: PictureSlot
     type: string
-    reindex?: ReindexRef
 }
 
-export interface DeletePictureResult {
+export interface DeletePictureResult extends ReindexOutcome {
     ok: boolean
-    reindex?: ReindexRef
 }
 
 // Whether the SELECTED folder is an artist folder, and the artist image it
@@ -387,16 +406,14 @@ export interface ArtistFolderInfo {
     current_image_meta?: ImageMeta
 }
 
-export interface ApplyArtistImageResult {
+export interface ApplyArtistImageResult extends ReindexOutcome {
     ok: boolean
     // Scan-folder-relative path of the written file, e.g. "Radiohead/artist.jpg".
     path: string
-    reindex?: ReindexRef
 }
 
-export interface DeleteArtistImageResult {
+export interface DeleteArtistImageResult extends ReindexOutcome {
     ok: boolean
-    reindex?: ReindexRef
 }
 
 // An image chosen in the picker but not yet persisted: it previews in the

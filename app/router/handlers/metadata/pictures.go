@@ -425,6 +425,9 @@ type applyPictureResult struct {
 	Slot    string      `json:"slot"`
 	Type    string      `json:"type"`
 	Reindex *reindexRef `json:"reindex,omitempty"`
+	// ReindexFailed is true when the write landed but its re-index could not be
+	// queued; the index catches up on the next scan.
+	ReindexFailed bool `json:"reindex_failed,omitempty"`
 }
 
 // applyPicture saves an image of one picture type to one slot: an art file in
@@ -502,8 +505,8 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 	// an embedded write changed the tracks' tags directly. Both go through the
 	// same background job now — the folder/embedded distinction no longer
 	// matters for how re-indexing runs.
-	rx := enqueueReindex(r.Context(), h.Reindex, folder.Name, al.Tracks())
-	writeJSON(w, http.StatusOK, applyPictureResult{OK: true, Slot: slot, Type: pt.ID, Reindex: rx})
+	rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, al.Tracks())
+	writeJSON(w, http.StatusOK, applyPictureResult{OK: true, Slot: slot, Type: pt.ID, Reindex: rx, ReindexFailed: failed})
 }
 
 // savePictureToSlot writes the image bytes to the requested slot, returning
@@ -580,9 +583,8 @@ func (h *ImagesHandler) removals(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	out := map[string]any{"ok": true}
-	if rx := enqueueReindex(r.Context(), h.Reindex, folder.Name, al.Tracks()); rx != nil {
-		out["reindex"] = rx
-	}
+	rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, al.Tracks())
+	addReindexOutcome(out, rx, failed)
 	writeJSON(w, http.StatusOK, out)
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -1207,6 +1208,50 @@ func TestApplyPicture_EnqueuesReindexOfFolderTracks(t *testing.T) {
 	}
 	if resp.Reindex == nil || resp.Reindex.ExecutionID != "exec-1" {
 		t.Fatalf("expected a reindex execution id, got %+v", resp.Reindex)
+	}
+}
+
+func TestApplyPictureReportsReindexFailed(t *testing.T) {
+	src := "../../../../internal/metadataedit/testdata/empty.flac"
+	if _, err := os.Stat(src); err != nil {
+		t.Skipf("no fixture: %v", err)
+	}
+	root := t.TempDir()
+	albumDir := filepath.Join(root, "Artist", "Album")
+	if err := os.MkdirAll(albumDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyFixture(t, src, filepath.Join(albumDir, "01.flac"))
+
+	rx := &fakeReindexer{err: errors.New("TaskQueue full")}
+	r, folder := newPictureHandlerWithReindex(t, root, stubCoverArt{}, rx)
+
+	body := &bytes.Buffer{}
+	mw := multipart.NewWriter(body)
+	_ = mw.WriteField("scan_folder", folder.Name)
+	_ = mw.WriteField("slot", "folder")
+	_ = mw.WriteField("type", "Front Cover")
+	_ = mw.WriteField("paths", "Artist/Album/01.flac")
+	part, _ := mw.CreateFormFile("image", "cover.png")
+	_, _ = part.Write(pngBytes)
+	_ = mw.Close()
+
+	req := httptest.NewRequest("POST", "/metadata/pictures", body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Reindex       *json.RawMessage `json:"reindex"`
+		ReindexFailed bool             `json:"reindex_failed"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reindex != nil || !resp.ReindexFailed {
+		t.Fatalf("expected reindex_failed and no reindex, got %s", w.Body.String())
 	}
 }
 

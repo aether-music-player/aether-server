@@ -11,6 +11,27 @@ enableAutoUnmount(afterEach)
 // own `directives: { tooltip: ... }` recorder, which takes precedence.
 config.global.directives = { ...config.global.directives, tooltip: Tooltip }
 
+// Node 25+ ships its own Web Storage globals. Without --localstorage-file they
+// read as undefined, and because Node defines them on globalThis first, they hide
+// the working Storage objects jsdom provides — so every spec touching
+// localStorage fails with "Cannot read properties of undefined". Point the
+// globals back at jsdom's. `window` is globalThis here, so the real ones come
+// from the JSDOM instance vitest exposes as `jsdom`. A no-op on Node 22 (CI),
+// where jsdom's already win.
+const jsdomWindow = (globalThis as { jsdom?: { window: Window } }).jsdom?.window
+if (jsdomWindow) {
+    for (const key of ['localStorage', 'sessionStorage'] as const) {
+        const storage = jsdomWindow[key]
+        if (storage && globalThis[key] !== storage) {
+            Object.defineProperty(globalThis, key, {
+                value: storage,
+                configurable: true,
+                writable: true
+            })
+        }
+    }
+}
+
 // jsdom does not implement ResizeObserver; stub it for component tests that use
 // PrimeVue TabList (which binds a ResizeObserver in its mounted hook).
 if (typeof ResizeObserver === 'undefined') {

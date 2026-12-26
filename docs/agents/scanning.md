@@ -183,12 +183,17 @@ The metadata editor never calls `RescanPaths` directly. Every write handler
 (`app/router/handlers/metadata`: `updateTracks`, `applyPicture`, `removals`,
 and the artist-folder `setArtistImage`/`deleteArtistImage`) writes to disk
 first, then enqueues a `reindex` task (`app/tasks/reindex.go`,
-`ReindexParams{ScanFolder, Paths}`; `NewReindexTaskFn` reuses one `Scanner`,
-like `NewScanTaskFn` does, and just calls `RescanPaths`) through the
+`ReindexParams{ScanFolder, Paths, Batch}`; `NewReindexTaskFn` reuses one
+`Scanner`, like `NewScanTaskFn` does, and just calls `RescanPaths`) through the
 `metadata.Reindexer` interface — implemented by the router's `reindexEnqueuer`
-over `*taskrunner.Runner` — and reports it as `reindex: {execution_id}` in the
-response (`enqueueReindex`; omitted when nothing was written, or re-indexing
-is disabled because no task runner is configured). The metadata API
+over the `ReindexBatcher` (below) — and reports it as `reindex: {execution_id}`
+in the response (`enqueueReindex`; omitted when nothing was written, or
+re-indexing is disabled because no task runner is configured). When the enqueue
+itself fails (the queue is full) the write still succeeds and the response
+carries `reindex_failed: true` instead; the SPA warns that the edit is not
+indexed until the next scan. `POST /metadata/reindex` has no write to keep, so
+it answers problem+json instead (429 `queue_full`, 500 `internal`, 503
+`unavailable` when re-indexing is disabled). The metadata API
 addresses the selection by `scan_folder` (the configured folder's name)
 directly, and `RescanPaths` stamps the ADDRESSED folder's name, so for a
 file reachable from two folders an edit made through the non-owning folder
@@ -209,7 +214,44 @@ precisely because tempo coalesces by **task name**, ignoring params: a single
 `scan` task would let a full run fold onto an in-flight incremental one and be
 silently dropped. `reindex` is not a singleton — every enqueue carries a
 different path list, so coalescing two edits' re-indexes would silently drop one
-of them.
+of them. Instead the paths are merged by hand, below.
+
+**Reindex batching (`app/tasks/reindex_batch.go`).** Why: on 2026-12-26 an
+Identify-album save sent one `PUT /metadata/tracks` per track, each queued its
+own `reindex`; the jobs run one at a time and tempo holds only 20 waiting
+tasks, so later enqueues failed with `ErrQueueFull`, the failure was only
+logged and some tracks stayed in the old album row. Now `ReindexBatcher.Add`
+merges the paths into the scan folder's current batch while its job is still
+waiting; otherwise it enqueues a new job carrying a fresh `Batch` token and
+makes it the folder's current batch. Batches are kept by token: a job that has
+started but not yet called `Take` keeps its batch (a later `Add` never deletes
+it), and `Add` prunes batches whose job is Gone (`ReindexJobState`: Waiting,
+Running, Gone — cancelled, finished, failed or unknown to the runner all read
+as Gone, so a vanished job is never mergeable). A cancelled waiting job thus
+gets a new job on the next `Add`; cancelling a waiting reindex on the Tasks page
+discards every save merged into it, so the prune logs a warning (job, scan
+folder, path count) when it drops a batch that still holds paths. The task
+calls `Take(params)` at the start of the run: it returns the batch's sorted,
+de-duplicated paths and removes the batch; after a restart the batch is unknown
+(batches live in memory only, while tempo reloads the waiting job from the DB)
+and it falls back to `params.Paths` (the first request's paths) and logs a
+warning naming the batch token, scan folder and number of paths. The paths
+merged into that job are lost until the next scan; this is accepted, there is
+deliberately no durable batch table. A job with an empty `Batch` (no batcher in
+use) is not a restart and does not warn. `NewRunnerReindexBatcher(log, runner)`
+wires it over `taskrunner.Enqueue` and `Runner.TaskStatus`.
+
+**One reindex per save.** `PUT /metadata/tracks` accepts `defer_reindex: true`
+to skip its own reindex; the client then calls `POST /metadata/reindex`
+(`{scan_folder, paths}` → `{reindex: {execution_id}}`, paths folder-relative
+and resolved in the root like the write endpoints) once for the whole session.
+Queueing is that request's only action, so a failure is a problem+json
+rejection, not a flag: 429 `queue_full` (`taskrunner.ErrQueueFull`, as in
+`triggerTask`), 500 `internal` (any other error or an empty id), 503
+`unavailable` (re-indexing disabled). The SPA (`useEditSession.ts`) writes every
+tag batch with `defer_reindex`, then sends the written paths in chunks of 50; a
+chunk whose request is rejected (any of the above, or a transport error)
+surfaces as a "not confirmed" warning.
 
 The SPA polls the enqueued job instead of trusting the write to mean "the
 index is current" — a guarantee the old synchronous call gave for free and

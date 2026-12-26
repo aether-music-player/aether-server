@@ -18,6 +18,8 @@ import type {
     PictureSlot,
     PicturesResponse,
     RawTagsResponse,
+    ReindexRequest,
+    ReindexResponse,
     SearchFoldersResponse,
     UpdateTracksRequest,
     UpdateTracksResponse
@@ -55,6 +57,13 @@ export async function listTracks(scanFolder: string, path: string) {
 // server also reports whether its post-write re-index succeeded.
 export async function updateTracks(body: UpdateTracksRequest): Promise<UpdateTracksResponse> {
     const { data } = await apiClient.put<UpdateTracksResponse>('/metadata/tracks', body)
+    return data
+}
+
+// reindexTracks queues one reindex for paths written with defer_reindex. The
+// server takes at most 50 paths per request; the caller chunks.
+export async function reindexTracks(body: ReindexRequest): Promise<ReindexResponse> {
+    const { data } = await apiClient.post<ReindexResponse>('/metadata/reindex', body)
     return data
 }
 

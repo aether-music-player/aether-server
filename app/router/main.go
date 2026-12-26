@@ -18,6 +18,7 @@ import (
 	"github.com/aether-music-player/aether-server/app/router/handlers/subsonic"
 	usersHandler "github.com/aether-music-player/aether-server/app/router/handlers/users"
 	"github.com/aether-music-player/aether-server/app/spa"
+	apptasks "github.com/aether-music-player/aether-server/app/tasks"
 	"github.com/aether-music-player/aether-server/internal/artist"
 	"github.com/aether-music-player/aether-server/internal/assetstore"
 	"github.com/aether-music-player/aether-server/internal/identify"
@@ -48,12 +49,15 @@ import (
 const ImageCacheDir = "image-cache"
 
 type Cfg struct {
-	Logger        *slog.Logger
-	TaskRunner    *taskrunner.Runner
-	TaskLogGetter taskrunner.TaskLogGetter
-	Scheduler     *taskrunner.Scheduler
-	Store         *store.Store
-	DataDir       string
+	Logger     *slog.Logger
+	TaskRunner *taskrunner.Runner
+	// ReindexBatcher merges the metadata editor's reindex requests into one
+	// queued job; nil disables editor-triggered re-indexing.
+	ReindexBatcher *apptasks.ReindexBatcher
+	TaskLogGetter  taskrunner.TaskLogGetter
+	Scheduler      *taskrunner.Scheduler
+	Store          *store.Store
+	DataDir        string
 	// ScanFolders is the set of directories the server scans, from the config
 	// file. The /rest media handlers only serve files under their roots.
 	ScanFolders   *scanfolder.Set
@@ -108,31 +112,32 @@ type Cfg struct {
 }
 
 type MainAppHandler struct {
-	router        *mux.Router
-	logger        *slog.Logger
-	taskRunner    *taskrunner.Runner
-	taskLogGetter taskrunner.TaskLogGetter
-	scheduler     *taskrunner.Scheduler
-	store         *store.Store
-	dataDir       string
-	scanFolders   *scanfolder.Set
-	tagReader     tags.Reader
-	artistFetcher artistsHandler.Fetcher
-	artistImages  *artist.ImageService
-	assets        *assetstore.Store
-	images        *imagecache.Cache
-	identifier    *identify.Identifier
-	identifyOff   string
-	authMethod    string
-	users         *user.Service
-	passwords     *password.Service
-	loginGuard    loginflow.Guard
-	reauth        *throttle.Backoff
-	sessions      *cookieauth.Manager
-	tokens        *pat.Service
-	headerAuth    *headerauth.HeaderHandler
-	adminGroup    string
-	problems      *problemjson.Writer
+	router         *mux.Router
+	logger         *slog.Logger
+	taskRunner     *taskrunner.Runner
+	reindexBatcher *apptasks.ReindexBatcher
+	taskLogGetter  taskrunner.TaskLogGetter
+	scheduler      *taskrunner.Scheduler
+	store          *store.Store
+	dataDir        string
+	scanFolders    *scanfolder.Set
+	tagReader      tags.Reader
+	artistFetcher  artistsHandler.Fetcher
+	artistImages   *artist.ImageService
+	assets         *assetstore.Store
+	images         *imagecache.Cache
+	identifier     *identify.Identifier
+	identifyOff    string
+	authMethod     string
+	users          *user.Service
+	passwords      *password.Service
+	loginGuard     loginflow.Guard
+	reauth         *throttle.Backoff
+	sessions       *cookieauth.Manager
+	tokens         *pat.Service
+	headerAuth     *headerauth.HeaderHandler
+	adminGroup     string
+	problems       *problemjson.Writer
 }
 
 func (h *MainAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -263,31 +268,32 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	app := MainAppHandler{
-		router:        r,
-		logger:        logger,
-		taskRunner:    cfg.TaskRunner,
-		taskLogGetter: cfg.TaskLogGetter,
-		scheduler:     cfg.Scheduler,
-		store:         cfg.Store,
-		dataDir:       cfg.DataDir,
-		scanFolders:   cfg.ScanFolders,
-		tagReader:     cfg.TagReader,
-		artistFetcher: cfg.ArtistFetcher,
-		artistImages:  cfg.ArtistImages,
-		assets:        assetstore.New(filepath.Join(cfg.DataDir, "metadata")),
-		images:        imagecache.New(filepath.Join(cfg.DataDir, ImageCacheDir)),
-		identifier:    cfg.Identifier,
-		identifyOff:   cfg.IdentifyUnavailableReason,
-		authMethod:    cfg.AuthMethod,
-		users:         cfg.Users,
-		passwords:     cfg.Passwords,
-		loginGuard:    cfg.LoginGuard,
-		reauth:        cfg.Reauth,
-		sessions:      cfg.Sessions,
-		tokens:        cfg.Tokens,
-		headerAuth:    cfg.HeaderAuth,
-		adminGroup:    cfg.AdminGroup,
-		problems:      problems.New(cfg.Production),
+		router:         r,
+		logger:         logger,
+		taskRunner:     cfg.TaskRunner,
+		reindexBatcher: cfg.ReindexBatcher,
+		taskLogGetter:  cfg.TaskLogGetter,
+		scheduler:      cfg.Scheduler,
+		store:          cfg.Store,
+		dataDir:        cfg.DataDir,
+		scanFolders:    cfg.ScanFolders,
+		tagReader:      cfg.TagReader,
+		artistFetcher:  cfg.ArtistFetcher,
+		artistImages:   cfg.ArtistImages,
+		assets:         assetstore.New(filepath.Join(cfg.DataDir, "metadata")),
+		images:         imagecache.New(filepath.Join(cfg.DataDir, ImageCacheDir)),
+		identifier:     cfg.Identifier,
+		identifyOff:    cfg.IdentifyUnavailableReason,
+		authMethod:     cfg.AuthMethod,
+		users:          cfg.Users,
+		passwords:      cfg.Passwords,
+		loginGuard:     cfg.LoginGuard,
+		reauth:         cfg.Reauth,
+		sessions:       cfg.Sessions,
+		tokens:         cfg.Tokens,
+		headerAuth:     cfg.HeaderAuth,
+		adminGroup:     cfg.AdminGroup,
+		problems:       problems.New(cfg.Production),
 	}
 	if app.authMethod == "" {
 		app.authMethod = "none"

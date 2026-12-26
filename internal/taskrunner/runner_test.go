@@ -9,6 +9,7 @@ import (
 
 	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/glebarez/sqlite"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -195,5 +196,25 @@ func TestRunnerNonSingletonDoesNotCoalesce(t *testing.T) {
 	}
 	if id1 == id2 {
 		t.Fatal("non-singleton enqueues must get distinct execution ids")
+	}
+}
+
+func TestRunnerTaskStatus(t *testing.T) {
+	// Never started, so an enqueued task stays waiting.
+	runner, err := taskrunner.NewRunner(taskrunner.Cfg{Parallelism: 1, QueueSize: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.RegisterTask(func(ctx context.Context, log *slog.Logger) error { return nil }, "t", 1)
+	id, _, err := runner.AddRun("t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, found := runner.TaskStatus(id)
+	if !found || status != "waiting" {
+		t.Fatalf("TaskStatus = %q, %v; want waiting, true", status, found)
+	}
+	if status, found := runner.TaskStatus(uuid.New()); found || status != "" {
+		t.Fatalf("unknown id: TaskStatus = %q, %v; want empty, false", status, found)
 	}
 }

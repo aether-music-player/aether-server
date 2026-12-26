@@ -832,6 +832,68 @@ describe('IdentifyAlbumDialog field selection', () => {
         await w.find('[data-test="album-apply"]').trigger('click')
         expect(w.emitted('apply')![0][1]).toEqual(['album'])
     })
+
+    it('greys out the preview of an unticked field and drops its change mark', async () => {
+        const w = mountDialog([albumA])
+        const artist = () => w.find('[data-test="album-artist-01.mp3"]')
+        expect(artist().classes()).toContain('changed')
+        expect(artist().classes()).not.toContain('skipped')
+
+        await w.find('[data-test="album-field-artists"]').setValue(false)
+        expect(artist().classes()).toContain('skipped')
+        expect(artist().classes()).not.toContain('changed')
+        // The other columns still preview what they stage.
+        expect(w.find('[data-test="album-title-01.mp3"]').classes()).not.toContain('skipped')
+
+        await w.find('[data-test="album-field-artists"]').setValue(true)
+        expect(artist().classes()).not.toContain('skipped')
+    })
+
+    it('greys out every previewed field that None unticks', async () => {
+        const w = mountDialog([albumA])
+        await w.find('[data-test="album-fields-none"]').trigger('click')
+        for (const col of ['title', 'artist', 'album', 'year']) {
+            expect(w.find(`[data-test="album-${col}-01.mp3"]`).classes()).toContain('skipped')
+        }
+        expect(w.find('[data-test="album-row-01.mp3"] .col-index').classes()).toContain('skipped')
+    })
+
+    it('greys out the disc banners when the disc number field is unticked', async () => {
+        const w = mountDialog([multiDisc])
+        const banner = () => w.find('.disc-header')
+        expect(banner().classes()).not.toContain('skipped')
+        await w.find('[data-test="album-field-disc_number"]').setValue(false)
+        expect(banner().classes()).toContain('skipped')
+    })
+
+    it('greys out the genres and release type lines when their fields are unticked', async () => {
+        genresMock.mockResolvedValue(['Grunge'])
+        typesMock.mockResolvedValue(['Album'])
+        const w = mountDialog([albumA])
+        await flushPromises()
+        expect(w.find('[data-test="album-genres"]').classes()).not.toContain('skipped')
+
+        await w.find('[data-test="album-field-genres"]').setValue(false)
+        await w.find('[data-test="album-field-release_types"]').setValue(false)
+        expect(w.find('[data-test="album-genres"]').classes()).toContain('skipped')
+        expect(w.find('[data-test="album-types"]').classes()).toContain('skipped')
+    })
+
+    it('ticks every field again each time the dialog opens', async () => {
+        const w = mountDialog([albumA])
+        await w.find('[data-test="album-fields-none"]').trigger('click')
+        await w.find('[data-test="album-field-album"]').setValue(true)
+
+        await w.setProps({ visible: false })
+        await w.setProps({ visible: true })
+
+        for (const field of IDENTIFY_FIELDS) {
+            const box = w.find(`[data-test="album-field-${field.id}"]`)
+            expect((box.element as HTMLInputElement).checked).toBe(true)
+        }
+        await w.find('[data-test="album-apply"]').trigger('click')
+        expect(w.emitted('apply')![0][1]).toEqual([...ALL_IDENTIFY_FIELD_IDS])
+    })
 })
 
 describe('IdentifyAlbumDialog genres', () => {

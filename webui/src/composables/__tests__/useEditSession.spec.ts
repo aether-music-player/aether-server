@@ -27,8 +27,10 @@ const applyPictureSpy = vi.hoisted(() => vi.fn())
 const deletePictureSpy = vi.hoisted(() => vi.fn())
 const applyArtistImageSpy = vi.hoisted(() => vi.fn())
 const deleteArtistImageSpy = vi.hoisted(() => vi.fn())
+const reindexTracksSpy = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/api/Metadata', () => ({
     updateTracks: (...args: unknown[]) => updateTracksSpy(...args),
+    reindexTracks: (...args: unknown[]) => reindexTracksSpy(...args),
     applyArtistImage: (...args: unknown[]) => applyArtistImageSpy(...args),
     deleteArtistImage: (...args: unknown[]) => deleteArtistImageSpy(...args)
 }))
@@ -356,6 +358,8 @@ describe('picture staging', () => {
     beforeEach(() => {
         updateTracksSpy.mockReset()
         updateTracksSpy.mockResolvedValue({ results: [{ path: 'album/a.mp3', ok: true }] })
+        reindexTracksSpy.mockReset()
+        reindexTracksSpy.mockResolvedValue({ reindex: { execution_id: 'r-default' } })
         applyPictureSpy.mockReset()
         applyPictureSpy.mockResolvedValue({ ok: true, slot: 'folder', type: 'Back Cover' })
         deletePictureSpy.mockReset()
@@ -497,6 +501,129 @@ describe('picture staging', () => {
             .map((c) => c[0])
             .filter((t) => t.summary === 'Saved, but the index was not confirmed updated')
 
+    // One reindex per save: tag batches are written with defer_reindex and the
+    // written paths go to POST /metadata/reindex once at the end.
+    const okRows = (paths: string[]) => ({ results: paths.map((path) => ({ path, ok: true })) })
+
+    it('save defers every tag write and sends one reindex', async () => {
+        const paths = ['album/a.mp3', 'album/b.mp3', 'album/c.mp3']
+        const session = mkSession(paths.map((path) => mkTrack({ path })))
+        updateTracksSpy.mockImplementation(async (body: { paths: string[] }) => okRows(body.paths))
+        reindexTracksSpy.mockResolvedValue({ reindex: { execution_id: 'r-1' } })
+        paths.forEach((p, i) => session.stageField([p], 'title', `T${i}`))
+        await session.save()
+        expect(updateTracksSpy).toHaveBeenCalledTimes(3)
+        for (const call of updateTracksSpy.mock.calls) {
+            expect(call[0]).toMatchObject({ defer_reindex: true })
+        }
+        expect(reindexTracksSpy).toHaveBeenCalledTimes(1)
+        expect(reindexTracksSpy).toHaveBeenCalledWith({ scan_folder: 'Main', paths })
+        expect(pollReindexSpy).toHaveBeenCalledWith(['r-1'], { signal: expect.any(AbortSignal) })
+    })
+
+    it('save reindexes only the written paths', async () => {
+        const session = mkSession([
+            mkTrack({ path: 'album/a.mp3' }),
+            mkTrack({ path: 'album/b.mp3' })
+        ])
+        updateTracksSpy.mockResolvedValue({
+            results: [
+                { path: 'album/a.mp3', ok: true },
+                { path: 'album/b.mp3', ok: false, error: 'nope' }
+            ]
+        })
+        session.stageField(['album/a.mp3', 'album/b.mp3'], 'title', 'New')
+        await session.save()
+        expect(reindexTracksSpy).toHaveBeenCalledTimes(1)
+        expect(reindexTracksSpy).toHaveBeenCalledWith({
+            scan_folder: 'Main',
+            paths: ['album/a.mp3']
+        })
+
+        reindexTracksSpy.mockClear()
+        const failing = mkSession([mkTrack({ path: 'album/a.mp3' })])
+        updateTracksSpy.mockResolvedValue({ results: [{ path: 'album/a.mp3', ok: false }] })
+        failing.stageField(['album/a.mp3'], 'title', 'New')
+        await failing.save()
+        expect(reindexTracksSpy).not.toHaveBeenCalled()
+    })
+
+    it('save reindexes a path the first split write wrote though the second failed', async () => {
+        const session = mkSession([mkTrack({ path: 'album/a.mp3' })])
+        updateTracksSpy
+            .mockResolvedValueOnce({ results: [{ path: 'album/a.mp3', ok: true }] })
+            .mockResolvedValueOnce({ results: [{ path: 'album/a.mp3', ok: false, error: 'x' }] })
+        session.stageField(['album/a.mp3'], 'artists', [{ name: 'New', mbid: 'new-id' }])
+        await session.save()
+        expect(updateTracksSpy).toHaveBeenCalledTimes(2)
+        expect(reindexTracksSpy).toHaveBeenCalledWith({
+            scan_folder: 'Main',
+            paths: ['album/a.mp3']
+        })
+    })
+
+    it('save reindexes the first split write when the second write throws', async () => {
+        const session = mkSession([mkTrack({ path: 'album/a.mp3' })])
+        updateTracksSpy
+            .mockResolvedValueOnce({ results: [{ path: 'album/a.mp3', ok: true }] })
+            .mockRejectedValueOnce(new Error('network down'))
+        session.stageField(['album/a.mp3'], 'artists', [{ name: 'New', mbid: 'new-id' }])
+        await session.save()
+        expect(updateTracksSpy).toHaveBeenCalledTimes(2)
+        expect(reindexTracksSpy).toHaveBeenCalledWith({
+            scan_folder: 'Main',
+            paths: ['album/a.mp3']
+        })
+        // The transport error is still reported, as the original error.
+        const errorToasts = toastAddSpy.mock.calls
+            .map((c) => c[0])
+            .filter((t) => t.severity === 'error')
+        expect(errorToasts).toEqual([expect.objectContaining({ detail: 'network down' })])
+    })
+
+    it('save counts tracks, not requests, when a reindex chunk is not queued', async () => {
+        const paths = Array.from({ length: 50 }, (_, i) => `album/${i}.mp3`)
+        const session = mkSession(paths.map((path) => mkTrack({ path })))
+        updateTracksSpy.mockImplementation(async (body: { paths: string[] }) => okRows(body.paths))
+        reindexTracksSpy.mockRejectedValue(new Error('429 queue_full'))
+        session.stageField(paths, 'title', 'Same')
+        await session.save()
+        expect(reindexWarnings()).toEqual([
+            expect.objectContaining({
+                detail: expect.stringContaining('for 50 items;')
+            })
+        ])
+    })
+
+    it('save sends the reindex in chunks of 50', async () => {
+        const paths = Array.from({ length: 120 }, (_, i) => `album/${i}.mp3`)
+        const session = mkSession(paths.map((path) => mkTrack({ path })))
+        updateTracksSpy.mockImplementation(async (body: { paths: string[] }) => okRows(body.paths))
+        let n = 0
+        reindexTracksSpy.mockImplementation(async () => ({
+            reindex: { execution_id: `r-${++n}` }
+        }))
+        session.stageField(paths, 'title', 'Same')
+        await session.save()
+        expect(reindexTracksSpy.mock.calls.map((c) => c[0].paths.length)).toEqual([50, 50, 20])
+        expect(pollReindexSpy).toHaveBeenCalledWith(['r-1', 'r-2', 'r-3'], {
+            signal: expect.any(AbortSignal)
+        })
+    })
+
+    it('save warns when the reindex could not be queued', async () => {
+        const session = mkSession()
+        reindexTracksSpy.mockRejectedValue(new Error('429 queue_full'))
+        session.stageField(['album/a.mp3'], 'title', 'New')
+        await session.save()
+        expect(reindexWarnings()).toEqual([
+            expect.objectContaining({
+                severity: 'warn',
+                detail: 'The re-index did not confirm completion for 1 item; if the change does not appear, a full scan will fix it.'
+            })
+        ])
+    })
+
     // The flagship contract this task adds: save() does not poll per-write. It
     // collects every write's execution id — pictures AND tag batches — and
     // polls them all in ONE call at the end, only invalidating caches (and
@@ -509,10 +636,8 @@ describe('picture staging', () => {
             type: 'Back Cover',
             reindex: { execution_id: 'pic-1' }
         })
-        updateTracksSpy.mockResolvedValue({
-            results: [{ path: 'album/a.mp3', ok: true }],
-            reindex: { execution_id: 'tag-1' }
-        })
+        updateTracksSpy.mockResolvedValue({ results: [{ path: 'album/a.mp3', ok: true }] })
+        reindexTracksSpy.mockResolvedValue({ reindex: { execution_id: 'tag-1' } })
         let resolvePoll!: (v: { failed: number; pending: number }) => void
         pollReindexSpy.mockReturnValue(
             new Promise((resolve) => {
