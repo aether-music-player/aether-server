@@ -295,7 +295,7 @@ paths:
         the POST body, decoded the same way as the picture-selection
         endpoints: this was one of the endpoints the production 431 was
         reported against (a repeated `?paths=` query param overflowing a
-        reverse proxy's header buffer even at the pre-existing 50-path cap).
+        reverse proxy's header buffer even at a modest path count).
         A read that needs a list is a POST to a read sub-resource — not
         GET-with-body, not the (unsupported-by-tooling) IETF `QUERY` method.
         Always 200 once the selection itself is valid: a per-file read
@@ -431,8 +431,8 @@ paths:
         field combination, a scan folder that is not configured, a path
         outside the scan folder root) fails before any row is attempted and
         answers the normal `application/problem+json` 400/404 below; a `paths`
-        selection over the shared `maxSelectionPaths` cap (50, the same bound
-        the picture-selection endpoints enforce) answers 422
+        selection over the write cap (100, `limits.write_paths` in
+        `/metadata/capabilities`) answers 422
         `ValidationProblem`, itemising `/paths`. Once the request is accepted
         the response is always `200`
         — like its read-only sibling `batchReadRawTags` — whatever happened
@@ -481,7 +481,8 @@ paths:
         paths, so a save costs one background task, not one per request.
         Validation matches `updateTracks`: a path outside the scan folder
         root answers 400, an unconfigured scan folder 404, and a `paths`
-        list over `maxSelectionPaths` (50) or an empty `paths` list answers
+        list over the write cap (100, `limits.write_paths` in
+        `/metadata/capabilities`) or an empty `paths` list answers
         422 `ValidationProblem`.
       tags: [metadata-browse]
       requestBody:
@@ -2611,8 +2612,12 @@ components:
           type: array
           items: { type: string }
           minItems: 1
-          maxItems: 50
-          description: Selected track paths, folder-relative.
+          description: >
+            Selected track paths, folder-relative. The cap depends on the
+            endpoint's cost class: 1000 for reads (raw-tags, inventory,
+            identify-album), 100 for removals, 25 for identify — see `limits`
+            in `/metadata/capabilities`. Over the cap answers 422,
+            itemising `/paths`.
       required: [scan_folder, paths]
 
     RawTagsRequest:
@@ -2680,8 +2685,8 @@ components:
       description: >
         multipart/form-data. Exactly one of `image`/`image_url` must be
         supplied; if both are present the uploaded file wins and `image_url`
-        is never consulted. `paths` is capped at the same `maxSelectionPaths`
-        (50) as the JSON-bodied selection endpoints — an oversized selection
+        is never consulted. `paths` is capped at the write cap (100,
+        `limits.write_paths` in `/metadata/capabilities`) — an oversized selection
         answers 422, itemising `/paths` — and the whole request is additionally
         bounded by a 12 MiB size cap.
       properties:
@@ -2690,7 +2695,7 @@ components:
           type: array
           items: { type: string }
           minItems: 1
-          maxItems: 50
+          maxItems: 100
           description: Selected track paths, folder-relative; one repeated form field per path.
         slot: { $ref: '#/components/schemas/PictureSlot' }
         type: { $ref: '#/components/schemas/PictureType' }
@@ -2910,10 +2915,10 @@ components:
           type: array
           items: { type: string }
           minItems: 1
-          maxItems: 50
+          maxItems: 100
           description: >
-            Selected track paths, folder-relative. Capped at the same
-            `maxSelectionPaths` (50) as the picture-selection endpoints — an
+            Selected track paths, folder-relative. Capped at the write cap
+            (100, `limits.write_paths` in `/metadata/capabilities`) — an
             oversized selection answers 422, itemising `/paths`.
         fields: { $ref: '#/components/schemas/UpdateTracksFields' }
         defer_reindex:
@@ -2932,10 +2937,11 @@ components:
           type: array
           items: { type: string }
           minItems: 1
-          maxItems: 50
+          maxItems: 100
           description: >
             Written track paths, folder-relative, as sent to the write
-            endpoints. Capped at `maxSelectionPaths` (50); an oversized
+            endpoints. Capped at the write cap (100, `limits.write_paths`
+            in `/metadata/capabilities`); an oversized
             list answers 422, itemising `/paths`.
       required: [scan_folder, paths]
 
