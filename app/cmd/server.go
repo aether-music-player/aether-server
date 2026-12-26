@@ -197,7 +197,7 @@ func runServer(configFile string) error {
 		taskrunner.Singleton(), taskrunner.ExclusionGroup(tasks.LibraryWriteExclusionGroup))
 	// Every editor write funnels through one batcher, so a burst of saves merges
 	// into the waiting reindex job instead of one queued job per file.
-	reindexBatcher := tasks.NewRunnerReindexBatcher(runner)
+	reindexBatcher := tasks.NewRunnerReindexBatcher(l.With(slog.String("component", "reindex")), runner)
 	taskrunner.Register[tasks.ReindexParams](runner, tasks.NewReindexTaskFn(scanCfg, dataStore, tagReader, reindexBatcher), tasks.ReindexTaskName, 1,
 		taskrunner.ExclusionGroup(tasks.LibraryWriteExclusionGroup))
 	// Prune orphaned cover derivatives and stored covers. It reads the whole

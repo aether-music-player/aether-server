@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"log/slog"
 	"slices"
 	"sync"
 
@@ -40,8 +41,9 @@ func reindexJobStateFromStatus(status string, found bool) ReindexJobState {
 // NewRunnerReindexBatcher builds the ReindexBatcher over the task runner's
 // reindex task: jobs are enqueued with taskrunner.Enqueue and their state is
 // read back from the runner's list.
-func NewRunnerReindexBatcher(r *taskrunner.Runner) *ReindexBatcher {
+func NewRunnerReindexBatcher(log *slog.Logger, r *taskrunner.Runner) *ReindexBatcher {
 	return NewReindexBatcher(
+		log,
 		func(p ReindexParams) (uuid.UUID, error) {
 			id, _, err := taskrunner.Enqueue[ReindexParams](r, ReindexTaskName, p)
 			return id, err
@@ -64,6 +66,7 @@ type pendingBatch struct {
 // file. The job reads its paths back through Take when it starts. Safe for
 // concurrent use.
 type ReindexBatcher struct {
+	log     *slog.Logger
 	enqueue func(ReindexParams) (uuid.UUID, error)
 	state   func(uuid.UUID) ReindexJobState
 
@@ -73,9 +76,13 @@ type ReindexBatcher struct {
 }
 
 // NewReindexBatcher builds a batcher. enqueue submits a reindex job and returns
-// its id; state reports where that job stands in the queue.
-func NewReindexBatcher(enqueue func(ReindexParams) (uuid.UUID, error), state func(uuid.UUID) ReindexJobState) *ReindexBatcher {
+// its id; state reports where that job stands in the queue. log may be nil.
+func NewReindexBatcher(log *slog.Logger, enqueue func(ReindexParams) (uuid.UUID, error), state func(uuid.UUID) ReindexJobState) *ReindexBatcher {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	return &ReindexBatcher{
+		log:     log,
 		enqueue: enqueue,
 		state:   state,
 		batches: map[string]*pendingBatch{},
@@ -113,7 +120,10 @@ func (b *ReindexBatcher) Add(scanFolder string, paths []string) (uuid.UUID, erro
 }
 
 // Take returns the sorted, de-duplicated paths a starting job must reindex and
-// closes its batch. An unknown token falls back to p.Paths.
+// closes its batch. An unknown token falls back to p.Paths and logs a warning:
+// batches live in memory only, so after a restart the paths merged into a
+// waiting job are gone and only the first request's paths are reindexed. An
+// empty token (a job enqueued without a batcher) is not a restart and is silent.
 func (b *ReindexBatcher) Take(p ReindexParams) []string {
 	b.mu.Lock()
 	paths := p.Paths
@@ -123,6 +133,11 @@ func (b *ReindexBatcher) Take(p ReindexParams) []string {
 		if b.current[pb.scanFolder] == p.Batch {
 			delete(b.current, pb.scanFolder)
 		}
+	} else if p.Batch != "" {
+		b.log.Warn("reindex batch unknown, indexing only the job's own paths; paths merged before a restart are lost until the next scan",
+			slog.String("batch", p.Batch),
+			slog.String("scan_folder", p.ScanFolder),
+			slog.Int("paths", len(p.Paths)))
 	}
 	b.mu.Unlock()
 

@@ -57,7 +57,7 @@ func TestMetadataHandlersAreWiredToTheConfiguredScanFolders(t *testing.T) {
 			func(context.Context, *slog.Logger, apptasks.ReindexParams) error { return nil },
 			apptasks.ReindexTaskName, 1,
 			taskrunner.ExclusionGroup(apptasks.LibraryWriteExclusionGroup))
-		cfg.ReindexBatcher = apptasks.NewRunnerReindexBatcher(runner)
+		cfg.ReindexBatcher = apptasks.NewRunnerReindexBatcher(slog.Default(), runner)
 	})
 	_, attach := doLogin(t, h, "alice", "secret")
 

@@ -1,8 +1,11 @@
 package tasks
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -14,12 +17,14 @@ type batcherFixture struct {
 	calls   []ReindexParams
 	states  map[uuid.UUID]ReindexJobState
 	failNxt bool
+	logs    bytes.Buffer
 	b       *ReindexBatcher
 }
 
 func newBatcherFixture() *batcherFixture {
 	f := &batcherFixture{states: map[uuid.UUID]ReindexJobState{}}
 	f.b = NewReindexBatcher(
+		slog.New(slog.NewTextHandler(&f.logs, nil)),
 		func(p ReindexParams) (uuid.UUID, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -137,6 +142,34 @@ func TestBatcherTakeUnknownBatchReturnsParams(t *testing.T) {
 	f := newBatcherFixture()
 	got := f.b.Take(ReindexParams{ScanFolder: "Main", Paths: []string{"x"}, Batch: "stale"})
 	wantPaths(t, []string{"x"}, got)
+}
+
+func TestBatcherTakeUnknownBatchWarns(t *testing.T) {
+	f := newBatcherFixture()
+	f.b.Take(ReindexParams{ScanFolder: "Main", Paths: []string{"x", "y"}, Batch: "stale"})
+	out := f.logs.String()
+	for _, want := range []string{"level=WARN", "batch=stale", "paths=2", "scan_folder=Main"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log %q misses %q", out, want)
+		}
+	}
+}
+
+func TestBatcherTakeEmptyTokenDoesNotWarn(t *testing.T) {
+	f := newBatcherFixture()
+	f.b.Take(ReindexParams{ScanFolder: "Main", Paths: []string{"x"}})
+	if out := f.logs.String(); out != "" {
+		t.Errorf("want no log for an empty token, got %q", out)
+	}
+}
+
+func TestBatcherTakeKnownBatchDoesNotWarn(t *testing.T) {
+	f := newBatcherFixture()
+	mustAdd(t, f, "Main", "a")
+	f.b.Take(f.calls[0])
+	if out := f.logs.String(); out != "" {
+		t.Errorf("want no log for a known batch, got %q", out)
+	}
 }
 
 func TestBatcherConcurrentAdd(t *testing.T) {

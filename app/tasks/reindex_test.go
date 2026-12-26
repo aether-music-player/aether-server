@@ -97,6 +97,7 @@ func TestReindexTaskIndexesMergedPaths(t *testing.T) {
 
 	var captured []ReindexParams
 	batcher := NewReindexBatcher(
+		slog.Default(),
 		func(p ReindexParams) (uuid.UUID, error) {
 			captured = append(captured, p)
 			return uuid.New(), nil
@@ -127,6 +128,7 @@ func TestReindexTaskFallsBackToParamsPaths(t *testing.T) {
 	copyFixtureNextTo(t, a, "song2.flac")
 
 	batcher := NewReindexBatcher(
+		slog.Default(),
 		func(ReindexParams) (uuid.UUID, error) { return uuid.New(), nil },
 		func(uuid.UUID) ReindexJobState { return ReindexJobWaiting },
 	)

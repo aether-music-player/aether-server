@@ -116,10 +116,10 @@ export interface UpdateTracksResult {
 // disk, which still need a reindex.
 export class SplitWriteError extends Error {
     constructor(
-        readonly cause: unknown,
+        cause: unknown,
         readonly written: string[]
     ) {
-        super(cause instanceof Error ? cause.message : String(cause))
+        super(cause instanceof Error ? cause.message : String(cause), { cause })
         this.name = 'SplitWriteError'
     }
 }

@@ -25,7 +25,7 @@ func TestReindexEnqueuerSurvivesASaveBurst(t *testing.T) {
 		apptasks.ReindexTaskName, 1,
 		taskrunner.ExclusionGroup(apptasks.LibraryWriteExclusionGroup))
 
-	enq := reindexEnqueuer{batcher: apptasks.NewRunnerReindexBatcher(runner)}
+	enq := reindexEnqueuer{batcher: apptasks.NewRunnerReindexBatcher(slog.Default(), runner)}
 
 	first := ""
 	for i := 0; i < 30; i++ {

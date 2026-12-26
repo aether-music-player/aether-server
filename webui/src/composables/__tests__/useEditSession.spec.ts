@@ -574,8 +574,11 @@ describe('picture staging', () => {
             scan_folder: 'Main',
             paths: ['album/a.mp3']
         })
-        // The transport error is still reported.
-        expect(toastAddSpy.mock.calls.some((c) => c[0].severity === 'error')).toBe(true)
+        // The transport error is still reported, as the original error.
+        const errorToasts = toastAddSpy.mock.calls
+            .map((c) => c[0])
+            .filter((t) => t.severity === 'error')
+        expect(errorToasts).toEqual([expect.objectContaining({ detail: 'network down' })])
     })
 
     it('save counts tracks, not requests, when a reindex chunk is not queued', async () => {
