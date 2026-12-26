@@ -1100,3 +1100,38 @@ func TestResolveNeverEmitsNullSlicesInJSON(t *testing.T) {
 		}
 	}
 }
+
+// A miss takes no part in ranking: its current album tag must not vote, and it
+// must not dilute coverage. Both releases tie on the cached hits (B is older, so
+// it wins the tie); three missing files tagged "Album A" would flip the order if
+// they were counted.
+func TestResolveMissesDoNotInfluenceRanking(t *testing.T) {
+	ident := fakeFileIdentifier{byPath: map[string]fileResult{
+		"/lib/01.flac": {
+			recordings: []acoustid.Recording{{
+				Score: 0.9, MBID: "rec-1", Title: "One",
+				Release: []acoustid.Release{
+					rel("rel-A", "Album A", 1995, 1, 1),
+					rel("rel-B", "Album B", 1991, 1, 1),
+				},
+			}},
+			duration: 180,
+		},
+	}}
+	r := New(ident, nil)
+	opts, _, missing, err := r.Resolve(context.Background(), []Input{
+		{Path: "01.flac", AbsPath: "/lib/01.flac"},
+		{Path: "m1.flac", AbsPath: "/lib/m1.flac", CurrentAlbum: "Album A"},
+		{Path: "m2.flac", AbsPath: "/lib/m2.flac", CurrentAlbum: "Album A"},
+		{Path: "m3.flac", AbsPath: "/lib/m3.flac", CurrentAlbum: "Album A"},
+	})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(missing) != 3 || len(opts) != 2 {
+		t.Fatalf("unexpected result: missing=%v opts=%d", missing, len(opts))
+	}
+	if opts[0].ReleaseMBID != "rel-B" {
+		t.Fatalf("missing files' album tags changed the ranking: got %s first", opts[0].ReleaseMBID)
+	}
+}

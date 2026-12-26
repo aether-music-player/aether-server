@@ -157,6 +157,9 @@ func (r *Resolver) Resolve(
 	ctx context.Context, inputs []Input,
 ) (options []AlbumOption, fileErrors []FileError, missing []string, err error) {
 	results := make([]fileResult, 0, len(inputs))
+	// hits are the inputs found in the cache: only they take part in ranking, so a
+	// miss neither dilutes coverage nor casts an album-tag vote.
+	hits := make([]Input, 0, len(inputs))
 	for _, in := range inputs {
 		recs, dur, ok := r.Identifier.Cached(in.AbsPath)
 		if !ok {
@@ -164,13 +167,14 @@ func (r *Resolver) Resolve(
 			continue
 		}
 		results = append(results, fileResult{input: in, recordings: recs, duration: dur})
+		hits = append(hits, in)
 	}
 
 	opts := unionReleases(results)
 	if len(opts) == 0 {
 		return nil, fileErrors, missing, nil
 	}
-	rankOptions(opts, inputs)
+	rankOptions(opts, hits)
 
 	for i, o := range opts {
 		if i < MaxEnrichedOptions && r.Releases != nil {
@@ -179,7 +183,7 @@ func (r *Resolver) Resolve(
 		fillGaps(o, results)
 	}
 	// Enrichment changed the signals (track count, disc count), so rank again.
-	rankOptions(opts, inputs)
+	rankOptions(opts, hits)
 
 	out := make([]AlbumOption, 0, len(opts))
 	for _, o := range opts {
