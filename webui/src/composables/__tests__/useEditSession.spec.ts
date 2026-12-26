@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { nextTick, ref } from 'vue'
 import { albumKey } from '@/lib/albumIdentity'
+import { DEFAULT_LIMITS, type EditorLimits } from '@/lib/editorLimits'
 import {
     albumPickToOverlay,
     applyOverlay,
@@ -349,10 +350,15 @@ describe('picture staging', () => {
     // album tag, so their identity falls back to their directory.
     const ALBUM = albumKey(mkTrack({ path: 'album/a.mp3' }))
 
-    const mkSession = (tracks: Track[] = [mkTrack({ path: 'album/a.mp3' })], folder = 'Main') =>
+    const mkSession = (
+        tracks: Track[] = [mkTrack({ path: 'album/a.mp3' })],
+        folder = 'Main',
+        limits: EditorLimits = DEFAULT_LIMITS
+    ) =>
         useEditSession(
             () => tracks,
-            () => folder
+            () => folder,
+            () => limits
         )
 
     beforeEach(() => {
@@ -575,10 +581,10 @@ describe('picture staging', () => {
             paths: ['album/a.mp3']
         })
         // The transport error is still reported, as the original error.
-        const errorToasts = toastAddSpy.mock.calls
-            .map((c) => c[0])
-            .filter((t) => t.severity === 'error')
-        expect(errorToasts).toEqual([expect.objectContaining({ detail: 'network down' })])
+        expect(session.lastReport.value?.transportError).toBe('network down')
+        expect(toastAddSpy.mock.calls.map((c) => c[0]).filter((t) => t.severity === 'error')).toEqual(
+            []
+        )
     })
 
     it('save counts tracks, not requests, when a reindex chunk is not queued', async () => {
@@ -595,9 +601,12 @@ describe('picture staging', () => {
         ])
     })
 
-    it('save sends the reindex in chunks of 50', async () => {
+    it('sends the reindex in chunks of the write cap', async () => {
         const paths = Array.from({ length: 120 }, (_, i) => `album/${i}.mp3`)
-        const session = mkSession(paths.map((path) => mkTrack({ path })))
+        const session = mkSession(paths.map((path) => mkTrack({ path })), 'Main', {
+            ...DEFAULT_LIMITS,
+            write_paths: 50
+        })
         updateTracksSpy.mockImplementation(async (body: { paths: string[] }) => okRows(body.paths))
         let n = 0
         reindexTracksSpy.mockImplementation(async () => ({
@@ -608,6 +617,180 @@ describe('picture staging', () => {
         expect(reindexTracksSpy.mock.calls.map((c) => c[0].paths.length)).toEqual([50, 50, 20])
         expect(pollReindexSpy).toHaveBeenCalledWith(['r-1', 'r-2', 'r-3'], {
             signal: expect.any(AbortSignal)
+        })
+    })
+
+    describe('batched tag writes and the save report', () => {
+        const mkPaths = (n: number) => Array.from({ length: n }, (_, i) => `album/${i}.mp3`)
+        const sized = (paths: string[], size: number) =>
+            mkSession(paths.map((path) => mkTrack({ path })), 'Main', {
+                ...DEFAULT_LIMITS,
+                write_paths: size
+            })
+        const answerOk = () =>
+            updateTracksSpy.mockImplementation(async (body: { paths: string[] }) => okRows(body.paths))
+
+        it("splits a tag batch into chunks of the server's write cap", async () => {
+            const paths = mkPaths(5)
+            const session = sized(paths, 2)
+            answerOk()
+            session.stageField(paths, 'title', 'Same')
+            await session.save()
+            expect(updateTracksSpy.mock.calls.map((c) => c[0].paths.length)).toEqual([2, 2, 1])
+            for (const call of updateTracksSpy.mock.calls) {
+                expect(call[0]).toMatchObject({ defer_reindex: true })
+            }
+        })
+
+        it('uses the fallback size while capabilities are unknown', async () => {
+            const paths = mkPaths(120)
+            const session = mkSession(paths.map((path) => mkTrack({ path })))
+            answerOk()
+            session.stageField(paths, 'title', 'Same')
+            await session.save()
+            expect(updateTracksSpy.mock.calls.map((c) => c[0].paths.length)).toEqual([50, 50, 20])
+        })
+
+        it('reports save progress per chunk', async () => {
+            const paths = mkPaths(5)
+            const session = sized(paths, 2)
+            let release!: () => void
+            const gate = new Promise<void>((r) => {
+                release = r
+            })
+            updateTracksSpy.mockImplementation(async (body: { paths: string[] }) => {
+                if (updateTracksSpy.mock.calls.length === 2) await gate
+                return okRows(body.paths)
+            })
+            session.stageField(paths, 'title', 'Same')
+            expect(session.saveProgress.value).toBeNull()
+            const done = session.save()
+            await vi.waitFor(() => expect(updateTracksSpy).toHaveBeenCalledTimes(2))
+            expect(session.saveProgress.value).toEqual({ done: 2, total: 5 })
+            release()
+            await done
+            expect(session.saveProgress.value).toBeNull()
+        })
+
+        it('reports per-file failures in lastReport and opens no failure toast', async () => {
+            const session = mkSession([
+                mkTrack({ path: 'album/a.mp3' }),
+                mkTrack({ path: 'album/b.mp3' })
+            ])
+            updateTracksSpy.mockResolvedValue({
+                results: [
+                    { path: 'album/a.mp3', ok: true },
+                    { path: 'album/b.mp3', ok: false, error: 'read-only file' }
+                ]
+            })
+            session.stageField(['album/a.mp3', 'album/b.mp3'], 'title', 'New')
+            await session.save()
+            expect(session.lastReport.value).toMatchObject({
+                attempted: 2,
+                saved: 1,
+                failed: [{ path: 'album/b.mp3', error: 'read-only file' }],
+                unknown: [],
+                transportError: null
+            })
+            expect(toastAddSpy).not.toHaveBeenCalled()
+            // The failed track stays staged for a retry.
+            expect(session.overlays.value.has('album/b.mp3')).toBe(true)
+        })
+
+        it('marks a chunk that failed in transit as unknown and reindexes it', async () => {
+            const paths = mkPaths(5)
+            const session = sized(paths, 2)
+            updateTracksSpy
+                .mockResolvedValueOnce(okRows(paths.slice(0, 2)))
+                .mockRejectedValueOnce(new Error('Network Error'))
+            session.stageField(paths, 'title', 'Same')
+            await session.save()
+            expect(updateTracksSpy).toHaveBeenCalledTimes(2)
+            const report = session.lastReport.value!
+            expect(report.unknown).toEqual(paths.slice(2, 4))
+            expect(report.transportError).toBe('Network Error')
+            expect(report.saved).toBe(2)
+            expect(report.failed).toEqual([])
+            expect(report.unknown).not.toContain(paths[4])
+            // The reindex covers chunk 1 and chunk 2, in write-cap sized requests.
+            expect(reindexTracksSpy.mock.calls.flatMap((c) => c[0].paths)).toEqual(
+                paths.slice(0, 4)
+            )
+            expect(session.overlays.value.has(paths[0])).toBe(false)
+            expect(session.overlays.value.has(paths[2])).toBe(true)
+            expect(session.overlays.value.has(paths[4])).toBe(true)
+        })
+
+        it('flags a possible album split across chunks', async () => {
+            const paths = mkPaths(4)
+            const session = sized(paths, 2)
+            updateTracksSpy
+                .mockResolvedValueOnce(okRows(paths.slice(0, 2)))
+                .mockResolvedValueOnce({
+                    results: [
+                        { path: paths[2], ok: true },
+                        { path: paths[3], ok: false, error: 'locked' }
+                    ]
+                })
+            session.stageField(paths, 'album', 'New')
+            await session.save()
+            expect(session.lastReport.value?.albumMaySplit).toBe(true)
+        })
+
+        it('does not flag a split for a non-identity edit', async () => {
+            const paths = mkPaths(4)
+            const session = sized(paths, 2)
+            updateTracksSpy
+                .mockResolvedValueOnce(okRows(paths.slice(0, 2)))
+                .mockResolvedValueOnce({
+                    results: [
+                        { path: paths[2], ok: true },
+                        { path: paths[3], ok: false, error: 'locked' }
+                    ]
+                })
+            session.stageField(paths, 'title', 'New')
+            await session.save()
+            expect(session.lastReport.value?.albumMaySplit).toBe(false)
+        })
+
+        it("keeps the server's split warning", async () => {
+            const session = mkSession()
+            updateTracksSpy.mockResolvedValue({
+                results: [{ path: 'album/a.mp3', ok: true }],
+                warning: 'some files could not be updated; the album may have moved'
+            })
+            session.stageField(['album/a.mp3'], 'title', 'New')
+            await session.save()
+            expect(session.lastReport.value?.albumMaySplit).toBe(true)
+        })
+
+        it('keeps the index-only warning as a toast', async () => {
+            const session = mkSession()
+            pollReindexSpy.mockResolvedValue({ failed: 1, pending: 0 })
+            reindexTracksSpy.mockResolvedValue({ reindex: { execution_id: 'r-1' } })
+            session.stageField(['album/a.mp3'], 'title', 'New')
+            await session.save()
+            expect(session.lastReport.value?.indexUnconfirmed).toBe(1)
+            expect(reindexWarnings()).toHaveLength(1)
+        })
+
+        it('shows the success toast on a clean save', async () => {
+            const session = mkSession()
+            session.stageField(['album/a.mp3'], 'title', 'New')
+            await session.save()
+            expect(toastAddSpy).toHaveBeenCalledWith(
+                expect.objectContaining({ severity: 'success', summary: '1 of 1 saved' })
+            )
+            expect(session.lastReport.value).toMatchObject({ attempted: 1, saved: 1 })
+        })
+
+        it('dismissReport clears lastReport', async () => {
+            const session = mkSession()
+            session.stageField(['album/a.mp3'], 'title', 'New')
+            await session.save()
+            expect(session.lastReport.value).not.toBeNull()
+            session.dismissReport()
+            expect(session.lastReport.value).toBeNull()
         })
     })
 
@@ -714,37 +897,16 @@ describe('picture staging', () => {
     })
 
     // A partial album-identity edit may have split the album on disk; the
-    // server flags it with a `warning` and the session must surface it, or the
+    // server flags it with a `warning` and the report must carry it, or the
     // stranded cover/stars are lost silently.
-    const albumSplitWarnings = () =>
-        toastAddSpy.mock.calls
-            .map((c) => c[0])
-            .filter((t) => t.summary === 'Album may have been split')
-
-    it('surfaces the album-split warning the server returns on a tag save', async () => {
-        const session = mkSession()
-        updateTracksSpy.mockResolvedValue({
-            results: [{ path: 'album/a.mp3', ok: true }],
-            warning: 'some files could not be updated; the album may have moved'
-        })
-        session.stageField(['album/a.mp3'], 'album', 'New Album Name')
-        await session.save()
-        expect(albumSplitWarnings()).toEqual([
-            expect.objectContaining({
-                severity: 'warn',
-                detail: 'some files could not be updated; the album may have moved'
-            })
-        ])
-    })
-
-    it('does not warn about a split when the server returns no warning', async () => {
+    it('does not flag a split when the server returns no warning', async () => {
         const session = mkSession()
         updateTracksSpy.mockResolvedValue({
             results: [{ path: 'album/a.mp3', ok: true }]
         })
         session.stageField(['album/a.mp3'], 'album', 'New Album Name')
         await session.save()
-        expect(albumSplitWarnings()).toEqual([])
+        expect(session.lastReport.value?.albumMaySplit).toBe(false)
     })
 
     // On an abort partway through pictures, the ids collected BEFORE the
@@ -788,14 +950,9 @@ describe('picture staging', () => {
         expect(session.hasStagedChanges.value).toBe(true)
     })
 
-    // Surface, on a picture-save abort, that the pending tag edits were skipped
+    // Record, on a picture-save abort, that the pending tag edits were skipped
     // rather than leave the user with only the picture error and the unsaved pill.
-    const skippedTagWarnings = () =>
-        toastAddSpy.mock.calls
-            .map((c) => c[0])
-            .filter((t) => typeof t.summary === 'string' && t.summary.includes('were not saved'))
-
-    it('warns that pending tag edits were skipped when a picture save aborts', async () => {
+    it('records skipped tag edits in the report when a picture save aborts', async () => {
         const session = mkSession()
         applyPictureSpy.mockRejectedValue(new Error('boom'))
         session.stagePictureSet(ALBUM, 'Back Cover', 'folder', { file: null, imageUrl: 'u' }, [
@@ -804,22 +961,17 @@ describe('picture staging', () => {
         session.stageField(['album/a.mp3'], 'title', 'New')
         await session.save()
         expect(updateTracksSpy).not.toHaveBeenCalled()
-        expect(skippedTagWarnings()).toEqual([
-            expect.objectContaining({
-                severity: 'warn',
-                summary: 'Tag edits for 1 track were not saved'
-            })
-        ])
+        expect(session.lastReport.value?.skippedTagTracks).toBe(1)
     })
 
-    it('stays silent about skipped tag edits when none were pending', async () => {
+    it('records no skipped tag edits when none were pending', async () => {
         const session = mkSession()
         applyPictureSpy.mockRejectedValue(new Error('boom'))
         session.stagePictureSet(ALBUM, 'Back Cover', 'folder', { file: null, imageUrl: 'u' }, [
             'album/a.mp3'
         ])
         await session.save()
-        expect(skippedTagWarnings()).toEqual([])
+        expect(session.lastReport.value?.skippedTagTracks ?? 0).toBe(0)
     })
 
     it('flags the staged tracks in stagedPaths for embedded ops', () => {

@@ -61,7 +61,7 @@ export async function updateTracks(body: UpdateTracksRequest): Promise<UpdateTra
 }
 
 // reindexTracks queues one reindex for paths written with defer_reindex. The
-// server takes at most 50 paths per request; the caller chunks.
+// caller batches by the server's write cap (capabilities limits.write_paths).
 export async function reindexTracks(body: ReindexRequest): Promise<ReindexResponse> {
     const { data } = await apiClient.post<ReindexResponse>('/metadata/reindex', body)
     return data
