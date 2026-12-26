@@ -3,9 +3,12 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"sync"
 
+	"github.com/aether-music-player/aether-server/internal/identify"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/internal/tags"
@@ -108,7 +111,19 @@ type identifyCandidateDTO struct {
 type identifyResultDTO struct {
 	Path       string                 `json:"path"`
 	Candidates []identifyCandidateDTO `json:"candidates"`
-	Error      string                 `json:"error,omitempty"`
+	// Error is one of identify's fixed sentences, never a Go error: this body is
+	// rendered verbatim and a raw error would leak server paths and fpcalc's
+	// stderr. ErrorKind says which sentence and what the user can do about it.
+	Error     string `json:"error,omitempty"`
+	ErrorKind string `json:"error_kind,omitempty"`
+}
+
+// failedRow is the result row for a path that produced no identification.
+func failedRow(path string, kind identify.Kind) identifyResultDTO {
+	return identifyResultDTO{
+		Path: path, Candidates: []identifyCandidateDTO{},
+		Error: identify.Reason(kind), ErrorKind: string(kind),
+	}
 }
 
 func (h *IdentifyHandler) identify(w http.ResponseWriter, r *http.Request) {
@@ -142,15 +157,23 @@ func (h *IdentifyHandler) identify(w http.ResponseWriter, r *http.Request) {
 	for i, p := range body.Paths {
 		abs, rerr := metadataedit.ResolveInRoot(folder.Path, p)
 		if rerr != nil {
-			results[i] = identifyResultDTO{Path: p, Candidates: []identifyCandidateDTO{}, Error: rerr.Error()}
+			results[i] = failedRow(p, identify.KindPath)
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// This goroutine runs outside net/http's per-request recover, so a
+			// panic here would crash the server. Turn it into this path's failure.
+			defer func() {
+				if v := recover(); v != nil {
+					slog.Error("identify panicked", "path", p, "panic", v, "stack", string(debug.Stack()))
+					results[i] = failedRow(p, identify.KindFingerprint)
+				}
+			}()
 			recs, ierr := h.Identifier.IdentifyFile(r.Context(), abs)
 			if ierr != nil {
-				results[i] = identifyResultDTO{Path: p, Candidates: []identifyCandidateDTO{}, Error: ierr.Error()}
+				results[i] = failedRow(p, identify.FailureKind(ierr))
 				return
 			}
 			results[i] = identifyResultDTO{Path: p, Candidates: toCandidateDTOs(recs)}

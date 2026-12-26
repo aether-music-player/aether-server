@@ -299,10 +299,9 @@ a layering rule rather than a formatting one:
 - A failure of something *every* row depends on — a dependency outage, not
   a bad file — belongs to the first bullet, not the second: hoist it to a
   pre-row problem+json rejection rather than letting the aggregate row
-  result bend the status. `identifyAlbum` is the worked example:
-  `albumidentify.upstreamFailure` answers `429`/`502` problem+json only when
-  every input failed *and* the failures are typed `*outbound.Error` from
-  AcoustID — positive evidence that the service, not the files, is down.
+  result bend the status. (`identifyAlbum` used to be the worked example; it
+  now resolves from the fingerprint cache only and never calls AcoustID, so
+  an outage shows up as `error_kind: "lookup"` rows of `identifyTracks`.)
 
 Both build the `200` body with the package's own `writeJSON`
 (`Content-Type: application/json`). The SPA (`useUpdateTracks` in

@@ -5,18 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	metaHandler "github.com/aether-music-player/aether-server/app/router/handlers/metadata"
 	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
+	"github.com/aether-music-player/aether-server/internal/identify"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/libs/acoustid"
+	"github.com/go-bumbu/http/outbound"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/gorilla/mux"
 )
@@ -24,9 +28,14 @@ import (
 type fakeIdentifier struct {
 	recs []acoustid.Recording
 	err  error
+	// panicValue, when set, makes IdentifyFile panic.
+	panicValue any
 }
 
 func (f fakeIdentifier) IdentifyFile(context.Context, string) ([]acoustid.Recording, error) {
+	if f.panicValue != nil {
+		panic(f.panicValue)
+	}
 	return f.recs, f.err
 }
 
@@ -380,5 +389,89 @@ func TestIdentify_ValidationErrors(t *testing.T) {
 	}
 	if len(validation.Errors) == 0 || validation.Errors[0].Pointer != "/paths" {
 		t.Fatalf("expected a /paths field error, got %+v", validation.Errors)
+	}
+}
+
+type identifyRow struct {
+	Path      string `json:"path"`
+	Error     string `json:"error"`
+	ErrorKind string `json:"error_kind"`
+}
+
+func identifyRows(t *testing.T, w *httptest.ResponseRecorder) []identifyRow {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Results []identifyRow `json:"results"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Results
+}
+
+func TestIdentify_RowErrorsAreFixedSentences(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.mp3"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upstream := fmt.Errorf("acoustid: %w",
+		outbound.WrapError("AcoustID", outbound.KindRateLimited, 429, errors.New("boom /secret")))
+	for _, tc := range []struct {
+		name     string
+		ident    fakeIdentifier
+		path     string
+		wantErr  string
+		wantKind string
+	}{
+		{"fingerprint", fakeIdentifier{err: fmt.Errorf("fingerprint: exec /usr/bin/fpcalc: exit 1")},
+			"a.mp3", identify.ReasonNotFingerprinted, "fingerprint"},
+		{"lookup", fakeIdentifier{err: upstream}, "a.mp3", identify.ReasonLookupFailed, "lookup"},
+		{"path", fakeIdentifier{}, "../outside.mp3", identify.ReasonOutsideFolder, "path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, folder := newIdentifyHandler(t, root, tc.ident)
+			w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{tc.path}})
+			rows := identifyRows(t, w)
+			if len(rows) != 1 || rows[0].Error != tc.wantErr || rows[0].ErrorKind != tc.wantKind {
+				t.Fatalf("unexpected rows: %s", w.Body.String())
+			}
+			for _, leak := range []string{"/usr/bin", "fpcalc", "boom", "/secret", root} {
+				if strings.Contains(w.Body.String(), leak) {
+					t.Fatalf("%q leaked into the body: %s", leak, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
+// A successful row carries neither field.
+func TestIdentify_SuccessRowHasNoError(t *testing.T) {
+	root := t.TempDir()
+	r, folder := newIdentifyHandler(t, root, fakeIdentifier{})
+	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{"a.mp3"}})
+	if strings.Contains(w.Body.String(), "error") {
+		t.Fatalf("expected no error fields, got %s", w.Body.String())
+	}
+}
+
+// The per-path goroutines run outside net/http's recover, so a panicking
+// identifier must become that row's failure, not a crashed server.
+func TestIdentify_PanicBecomesFingerprintRow(t *testing.T) {
+	r, folder := newIdentifyHandler(t, t.TempDir(), fakeIdentifier{panicValue: "kaboom /usr/bin/fpcalc"})
+	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{"a.mp3", "b.mp3"}})
+	rows := identifyRows(t, w)
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows, got %s", w.Body.String())
+	}
+	for i, p := range []string{"a.mp3", "b.mp3"} {
+		if rows[i].Path != p || rows[i].Error != identify.ReasonNotFingerprinted || rows[i].ErrorKind != "fingerprint" {
+			t.Fatalf("unexpected row %d: %s", i, w.Body.String())
+		}
+	}
+	if strings.Contains(w.Body.String(), "kaboom") {
+		t.Fatalf("panic value leaked: %s", w.Body.String())
 	}
 }

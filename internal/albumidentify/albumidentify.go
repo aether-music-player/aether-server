@@ -4,21 +4,21 @@
 // metadata editor actually asks when tagging a rip: which one release best
 // explains this whole selection, and where does each file sit on it.
 //
-// The pipeline is: fingerprint every file, union every release any candidate
-// mentions, rank the union by how well it covers the selection, enrich the
-// best options with their MusicBrainz tracklist, and place the files the
-// fingerprint missed against that tracklist.
+// The pipeline is: read every file's fingerprint identification from the cache
+// (it never fingerprints — the caller fills the cache through per-file
+// identification first), union every release any candidate mentions, rank the
+// union by how well it covers the selection, enrich the best options with their
+// MusicBrainz tracklist, and place the files the fingerprint missed against that
+// tracklist.
 package albumidentify
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"strings"
 
 	"github.com/aether-music-player/aether-server/internal/artistimage"
 	"github.com/aether-music-player/aether-server/libs/acoustid"
-	"github.com/go-bumbu/http/outbound"
 )
 
 // Assignment sources: how a file ended up on a track position.
@@ -34,10 +34,12 @@ const (
 	SourceNone = "none"
 )
 
-// FileIdentifier fingerprints one file and returns its candidate recordings
-// plus the measured duration. Satisfied by *identify.Identifier.
+// FileIdentifier returns a file's remembered identification — its candidate
+// recordings plus the measured duration — and never computes one: ok is false
+// for a file that has not been fingerprinted yet. Satisfied by
+// *identify.Identifier.
 type FileIdentifier interface {
-	IdentifyFileWithDuration(ctx context.Context, absPath string) ([]acoustid.Recording, float64, error)
+	Cached(absPath string) (recs []acoustid.Recording, duration float64, ok bool)
 }
 
 // ReleaseLookup fetches one release with its full tracklist. Satisfied by
@@ -123,52 +125,12 @@ type fileResult struct {
 // with an unknown track count and no gap-fill — and the user can pick one.
 const MaxEnrichedOptions = 8
 
-// Per-file failure reasons. These are the sentences a person reads next to the
-// file name, so they say what happened and nothing about how: a raw Go error
-// here would put server filesystem paths ("/usr/bin/fpcalc") and fpcalc's own
-// stderr into a user-facing response body, which docs/agents/architecture.md
-// forbids.
-//
-// Only three, because only three distinctions change what the user can DO about
-// it: fix/replace the file, wait and retry, or fix the selection.
-const (
-	// ReasonNotFingerprinted: the local fingerprint step failed — fpcalc is
-	// missing, the file is not decodable audio, or it produced no fingerprint.
-	// Nothing about retrying will change it.
-	ReasonNotFingerprinted = "could not be fingerprinted"
-	// ReasonLookupFailed: the file fingerprinted fine but the AcoustID lookup
-	// failed for it. Worth retrying, unlike the above. (When EVERY file fails
-	// this way the whole request fails instead — see upstreamFailure.)
-	ReasonLookupFailed = "could not be looked up — the identification service failed"
-	// ReasonOutsideFolder: the path never reached identification at all because
-	// it resolved outside the scan folder root. Set by the API layer, which is where
-	// paths are resolved.
-	ReasonOutsideFolder = "is outside the scan folder"
-)
-
 // FileError is one file that produced no identification, with the short reason
 // a person reads. The technical error is deliberately absent: it is only useful
 // server-side and this struct is serialised straight to the client.
 type FileError struct {
 	Path  string `json:"path"`
 	Error string `json:"error"`
-}
-
-// failureReason maps one file's fingerprint/lookup error to its user-facing
-// reason. An upstream-typed error means the AcoustID call itself failed (see
-// identify.asUpstream); anything else came from the local fingerprint step.
-//
-// It classifies on the error TYPE, never on error text, so a reworded message
-// upstream cannot silently reclassify a failure.
-func failureReason(err error) string {
-	if err == nil {
-		return ""
-	}
-	var uerr *outbound.Error
-	if errors.As(err, &uerr) {
-		return ReasonLookupFailed
-	}
-	return ReasonNotFingerprinted
 }
 
 // Resolver maps file selections onto single releases. Releases may be nil: the
@@ -183,96 +145,47 @@ func New(id FileIdentifier, rel ReleaseLookup) *Resolver {
 	return &Resolver{Identifier: id, Releases: rel}
 }
 
-// Resolve fingerprints every input and returns the candidate releases for the
-// selection (best first, each carrying one assignment per input) plus per-file
-// fingerprint errors.
+// Resolve returns the candidate releases for the selection (best first, each
+// carrying one assignment per input), per-file errors, and the paths of the
+// inputs that are not in the fingerprint cache yet.
 //
-// A partial failure is never a request failure: a file that will not fingerprint
-// and a release lookup that errors are both reported in the result — the first
-// in the FileError slice, the second as an un-enriched option — because a partial
-// answer is still useful to the user, and one bad file must not sink a
-// twelve-file album.
-//
-// It fails only when NOTHING could be identified and the reason was the AcoustID
-// service rather than the files: an outage answered as a 200 list of per-file
-// errors reads as "these files could not be identified", when the truth is "try
-// again in a moment". See upstreamFailure.
-func (r *Resolver) Resolve(ctx context.Context, inputs []Input) ([]AlbumOption, []FileError, error) {
+// It never fingerprints and never calls AcoustID. A cache miss takes no part in
+// ranking and is reported in missing (in input order) so the caller can
+// identify those files and resolve again. A release lookup that errors is not a
+// failure either: that option is returned un-enriched.
+func (r *Resolver) Resolve(
+	ctx context.Context, inputs []Input,
+) (options []AlbumOption, fileErrors []FileError, missing []string, err error) {
 	results := make([]fileResult, 0, len(inputs))
-	var fileErrors []FileError
 	for _, in := range inputs {
-		// Sequential on purpose: fpcalc is CPU-bound and the AcoustID client is
-		// rate-limited, so concurrency buys nothing here.
-		recs, dur, err := r.Identifier.IdentifyFileWithDuration(ctx, in.AbsPath)
-		results = append(results, fileResult{input: in, recordings: recs, duration: dur, err: err})
-		if err != nil {
-			fileErrors = append(fileErrors, FileError{Path: in.Path, Error: failureReason(err)})
+		recs, dur, ok := r.Identifier.Cached(in.AbsPath)
+		if !ok {
+			missing = append(missing, in.Path)
+			continue
 		}
-	}
-	if err := upstreamFailure(results); err != nil {
-		return nil, fileErrors, err
+		results = append(results, fileResult{input: in, recordings: recs, duration: dur})
 	}
 
-	options := unionReleases(results)
-	if len(options) == 0 {
-		return nil, fileErrors, nil
+	opts := unionReleases(results)
+	if len(opts) == 0 {
+		return nil, fileErrors, missing, nil
 	}
-	rankOptions(options, inputs)
+	rankOptions(opts, inputs)
 
-	for i, o := range options {
+	for i, o := range opts {
 		if i < MaxEnrichedOptions && r.Releases != nil {
 			r.enrich(ctx, o)
 		}
 		fillGaps(o, results)
 	}
 	// Enrichment changed the signals (track count, disc count), so rank again.
-	rankOptions(options, inputs)
+	rankOptions(opts, inputs)
 
-	out := make([]AlbumOption, 0, len(options))
-	for _, o := range options {
+	out := make([]AlbumOption, 0, len(opts))
+	for _, o := range opts {
 		out = append(out, *o)
 	}
-	return out, fileErrors, nil
-}
-
-// upstreamFailure returns a request-level error when EVERY input failed and at
-// least one failure came from the AcoustID service itself; nil otherwise.
-//
-// Both halves of that condition matter. "Every input failed" is what separates
-// an outage from one unreadable file among eleven good ones — a partial answer
-// is still an answer, and the bad file's report belongs on its row. "Came from
-// the service" is what separates a retryable outage from a per-file data problem
-// (fpcalc missing, unsupported codec, truncated file): those are genuinely about
-// the files, so 200 with per-file errors is the honest answer for them.
-//
-// The discriminator is *outbound.Error via errors.As, never error text.
-// internal/identify wraps every AcoustID failure into that type (see
-// identify.asUpstream), so a rate limit, a timeout, an unreachable host and a
-// provider refusal all arrive typed and the handler's writeUpstreamErr maps them
-// to 429/504/502 with a human sentence. A refusal is included even though
-// retrying will not help: nothing was identified, and reporting a bad API key as
-// "these files could not be fingerprinted" would send the user hunting the wrong
-// problem.
-//
-// The returned error is the first upstream failure seen. Reporting one cause is
-// enough — during an outage every file fails the same way, and the user needs the
-// condition, not eleven copies of it.
-func upstreamFailure(results []fileResult) error {
-	if len(results) == 0 {
-		return nil
-	}
-	var firstUpstream error
-	for _, res := range results {
-		if res.err == nil {
-			// Something worked, so the service is reachable: not an outage.
-			return nil
-		}
-		var uerr *outbound.Error
-		if firstUpstream == nil && errors.As(res.err, &uerr) {
-			firstUpstream = res.err
-		}
-	}
-	return firstUpstream
+	return out, fileErrors, missing, nil
 }
 
 // enrich fills an option's tracklist and album-level fields from MusicBrainz.

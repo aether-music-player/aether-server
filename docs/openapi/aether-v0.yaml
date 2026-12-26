@@ -539,12 +539,12 @@ paths:
       operationId: identifyTracks
       summary: Resolve a track selection to MusicBrainz recording candidates by acoustic fingerprint.
       description: >
-        Fingerprints each file (fpcalc) and looks it up against AcoustID,
-        sequentially — fingerprinting is CPU-bound and the AcoustID client
-        is rate-limited, so concurrency buys nothing. A per-file failure (an
-        unreadable file, a path outside the scan folder, an upstream lookup
-        failure) is reported on that file's own result row, verbatim, and
-        never fails the whole request; the request itself only fails
+        Fingerprints each file (fpcalc) and looks it up against AcoustID;
+        every answer is remembered in a server-side cache that
+        `identifyAlbum` resolves from. A per-file failure (an unreadable
+        file, a path outside the scan folder, an upstream lookup failure) is
+        reported on that file's own result row as a fixed sentence plus an
+        `error_kind` (never a raw error) and never fails the whole request; the request itself only fails
         validation (a bad selection) or answers 503 when no identification
         service is configured — see `getMetadataCapabilities`.
       tags: [metadata-identify]
@@ -572,17 +572,17 @@ paths:
       operationId: identifyAlbum
       summary: Map a multi-file selection onto a single best-matching MusicBrainz release.
       description: >
-        Fingerprints every file, unions every release any candidate
-        mentions into ranked options, enriches the best few (capped at 8,
+        Resolves the selection from the fingerprint cache only — it never
+        fingerprints and never calls AcoustID. Files not in the cache yet
+        are listed in `missing`: identify them through `identifyTracks`
+        (in small batches) and resolve again. From the cached answers it
+        unions every release any candidate mentions into ranked options, enriches the best few (capped at 8,
         since MusicBrainz is rate-limited) with their full tracklist, and
         places files the fingerprint missed onto the enriched tracklist by
-        duration/title/track-number hints. A partial failure (one bad file
-        among many) is never a request failure — it is reported in `errors`
-        and the option list is still built from the rest. The request
-        itself fails (429/502) only when EVERY file failed and at least one
-        failure came from the AcoustID service itself (an outage), rather
-        than from the files; it answers 503 when no album-identification
-        service is configured — see `getMetadataCapabilities`.
+        duration/title/track-number hints. A path refused before resolution is
+        reported in `errors`; the option list is still built from the rest.
+        It answers 503 when no album-identification service is configured —
+        see `getMetadataCapabilities`.
       tags: [metadata-identify]
       requestBody:
         required: true
@@ -594,7 +594,7 @@ paths:
           description: >
             Candidate releases, best first, each carrying one assignment
             per input file, plus the files this identification did not
-            cover.
+            cover and the files still to fingerprint.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/IdentifyAlbumResult' }
@@ -3073,9 +3073,19 @@ components:
           type: string
           description: >
             Set instead of (an empty) `candidates` when this file could not
-            be resolved (outside the scan folder, unreadable, or the AcoustID
-            lookup failed) — the raw error text, since this endpoint has no
-            `albumidentify`-style fixed-sentence policy.
+            be resolved. Always one of three fixed sentences, never a raw
+            error (server paths and fpcalc's stderr must not reach the
+            client): "could not be fingerprinted", "could not be looked up —
+            the identification service failed", "is outside the scan
+            folder". `error_kind` names which one.
+        error_kind:
+          type: string
+          enum: [fingerprint, lookup, path]
+          description: >
+            Present exactly when `error` is. `fingerprint`: the local
+            fingerprint step failed (retrying will not help). `lookup`: the
+            AcoustID lookup failed (worth retrying later). `path`: the path
+            resolved outside the scan folder.
       required: [path, candidates]
 
     IdentifyRequest:
@@ -3135,7 +3145,7 @@ components:
           type: string
           description: >
             Set, instead of a placement, when this file could not be
-            fingerprinted/looked up at all — one of `albumidentify`'s three
+            fingerprinted/looked up at all — one of `identify`'s three
             fixed reasons, never a raw error (unlike `IdentifyResult.error`).
       required:
         - path
@@ -3207,7 +3217,7 @@ components:
         One requested file `/metadata/identify-album` did not cover: either
         refused before identification (outside the scan folder) or a file that
         reached the resolver but could not be fingerprinted/looked up.
-        `error` is always one of `albumidentify`'s fixed, short sentences —
+        `error` is always one of `identify`'s fixed, short sentences —
         never a raw error, since this is rendered verbatim in the dialog.
       properties:
         path: { type: string }
@@ -3246,7 +3256,15 @@ components:
         errors:
           type: array
           items: { $ref: '#/components/schemas/IdentifyPathError' }
-      required: [options, errors]
+        missing:
+          type: array
+          items: { type: string }
+          description: >
+            Files not fingerprinted yet; identify them through
+            /metadata/identify and resolve again. They take no part in
+            ranking and get no assignment. Always present, an empty array
+            when nothing is missing.
+      required: [options, errors, missing]
 
     ArtistFolder:
       type: object

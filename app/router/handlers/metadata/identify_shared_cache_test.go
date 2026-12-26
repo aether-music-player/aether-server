@@ -2,10 +2,12 @@ package metadata_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -190,8 +192,10 @@ func TestIdentifyAndIdentifyAlbumShareOneFingerprintPass(t *testing.T) {
 	}
 }
 
-// And the other direction: album first, then per-track.
-func TestIdentifyAlbumThenIdentifyReusesTheCache(t *testing.T) {
+// The other direction: album identify never fingerprints, so asked first it
+// reports every file as missing and costs nothing; per-track identify then fills
+// the cache and the album resolves from it without another run.
+func TestIdentifyAlbumFirstReportsMissingThenResolvesAfterIdentify(t *testing.T) {
 	root := t.TempDir()
 	paths := []string{"01.mp3", "02.mp3"}
 	for _, n := range paths {
@@ -209,26 +213,41 @@ func TestIdentifyAlbumThenIdentifyReusesTheCache(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("identify-album: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-	afterAlbum := fpcalcRuns(t, bin)
+	if got := albumMissing(t, w); len(got) != 2 {
+		t.Fatalf("expected both files missing, got %v", got)
+	}
+	if got := fpcalcRuns(t, bin); got != 0 || lookups.Load() != 0 {
+		t.Fatalf("album identify must never fingerprint: %d runs, %d lookups", got, lookups.Load())
+	}
 
-	w = postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths})
-	if w.Code != http.StatusOK {
+	if w = postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths}); w.Code != http.StatusOK {
 		t.Fatalf("identify: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
-
-	if got := fpcalcRuns(t, bin); got != afterAlbum {
-		t.Fatalf("per-track identify re-fingerprinted: expected %d runs, got %d", afterAlbum, got)
+	w = postIdentifyAlbum(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths})
+	if got := albumMissing(t, w); len(got) != 0 {
+		t.Fatalf("expected nothing missing after identify, got %v", got)
 	}
-	if got := lookups.Load(); got != int32(len(paths)) {
-		t.Fatalf("per-track identify re-queried AcoustID: expected %d lookups, got %d", len(paths), got)
+	if got := fpcalcRuns(t, bin); got != len(paths) {
+		t.Fatalf("expected %d fingerprint runs in total, got %d", len(paths), got)
 	}
 }
 
-// Without a cache both endpoints pay in full — the guard that the tests above
-// are really observing the cache and not some accidental single-pass behaviour.
-func TestWithoutACacheBothFlowsFingerprintSeparately(t *testing.T) {
+func albumMissing(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var body struct {
+		Missing []string `json:"missing"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Missing
+}
+
+// Without a cache album identify has nothing to resolve from: every file is
+// missing no matter how often per-track identify ran — the guard that the tests
+// above observe the cache and not some accidental behaviour.
+func TestWithoutACacheAlbumIdentifyReportsEverythingMissing(t *testing.T) {
 	root := t.TempDir()
-	// Two files: the album endpoint needs at least two paths to have a set to map.
 	paths := []string{"01.mp3", "02.mp3"}
 	for _, n := range paths {
 		if err := os.WriteFile(filepath.Join(root, n), []byte("audio-"+n), 0o600); err != nil {
@@ -244,16 +263,19 @@ func TestWithoutACacheBothFlowsFingerprintSeparately(t *testing.T) {
 	if w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths}); w.Code != http.StatusOK {
 		t.Fatalf("identify: got %d: %s", w.Code, w.Body.String())
 	}
-	if w := postIdentifyAlbum(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths}); w.Code != http.StatusOK {
+	w := postIdentifyAlbum(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths})
+	if w.Code != http.StatusOK {
 		t.Fatalf("identify-album: got %d: %s", w.Code, w.Body.String())
 	}
-
-	// Each endpoint fingerprints every file itself: 2 files x 2 endpoints.
-	if got := fpcalcRuns(t, bin); got != 4 {
-		t.Fatalf("expected 4 fingerprint runs without a cache, got %d", got)
+	if got := albumMissing(t, w); len(got) != 2 {
+		t.Fatalf("expected both files missing without a cache, got %v", got)
 	}
-	if got := lookups.Load(); got != 4 {
-		t.Fatalf("expected 4 AcoustID lookups without a cache, got %d", got)
+	// Only the per-track pass ran.
+	if got := fpcalcRuns(t, bin); got != 2 {
+		t.Fatalf("expected 2 fingerprint runs, got %d", got)
+	}
+	if got := lookups.Load(); got != 2 {
+		t.Fatalf("expected 2 AcoustID lookups, got %d", got)
 	}
 }
 
@@ -276,6 +298,10 @@ func TestRepeatedIdentifyAlbumRefetchesNoTracklists(t *testing.T) {
 	r, folder := newSharedIdentifyHandlerWithReleases(t, root, ident, releases, 100)
 
 	body := map[string]any{"scan_folder": folder.Name, "paths": paths}
+	// Album identify only reads the cache, so per-track identify fills it first.
+	if w := postIdentify(t, r, body); w.Code != http.StatusOK {
+		t.Fatalf("identify: got %d: %s", w.Code, w.Body.String())
+	}
 	if w := postIdentifyAlbum(t, r, body); w.Code != http.StatusOK {
 		t.Fatalf("first identify-album: got %d: %s", w.Code, w.Body.String())
 	}
@@ -316,8 +342,14 @@ func TestRepeatedIdentifyAlbumWithoutAReleaseCacheRefetches(t *testing.T) {
 	r, folder := newSharedIdentifyHandlerWithReleases(t, root, ident, releases, 0)
 
 	body := map[string]any{"scan_folder": folder.Name, "paths": paths}
+	if w := postIdentify(t, r, body); w.Code != http.StatusOK {
+		t.Fatalf("identify: got %d", w.Code)
+	}
 	if w := postIdentifyAlbum(t, r, body); w.Code != http.StatusOK {
 		t.Fatalf("first: got %d", w.Code)
+	}
+	if releases.calls.Load() == 0 {
+		t.Fatal("expected the first run to fetch at least one tracklist")
 	}
 	afterFirst := releases.calls.Load()
 	if w := postIdentifyAlbum(t, r, body); w.Code != http.StatusOK {
@@ -330,11 +362,10 @@ func TestRepeatedIdentifyAlbumWithoutAReleaseCacheRefetches(t *testing.T) {
 	}
 }
 
-// The exact reported scenario: identify ONE song on its own, then run album
-// identify over a selection that includes it. That one file must not be
-// fingerprinted or looked up a second time, even though its neighbours are
-// cold.
-func TestIdentifyOneSongThenAlbumReusesThatSongsAnswer(t *testing.T) {
+// Identify ONE song on its own, then run album identify over a selection that
+// includes it: the album resolves from that song's cached answer, reports its
+// cold neighbours as missing, and fingerprints nothing itself.
+func TestIdentifyOneSongThenAlbumResolvesItAndReportsTheRestMissing(t *testing.T) {
 	root := t.TempDir()
 	paths := []string{"01.mp3", "02.mp3", "03.mp3"}
 	for _, n := range paths {
@@ -348,30 +379,27 @@ func TestIdentifyOneSongThenAlbumReusesThatSongsAnswer(t *testing.T) {
 	ident := newRealIdentifier(t, bin, srv, identify.NewCache(100))
 	r, folder := newSharedIdentifyHandlerWithReleases(t, root, ident, &countingReleaseLookup{}, 100)
 
-	// One song, on its own.
 	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{"01.mp3"}})
 	if w.Code != http.StatusOK {
 		t.Fatalf("single identify: got %d: %s", w.Code, w.Body.String())
 	}
-	if got := fpcalcRuns(t, bin); got != 1 {
-		t.Fatalf("expected 1 fingerprint run for one song, got %d", got)
-	}
-	if got := lookups.Load(); got != 1 {
-		t.Fatalf("expected 1 AcoustID lookup, got %d", got)
-	}
 
-	// Now the whole album, which includes that song.
 	w = postIdentifyAlbum(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths})
 	if w.Code != http.StatusOK {
 		t.Fatalf("album identify: got %d: %s", w.Code, w.Body.String())
 	}
-
-	// Only the two cold files may be fingerprinted: 1 (single) + 2 (new) = 3.
-	if got := fpcalcRuns(t, bin); got != 3 {
-		t.Fatalf("expected 3 total fingerprint runs (01 reused), got %d", got)
+	missing := albumMissing(t, w)
+	if len(missing) != 2 || missing[0] != "02.mp3" || missing[1] != "03.mp3" {
+		t.Fatalf("expected 02 and 03 missing, got %v", missing)
 	}
-	if got := lookups.Load(); got != 3 {
-		t.Fatalf("expected 3 total AcoustID lookups (01 reused), got %d", got)
+	if !strings.Contains(w.Body.String(), "rel-A") {
+		t.Fatalf("expected an option ranked from 01's cached answer, got %s", w.Body.String())
+	}
+	if got := fpcalcRuns(t, bin); got != 1 {
+		t.Fatalf("album identify must not fingerprint: expected 1 run, got %d", got)
+	}
+	if got := lookups.Load(); got != 1 {
+		t.Fatalf("album identify must not call AcoustID: expected 1 lookup, got %d", got)
 	}
 }
 

@@ -71,6 +71,21 @@ func (i *Identifier) IdentifyFile(ctx context.Context, absPath string) ([]acoust
 	return recs, err
 }
 
+// Cached returns the remembered identification of absPath without ever running
+// fpcalc or AcoustID. ok is false on a miss, when the cache is nil, or when the
+// file cannot be keyed (gone, or not a regular file).
+func (i *Identifier) Cached(absPath string) (recs []acoustid.Recording, duration float64, ok bool) {
+	key, cacheable := keyFor(absPath)
+	if !cacheable {
+		return nil, 0, false
+	}
+	hit, ok := i.Cache.get(key)
+	if !ok {
+		return nil, 0, false
+	}
+	return hit.recordings, hit.duration, true
+}
+
 // IdentifyFileWithDuration is IdentifyFile plus the track duration fpcalc
 // measured, in seconds. Callers that map several files onto one album use it to
 // place a file the fingerprint did not match: its duration against a release's

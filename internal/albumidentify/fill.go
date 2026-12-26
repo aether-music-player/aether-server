@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/aether-music-player/aether-server/internal/identify"
 )
 
 // durationToleranceSeconds bounds how far a file's measured length may sit from
@@ -98,8 +100,8 @@ func fillGaps(o *AlbumOption, results []fileResult) {
 		a := Assignment{Path: res.input.Path, Source: SourceNone, Artists: []Artist{}}
 		if res.err != nil {
 			// The short reason, not the Go error: this row is rendered verbatim
-			// in the dialog. See failureReason.
-			a.Error = failureReason(res.err)
+			// in the dialog. See identify.Reason.
+			a.Error = identify.Reason(identify.FailureKind(res.err))
 		}
 		o.Assignments = append(o.Assignments, a)
 	}

@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/aether-music-player/aether-server/internal/artistimage"
 	"github.com/aether-music-player/aether-server/libs/acoustid"
-	"github.com/go-bumbu/http/outbound"
 )
 
 // errFake stands in for a fingerprint failure in table tests.
@@ -795,11 +793,10 @@ type fakeFileIdentifier struct {
 	byPath map[string]fileResult
 }
 
-func (f fakeFileIdentifier) IdentifyFileWithDuration(
-	_ context.Context, absPath string,
-) ([]acoustid.Recording, float64, error) {
-	res := f.byPath[absPath]
-	return res.recordings, res.duration, res.err
+// Cached answers only for paths present in byPath; every other path is a miss.
+func (f fakeFileIdentifier) Cached(absPath string) ([]acoustid.Recording, float64, bool) {
+	res, ok := f.byPath[absPath]
+	return res.recordings, res.duration, ok
 }
 
 type fakeReleaseLookup struct {
@@ -843,7 +840,7 @@ func TestResolveEnrichesAndFillsTheBestOption(t *testing.T) {
 	}}
 
 	r := New(ident, releases)
-	opts, _, err := r.Resolve(context.Background(), []Input{
+	opts, _, _, err := r.Resolve(context.Background(), []Input{
 		{Path: "01.flac", AbsPath: "/lib/01.flac"},
 		{Path: "02.flac", AbsPath: "/lib/02.flac"},
 	})
@@ -902,7 +899,7 @@ func TestResolveCapsEnrichmentAtMaxEnrichedOptions(t *testing.T) {
 	releases := &fakeReleaseLookup{byMBID: byMBID}
 
 	r := New(fakeFileIdentifier{byPath: byPath}, releases)
-	opts, _, err := r.Resolve(context.Background(), inputs)
+	opts, _, _, err := r.Resolve(context.Background(), inputs)
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -933,7 +930,7 @@ func TestResolveDegradesAFailedEnrichment(t *testing.T) {
 	releases := &fakeReleaseLookup{failFor: map[string]bool{"rel-A": true}}
 
 	r := New(ident, releases)
-	opts, _, err := r.Resolve(context.Background(), []Input{{Path: "01.flac", AbsPath: "/lib/01.flac"}})
+	opts, _, _, err := r.Resolve(context.Background(), []Input{{Path: "01.flac", AbsPath: "/lib/01.flac"}})
 	if err != nil {
 		t.Fatalf("Resolve must not fail when MusicBrainz does: %v", err)
 	}
@@ -946,257 +943,67 @@ func TestResolveDegradesAFailedEnrichment(t *testing.T) {
 	}
 }
 
-func TestResolveReportsPerFileFailuresWithoutFailing(t *testing.T) {
-	ident := fakeFileIdentifier{byPath: map[string]fileResult{
-		"/lib/01.flac": {
-			recordings: []acoustid.Recording{rec(0.95, "rec-1", "One", rel("rel-A", "Album A", 1991, 1, 1))},
-			duration:   180,
-		},
-		"/lib/bad.flac": {err: errFake},
-	}}
-	releases := &fakeReleaseLookup{byMBID: map[string]artistimage.ReleaseDetail{
-		"rel-A": {ReleaseMBID: "rel-A", Title: "Album A", TrackCount: 1, DiscCount: 1,
-			Tracks: []artistimage.ReleaseTrack{{DiscNumber: 1, TrackNumber: 1, Title: "One",
-				DurationSeconds: 180, RecordingMBID: "rec-1"}}},
-	}}
-
-	r := New(ident, releases)
-	opts, _, err := r.Resolve(context.Background(), []Input{
-		{Path: "01.flac", AbsPath: "/lib/01.flac"},
-		{Path: "bad.flac", AbsPath: "/lib/bad.flac"},
-	})
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	a := assignmentFor(&opts[0], "bad.flac")
-	if a == nil || a.Source != SourceNone || a.Error == "" {
-		t.Fatalf("expected the failure carried on the row, got %+v", a)
-	}
-}
-
 func TestResolveWithNoMatchesReturnsNoOptions(t *testing.T) {
 	ident := fakeFileIdentifier{byPath: map[string]fileResult{"/lib/01.flac": {duration: 180}}}
 	r := New(ident, &fakeReleaseLookup{})
-	opts, fileErrs, err := r.Resolve(context.Background(), []Input{{Path: "01.flac", AbsPath: "/lib/01.flac"}})
+	opts, fileErrs, missing, err := r.Resolve(context.Background(), []Input{{Path: "01.flac", AbsPath: "/lib/01.flac"}})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if len(opts) != 0 {
-		t.Fatalf("expected no options, got %+v", opts)
+	if len(opts) != 0 || len(fileErrs) != 0 || len(missing) != 0 {
+		t.Fatalf("a cached empty match is a hit with nothing to report, got %+v %+v %v", opts, fileErrs, missing)
+	}
+}
+
+func TestResolveReportsCacheMisses(t *testing.T) {
+	ident := fakeFileIdentifier{byPath: map[string]fileResult{
+		"/lib/01.flac": {
+			recordings: []acoustid.Recording{rec(0.95, "rec-1", "One", rel("rel-A", "Album A", 1991, 1, 1))},
+			duration:   180,
+		},
+		"/lib/02.flac": {
+			recordings: []acoustid.Recording{rec(0.9, "rec-2", "Two", rel("rel-A", "Album A", 1991, 1, 2))},
+			duration:   200,
+		},
+	}}
+	r := New(ident, &fakeReleaseLookup{})
+	opts, fileErrs, missing, err := r.Resolve(context.Background(), []Input{
+		{Path: "01.flac", AbsPath: "/lib/01.flac"},
+		{Path: "02.flac", AbsPath: "/lib/02.flac"},
+		{Path: "03.flac", AbsPath: "/lib/03.flac"},
+	})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(missing) != 1 || missing[0] != "03.flac" {
+		t.Fatalf("expected only 03.flac missing, got %v", missing)
 	}
 	if len(fileErrs) != 0 {
-		t.Fatalf("expected no file errors when the file just didn't match, got %+v", fileErrs)
+		t.Fatalf("a miss is not a file error, got %+v", fileErrs)
+	}
+	if len(opts) != 1 || opts[0].MatchedCount != 2 {
+		t.Fatalf("expected options ranked from the 2 hits, got %+v", opts)
+	}
+	// A miss takes no part in ranking: it gets no assignment row.
+	if a := assignmentFor(&opts[0], "03.flac"); a != nil {
+		t.Fatalf("a missing file must not be assigned, got %+v", a)
 	}
 }
 
-// Pre-fix, when every file failed to fingerprint, Resolve returned (nil, nil)
-// and the dialog told the user "None matched" — a hard failure was misdiagnosed
-// as a lookup miss.
-func TestResolveReturnsFileErrorsWhenAllFilesFail(t *testing.T) {
-	ident := fakeFileIdentifier{byPath: map[string]fileResult{
-		"/lib/a.flac": {err: errFake},
-		"/lib/b.flac": {err: errFake},
-	}}
-	r := New(ident, &fakeReleaseLookup{})
-	opts, fileErrs, err := r.Resolve(context.Background(), []Input{
+func TestResolveAllMissingReturnsNoOptions(t *testing.T) {
+	r := New(fakeFileIdentifier{}, &fakeReleaseLookup{})
+	opts, fileErrs, missing, err := r.Resolve(context.Background(), []Input{
 		{Path: "a.flac", AbsPath: "/lib/a.flac"},
 		{Path: "b.flac", AbsPath: "/lib/b.flac"},
 	})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if len(opts) != 0 {
-		t.Fatalf("expected no options when all files failed, got %+v", opts)
+	if len(opts) != 0 || len(fileErrs) != 0 {
+		t.Fatalf("expected no options and no errors, got %+v / %+v", opts, fileErrs)
 	}
-	if len(fileErrs) != 2 {
-		t.Fatalf("expected 2 file errors, got %d", len(fileErrs))
-	}
-	for _, fe := range fileErrs {
-		if fe.Error == "" {
-			t.Fatalf("file error must carry the error message, got %+v", fe)
-		}
-	}
-}
-
-// upstreamErr builds the failure an AcoustID outage produces, wrapped the way
-// internal/identify wraps it, so the discriminator under test is the real one.
-func upstreamErr(kind outbound.Kind, status int) error {
-	return fmt.Errorf("acoustid: %w",
-		outbound.WrapError("AcoustID", kind, status, errors.New("boom")))
-}
-
-// Pre-fix, Resolve had no failure path at all: a rate-limited or unreachable
-// AcoustID was collected into fileErrors and answered 200, reading to the user
-// as "these files could not be identified" instead of "try again in a moment".
-func TestResolveFailsWhenEveryFileHitsAnUpstreamOutage(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		err        error
-		wantStatus int
-	}{
-		{"rate limited", upstreamErr(outbound.KindRateLimited, 429), 429},
-		{"unreachable", upstreamErr(outbound.KindUnreachable, 0), 502},
-		{"timeout", upstreamErr(outbound.KindTimeout, 0), 504},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ident := fakeFileIdentifier{byPath: map[string]fileResult{
-				"/lib/a.flac": {err: tc.err},
-				"/lib/b.flac": {err: tc.err},
-			}}
-			r := New(ident, &fakeReleaseLookup{})
-			_, _, err := r.Resolve(context.Background(), []Input{
-				{Path: "a.flac", AbsPath: "/lib/a.flac"},
-				{Path: "b.flac", AbsPath: "/lib/b.flac"},
-			})
-			if err == nil {
-				t.Fatal("expected Resolve to fail on a total upstream outage")
-			}
-			var uerr *outbound.Error
-			if !errors.As(err, &uerr) {
-				t.Fatalf("expected an *outbound.Error the handler can classify, got %v", err)
-			}
-			if got := outbound.HTTPStatus(err); got != tc.wantStatus {
-				t.Fatalf("expected status %d, got %d", tc.wantStatus, got)
-			}
-		})
-	}
-}
-
-// A total failure for FILE-specific reasons (missing fpcalc, unsupported codec,
-// unreadable file) is not a request failure: those reports belong on the rows.
-func TestResolveDoesNotFailWhenEveryFileFailsForItsOwnReasons(t *testing.T) {
-	ident := fakeFileIdentifier{byPath: map[string]fileResult{
-		"/lib/a.flac": {err: errors.New("fingerprint: fpcalc exec: executable file not found in $PATH")},
-		"/lib/b.flac": {err: errors.New("fingerprint: fpcalc json: unexpected end of JSON input")},
-	}}
-	r := New(ident, &fakeReleaseLookup{})
-	_, fileErrs, err := r.Resolve(context.Background(), []Input{
-		{Path: "a.flac", AbsPath: "/lib/a.flac"},
-		{Path: "b.flac", AbsPath: "/lib/b.flac"},
-	})
-	if err != nil {
-		t.Fatalf("per-file failures must not fail the request: %v", err)
-	}
-	if len(fileErrs) != 2 {
-		t.Fatalf("expected both failures reported per file, got %+v", fileErrs)
-	}
-}
-
-// One bad file among good ones is never a request failure, even when the bad
-// one failed upstream-shaped: the answer for the rest is still useful.
-func TestResolveSucceedsWhenOnlySomeFilesFailUpstream(t *testing.T) {
-	ident := fakeFileIdentifier{byPath: map[string]fileResult{
-		"/lib/01.flac": {
-			recordings: []acoustid.Recording{rec(0.95, "rec-1", "One", rel("rel-A", "Album A", 1991, 1, 1))},
-			duration:   180,
-		},
-		"/lib/bad.flac": {err: upstreamErr(outbound.KindRateLimited, 429)},
-	}}
-	r := New(ident, &fakeReleaseLookup{})
-	opts, fileErrs, err := r.Resolve(context.Background(), []Input{
-		{Path: "01.flac", AbsPath: "/lib/01.flac"},
-		{Path: "bad.flac", AbsPath: "/lib/bad.flac"},
-	})
-	if err != nil {
-		t.Fatalf("a partial failure must not fail the request: %v", err)
-	}
-	if len(opts) != 1 {
-		t.Fatalf("expected the good file's option, got %+v", opts)
-	}
-	if len(fileErrs) != 1 || fileErrs[0].Path != "bad.flac" {
-		t.Fatalf("expected the one failure reported per file, got %+v", fileErrs)
-	}
-}
-
-// A total failure mixing an outage with a file-specific problem is still an
-// outage: nothing was identified and the retryable cause explains why.
-func TestResolveFailsWhenATotalFailureIncludesAnOutage(t *testing.T) {
-	ident := fakeFileIdentifier{byPath: map[string]fileResult{
-		"/lib/a.flac": {err: errors.New("fingerprint: fpcalc: empty fingerprint in output")},
-		"/lib/b.flac": {err: upstreamErr(outbound.KindRateLimited, 429)},
-	}}
-	r := New(ident, &fakeReleaseLookup{})
-	if _, _, err := r.Resolve(context.Background(), []Input{
-		{Path: "a.flac", AbsPath: "/lib/a.flac"},
-		{Path: "b.flac", AbsPath: "/lib/b.flac"},
-	}); err == nil || outbound.HTTPStatus(err) != 429 {
-		t.Fatalf("expected a classified rate-limit failure, got %v", err)
-	}
-}
-
-// A provider REFUSAL (bad API key, malformed fingerprint) is not retryable and
-// not per-file either; it must still reach the handler as a request failure
-// rather than be reported as eleven unidentifiable files.
-func TestResolveFailsOnATotalProviderRejection(t *testing.T) {
-	ident := fakeFileIdentifier{byPath: map[string]fileResult{
-		"/lib/a.flac": {err: upstreamErr(outbound.KindRejected, 400)},
-		"/lib/b.flac": {err: upstreamErr(outbound.KindRejected, 400)},
-	}}
-	r := New(ident, &fakeReleaseLookup{})
-	if _, _, err := r.Resolve(context.Background(), []Input{
-		{Path: "a.flac", AbsPath: "/lib/a.flac"},
-		{Path: "b.flac", AbsPath: "/lib/b.flac"},
-	}); err == nil {
-		t.Fatal("expected a total provider rejection to fail the request")
-	}
-}
-
-// Pre-fix, FileError.Error was err.Error() verbatim, so the headline
-// fpcalc-missing case put a server filesystem path — and a decode failure put
-// fpcalc's stderr — into a user-facing response body.
-func TestResolveReportsShortReasonsNotRawErrors(t *testing.T) {
-	fpcalcMissing := fmt.Errorf(
-		"fingerprint: fpcalc exec: %w",
-		errors.New(`exec: "/usr/bin/fpcalc": executable file not found in $PATH`))
-	ident := fakeFileIdentifier{byPath: map[string]fileResult{
-		"/lib/01.flac": {
-			recordings: []acoustid.Recording{rec(0.95, "rec-1", "One", rel("rel-A", "Album A", 1991, 1, 1))},
-			duration:   180,
-		},
-		"/lib/bad.flac":     {err: fpcalcMissing},
-		"/lib/limited.flac": {err: upstreamErr(outbound.KindRateLimited, 429)},
-	}}
-	r := New(ident, &fakeReleaseLookup{})
-	opts, fileErrs, err := r.Resolve(context.Background(), []Input{
-		{Path: "01.flac", AbsPath: "/lib/01.flac"},
-		{Path: "bad.flac", AbsPath: "/lib/bad.flac"},
-		{Path: "limited.flac", AbsPath: "/lib/limited.flac"},
-	})
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	byPath := map[string]string{}
-	for _, fe := range fileErrs {
-		byPath[fe.Path] = fe.Error
-	}
-	if got := byPath["bad.flac"]; got != ReasonNotFingerprinted {
-		t.Fatalf("expected %q, got %q", ReasonNotFingerprinted, got)
-	}
-	if got := byPath["limited.flac"]; got != ReasonLookupFailed {
-		t.Fatalf("expected %q, got %q", ReasonLookupFailed, got)
-	}
-	// No leak anywhere in the reported reasons or the per-row errors.
-	leaks := []string{"/usr/bin/fpcalc", "$PATH", "exec:", "fpcalc", "acoustid", "AcoustID", "boom"}
-	var reported []string
-	for _, fe := range fileErrs {
-		reported = append(reported, fe.Error)
-	}
-	for _, o := range opts {
-		for _, a := range o.Assignments {
-			if a.Error != "" {
-				reported = append(reported, a.Error)
-			}
-		}
-	}
-	if len(reported) < 4 {
-		t.Fatalf("expected reasons on both the file list and the rows, got %v", reported)
-	}
-	for _, msg := range reported {
-		for _, leak := range leaks {
-			if strings.Contains(msg, leak) {
-				t.Fatalf("technical detail %q leaked into a user-facing reason: %q", leak, msg)
-			}
-		}
+	if len(missing) != 2 || missing[0] != "a.flac" || missing[1] != "b.flac" {
+		t.Fatalf("expected both paths missing in order, got %v", missing)
 	}
 }
 
@@ -1257,7 +1064,7 @@ func TestResolveNeverEmitsNullSlicesInJSON(t *testing.T) {
 	releases := &fakeReleaseLookup{failFor: map[string]bool{"rel-A": true, "rel-B": true}}
 
 	r := New(ident, releases)
-	options, _, err := r.Resolve(context.Background(), []Input{
+	options, _, _, err := r.Resolve(context.Background(), []Input{
 		{Path: "01.flac", AbsPath: "/lib/01.flac"},
 		{Path: "02.flac", AbsPath: "/lib/02.flac"},
 	})

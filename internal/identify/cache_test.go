@@ -353,3 +353,45 @@ func TestCacheIsSafeForConcurrentUse(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedReturnsOnlyHits(t *testing.T) {
+	var calls atomic.Int32
+	srv := countingAcoustID(t, &calls)
+	file := writeAudioFile(t, "song.mp3", "audio")
+	bin := writeFakeFpcalc(t, `{"duration": 245.7, "fingerprint": "ABC123"}`)
+
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
+	id.Cache = NewCache(10)
+
+	if recs, dur, ok := id.Cached(file); ok || recs != nil || dur != 0 {
+		t.Fatalf("expected a miss on an unseen file, got ok=%v recs=%v dur=%v", ok, recs, dur)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("Cached must not call AcoustID or fpcalc, got %d lookups", calls.Load())
+	}
+
+	want, wantDur, err := id.IdentifyFileWithDuration(context.Background(), file)
+	if err != nil {
+		t.Fatalf("identify: %v", err)
+	}
+	before := calls.Load()
+	recs, dur, ok := id.Cached(file)
+	if !ok || dur != wantDur || len(recs) != len(want) || recs[0].MBID != want[0].MBID {
+		t.Fatalf("expected the same hit, got ok=%v recs=%+v dur=%v", ok, recs, dur)
+	}
+	if calls.Load() != before {
+		t.Fatal("a hit must not reach AcoustID")
+	}
+}
+
+func TestCachedMissesWithoutCacheOrFile(t *testing.T) {
+	file := writeAudioFile(t, "song.mp3", "audio")
+	id := New(nil, nil)
+	if _, _, ok := id.Cached(file); ok {
+		t.Fatal("a nil cache must miss")
+	}
+	id.Cache = NewCache(10)
+	if _, _, ok := id.Cached(file + ".gone"); ok {
+		t.Fatal("an unkeyable file must miss")
+	}
+}
