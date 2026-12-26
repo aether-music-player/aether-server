@@ -810,6 +810,7 @@ type reindexResponse struct {
 	Reindex *struct {
 		ExecutionID string `json:"execution_id"`
 	} `json:"reindex"`
+	ReindexFailed bool `json:"reindex_failed"`
 }
 
 // putTitle saves a title to ok.flac and decodes the response, asserting the
@@ -892,14 +893,42 @@ func TestUpdateTracks_ReindexesWrittenPaths(t *testing.T) {
 }
 
 // A failure to enqueue is never fatal to the write — the file already landed
-// on disk — and enqueueReindex swallows it silently (see rescan.go), so the
-// response simply carries no "reindex" field.
+// on disk — so the response carries no "reindex" field (and reports
+// reindex_failed, see rescan.go).
 func TestUpdateTracks_ReindexEnqueueFailureStillSucceeds(t *testing.T) {
 	rx := &fakeReindexer{err: errors.New("db is on fire")}
 	r, folder := reindexTestHandler(t, rx)
 	resp := putTitle(t, r, folder.Name)
 	if resp.Reindex != nil {
 		t.Fatalf("expected no reindex reference when enqueue fails, got %+v", resp.Reindex)
+	}
+}
+
+// A full queue is reported, not swallowed: the write landed, the re-index did
+// not, and the client is told so it can warn.
+func TestUpdateTracksReportsReindexFailed(t *testing.T) {
+	rx := &fakeReindexer{err: errors.New("TaskQueue full")}
+	r, folder := reindexTestHandler(t, rx)
+	resp := putTitle(t, r, folder.Name)
+	if resp.Reindex != nil {
+		t.Fatalf("expected no reindex reference, got %+v", resp.Reindex)
+	}
+	if !resp.ReindexFailed {
+		t.Fatal("expected reindex_failed to be true")
+	}
+}
+
+func TestUpdateTracksNoReindexFailedWhenDisabled(t *testing.T) {
+	root := t.TempDir()
+	fx := "../../../../internal/metadataedit/testdata/empty.flac"
+	if _, err := os.Stat(fx); err != nil {
+		t.Skipf("no fixture: %v", err)
+	}
+	copyTestFile(t, fx, filepath.Join(root, "ok.flac"))
+	r, folder := newTestHandler(t, root) // no Reindex wired
+	resp := putTitle(t, r, folder.Name)
+	if resp.ReindexFailed {
+		t.Fatal("reindex_failed must be false when re-indexing is disabled")
 	}
 }
 

@@ -457,9 +457,10 @@ paths:
             `reindex` references the background re-index job enqueued for the
             written files; poll it via `listTaskExecutions` to know when the
             index reflects the edit. It is absent when nothing was
-            written, and also when the re-index could not be enqueued (task
-            runner disabled or queue full) — the writes still landed on disk
-            and the next scheduled scan reconciles them.
+            written, when the task runner is disabled, and when the re-index
+            could not be enqueued (queue full) — in that last case the
+            response carries `reindex_failed: true` instead. The writes
+            still landed on disk and the next scheduled scan reconciles them.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UpdateTracksResponse' }
@@ -2673,9 +2674,10 @@ components:
         when the music-UI index reflects the edit; `complete` = current, any
         other terminal status = the write landed on disk but the index did not
         catch up and a scan is required. Absent when nothing needed
-        re-indexing, or when the re-index could not be enqueued (task runner
-        disabled or queue full) — the write still landed on disk and the next
-        scheduled scan reconciles it.
+        re-indexing, when the task runner is disabled, or when the re-index
+        could not be enqueued (queue full) — the response then carries
+        `reindex_failed: true`. Either way the write still landed on disk and
+        the next scheduled scan reconciles it.
       properties:
         execution_id: { type: string, format: uuid }
       required: [execution_id]
@@ -2692,6 +2694,11 @@ components:
         slot: { $ref: '#/components/schemas/PictureSlot' }
         type: { $ref: '#/components/schemas/PictureType' }
         reindex: { $ref: '#/components/schemas/ReindexRef' }
+        reindex_failed:
+          type: boolean
+          description: >
+            true when the write landed but its re-index could not be queued;
+            the index catches up on the next scan. Absent otherwise.
       required: [ok]
 
     PictureCandidate:
@@ -2881,6 +2888,11 @@ components:
           type: array
           items: { $ref: '#/components/schemas/UpdateTracksResult' }
         reindex: { $ref: '#/components/schemas/ReindexRef' }
+        reindex_failed:
+          type: boolean
+          description: >
+            true when the write landed but its re-index could not be queued;
+            the index catches up on the next scan. Absent otherwise.
       required: [results]
 
     MetadataCapabilities:
@@ -3219,6 +3231,11 @@ components:
           type: string
           description: Folder-relative path of the written file, e.g. "Radiohead/artist.jpg".
         reindex: { $ref: '#/components/schemas/ReindexRef' }
+        reindex_failed:
+          type: boolean
+          description: >
+            true when the write landed but its re-index could not be queued;
+            the index catches up on the next scan. Absent otherwise.
       required: [ok, path]
 
     HealthStatus:

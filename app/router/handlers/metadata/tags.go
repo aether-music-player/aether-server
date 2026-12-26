@@ -327,9 +327,13 @@ func (h *TagsHandler) updateTracks(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"results": results}
 	// Only the files that were actually written need re-indexing; enqueueReindex
-	// returns nil for an empty list, so an all-failed batch carries no reindex.
-	if rx := enqueueReindex(r.Context(), h.Reindex, folder.Name, written); rx != nil {
+	// returns nothing for an empty list, so an all-failed batch carries no reindex.
+	rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, written)
+	if rx != nil {
 		out["reindex"] = rx
+	}
+	if failed {
+		out["reindex_failed"] = true
 	}
 	// A partial write of an album-identity edit leaves the album inconsistent on
 	// disk: the files that wrote carry the new identity, the ones that failed

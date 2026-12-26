@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -372,6 +373,30 @@ func TestSetArtistImage_EnqueuesReindexOfRepresentativeTrack(t *testing.T) {
 	want := filepath.Join(root, "Radiohead", "OK Computer", "a.flac")
 	if rx.calls[0][0] != want {
 		t.Errorf("reindex path = %q, want %q", rx.calls[0][0], want)
+	}
+}
+
+func TestSetArtistImageReportsReindexFailed(t *testing.T) {
+	root := t.TempDir()
+	mkAlbumTrack(t, root, "Radiohead", "OK Computer")
+
+	rx := &fakeReindexer{err: errors.New("TaskQueue full")}
+	r, folder := newArtistImageHandler(t, root, taggedReader{"Radiohead"}, nil, rx)
+
+	body, ct := buildArtistImageForm(t, folder.Name, "Radiohead", "x.png", pngBytes)
+	w := postArtistImage(t, r, body, ct)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Reindex       *json.RawMessage `json:"reindex"`
+		ReindexFailed bool             `json:"reindex_failed"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Reindex != nil || !resp.ReindexFailed {
+		t.Fatalf("expected reindex_failed and no reindex, got %s", w.Body.String())
 	}
 }
 
