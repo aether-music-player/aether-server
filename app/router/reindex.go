@@ -33,8 +33,8 @@ func (h *MainAppHandler) metadataReindexer() metadataHandler.Reindexer {
 func (e reindexEnqueuer) EnqueueReindex(_ context.Context, scanFolder string, absPaths []string) (string, error) {
 	id, err := e.batcher.Add(scanFolder, absPaths)
 	if err != nil {
-		// The caller (enqueueReindex) only drops the "reindex" field from the
-		// response and lets the next scheduled scan reconcile the edit — log
+		// The caller (enqueueReindex) drops the "reindex" field from the
+		// response, sets "reindex_failed" and lets the next scan reconcile the edit — log
 		// here so a dropped enqueue (e.g. a queue-full burst behind a long
 		// scan) still leaves an operator-visible trace.
 		if e.logger != nil {

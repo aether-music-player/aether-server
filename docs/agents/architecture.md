@@ -215,8 +215,10 @@ distinct tasks, `scan` and `scan-full`.
 Tasks are registered in `app/cmd/server.go` from `app/tasks`: `scan` and
 `scan-full` (two distinct, parameterless, singleton tasks rather than one
 task carrying a `full` flag — see [scanning.md](scanning.md)), `reindex`
-(typed `ReindexParams{ScanFolder, Paths}` — the metadata editor's targeted
-re-index, enqueued by its write handlers rather than user-triggered; see
+(typed `ReindexParams{ScanFolder, Paths, Batch}` — the metadata editor's
+targeted re-index, enqueued by its write handlers rather than user-triggered;
+a `ReindexBatcher` sits between the handlers and the runner, merging requests
+into the waiting job, which reads its paths back by `Batch` token; see
 [scanning.md](scanning.md)), and `fetch-artist-images`. `scan`, `scan-full`,
 `reindex` and `prune` all share a `library-writes`
 `taskrunner.ExclusionGroup` so tempo never runs one
