@@ -203,12 +203,7 @@ func (h *ImagesHandler) deleteArtistImage(w http.ResponseWriter, r *http.Request
 	}
 	out := map[string]any{"ok": true}
 	rx, failed := h.reindexArtistFolder(r, folder.Name, abs)
-	if rx != nil {
-		out["reindex"] = rx
-	}
-	if failed {
-		out["reindex_failed"] = true
-	}
+	addReindexOutcome(out, rx, failed)
 	writeJSON(w, http.StatusOK, out)
 }
 

@@ -584,12 +584,7 @@ func (h *ImagesHandler) removals(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]any{"ok": true}
 	rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, al.Tracks())
-	if rx != nil {
-		out["reindex"] = rx
-	}
-	if failed {
-		out["reindex_failed"] = true
-	}
+	addReindexOutcome(out, rx, failed)
 	writeJSON(w, http.StatusOK, out)
 }
 

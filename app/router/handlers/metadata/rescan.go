@@ -18,6 +18,18 @@ type reindexRef struct {
 	ExecutionID string `json:"execution_id"`
 }
 
+// addReindexOutcome records enqueueReindex's result on a response map:
+// "reindex" when a job was queued, "reindex_failed" when it could not be, and
+// neither when there was nothing to do.
+func addReindexOutcome(out map[string]any, rx *reindexRef, failed bool) {
+	if rx != nil {
+		out["reindex"] = rx
+	}
+	if failed {
+		out["reindex_failed"] = true
+	}
+}
+
 // enqueueReindex enqueues a re-index of absPaths. It returns a nil ref and
 // failed=false when re-indexing is disabled (reindexer nil) or there is nothing
 // to do (empty list): the response then carries neither "reindex" nor
