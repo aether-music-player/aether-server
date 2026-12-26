@@ -169,7 +169,7 @@ export interface IdentifyTrackResult {
     path: string
     candidates: IdentifyCandidate[]
     error?: string
-    // Which stage failed when `error` is set: fingerprinting, the MusicBrainz
+    // Which stage failed when `error` is set: fingerprinting, the AcoustID
     // lookup, or the path check.
     error_kind?: 'fingerprint' | 'lookup' | 'path'
 }
@@ -258,9 +258,11 @@ export interface IdentifyAlbumResponse {
     // reached the resolver but could not be fingerprinted or looked up. `error`
     // is a short user-facing reason, never a raw server error.
     errors: { path: string; error: string }[]
-    // Requested paths that matched no file in the library, so nothing was
-    // identified for them. Always present (empty when none).
-    missing: string[]
+    // Requested paths the server holds no fingerprint for yet (never
+    // fingerprinted, or evicted from its fingerprint cache), so they were left
+    // out of the match: fingerprint them and ask again. An older server omits
+    // the field; read that as none.
+    missing?: string[]
 }
 
 // One song's confirmed placement from the album dialog: the album the user

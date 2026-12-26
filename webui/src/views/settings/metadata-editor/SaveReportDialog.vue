@@ -27,7 +27,7 @@ function plural(n: number, one: string, many: string): string {
     >
         <div v-if="report" class="save-report" data-test="save-report">
             <p v-if="report.attempted > 0" class="summary" data-test="save-report-summary">
-                Saved {{ report.saved }} of {{ report.attempted }} tracks.
+                Saved {{ report.saved }} of {{ plural(report.attempted, 'track', 'tracks') }}.
             </p>
 
             <section v-if="report.failed.length" data-test="save-report-failed">
@@ -49,6 +49,14 @@ function plural(n: number, one: string, many: string): string {
                 </ul>
                 <p v-if="report.transportError" class="transport-error">
                     {{ report.transportError }}
+                </p>
+            </section>
+
+            <section v-if="report.notSent > 0" data-test="save-report-not-sent">
+                <p>
+                    {{ plural(report.notSent, 'track was', 'tracks were') }} not attempted because
+                    the save stopped; {{ report.notSent === 1 ? 'it is' : 'they are' }} still
+                    staged.
                 </p>
             </section>
 

@@ -39,6 +39,29 @@ describe('SaveReportDialog', () => {
         expect(w.text()).toContain('Saved 3 of 5 tracks.')
     })
 
+    it('uses the singular for one attempted track', () => {
+        const w = mountDialog(rep({ attempted: 1, saved: 0, failed: [{ path: 'a.mp3', error: 'x' }] }))
+        expect(w.find('[data-test="save-report-summary"]').text()).toBe('Saved 0 of 1 track.')
+    })
+
+    it('says how many tracks the stopped save never sent', () => {
+        const w = mountDialog(rep({ attempted: 200, saved: 100, unknown: ['a.mp3'], notSent: 100 }))
+        expect(w.find('[data-test="save-report-not-sent"]').text()).toBe(
+            '100 tracks were not attempted because the save stopped; they are still staged.'
+        )
+        const one = mountDialog(rep({ attempted: 1, unknown: ['a.mp3'], notSent: 1 }))
+        expect(one.find('[data-test="save-report-not-sent"]').text()).toBe(
+            '1 track was not attempted because the save stopped; it is still staged.'
+        )
+        const none = mountDialog(rep({ attempted: 1, unknown: ['a.mp3'] }))
+        expect(none.find('[data-test="save-report-not-sent"]').exists()).toBe(false)
+    })
+
+    it('opens for unsent tracks alone', () => {
+        const w = mountDialog(rep({ notSent: 3 }))
+        expect(w.find('[data-test="save-report-not-sent"]').exists()).toBe(true)
+    })
+
     it('omits the saved count when nothing was attempted', () => {
         const w = mountDialog(rep({ pictureErrors: ['cover failed'] }))
         expect(w.text()).not.toContain('Saved ')

@@ -13,6 +13,7 @@ describe('hasWriteProblem', () => {
     const problems: [string, Partial<SaveReport>][] = [
         ['failed', { failed: [{ path: 'a', error: 'x' }] }],
         ['unknown', { unknown: ['a'] }],
+        ['notSent', { notSent: 4 }],
         ['transportError', { transportError: 'Network Error' }],
         ['albumMaySplit', { albumMaySplit: true }],
         ['pictureErrors', { pictureErrors: ['cover failed'] }],

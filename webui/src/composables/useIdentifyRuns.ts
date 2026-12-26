@@ -47,8 +47,8 @@ export function identifyErrorMessage(err: unknown): string {
     return busy ? `${base}${BUSY_HINT}` : base
 }
 
-// Every row of a run failed at the AcoustID lookup and none succeeded: the
-// service is down, not the files. One sentence beats a row of identical errors.
+// Every row of a batch failed at the AcoustID lookup: the service is down, not
+// the files. One sentence beats a row of identical errors.
 function isOutage(rows: IdentifyTrackResult[]): boolean {
     return rows.length > 0 && rows.every((r) => r.error && r.error_kind === 'lookup')
 }
@@ -78,26 +78,43 @@ export function useIdentifyRuns(
 
     // What a batched fingerprint pass ended with. `stopped` means the run was
     // cancelled or superseded and nobody is listening any more; `failed` carries
-    // the rejection of the first batch that did not answer.
+    // the rejection of the first batch that did not answer, or, with `outage`,
+    // marks the batch whose every lookup failed (its rows are left out).
     interface BatchOutcome {
         rows: IdentifyTrackResult[]
         stopped: boolean
         failed: boolean
+        outage?: boolean
         error?: unknown
+    }
+
+    interface PassOptions {
+        // Sees the rows so far after every batch.
+        onBatch?: (rows: IdentifyTrackResult[]) => void
+        // Stop the pass at an AcoustID outage instead of running every batch
+        // into the same failed lookup. Off for the album's retry round, which
+        // only runs after files were identified: there a failed lookup is that
+        // file's error and the album already matched stays.
+        stopOnOutage: boolean
     }
 
     // fingerprintInBatches identifies `paths` one batch after another under the
     // run's controller, caching each batch's rows as it lands (which also warms
-    // the server's fingerprint cache for the album resolve). `onBatch` sees the
-    // rows so far after every batch.
+    // the server's fingerprint cache for the album resolve).
+    //
+    // A batch whose every lookup failed means AcoustID is down, so the pass
+    // stops there rather than spend a fingerprint and a lookup on each file
+    // left. One exception: a lone file after the pass identified others is
+    // only that file's failure, not evidence of an outage.
     async function fingerprintInBatches(
         folder: string,
         paths: string[],
         abort: AbortController,
         progress: Ref<RunProgress | null>,
-        onBatch?: (rows: IdentifyTrackResult[]) => void
+        opts: PassOptions
     ): Promise<BatchOutcome> {
         const rows: IdentifyTrackResult[] = []
+        let identified = false
         let done = 0
         progress.value = { done, total: paths.length }
         for (const batch of chunkPaths(paths, limits().identify_paths)) {
@@ -117,11 +134,15 @@ export function useIdentifyRuns(
             // A late answer must not land in the cache or the dialog of a run
             // the user already dismissed.
             if (abort.signal.aborted) return { rows, stopped: true, failed: false }
+            if (opts.stopOnOutage && isOutage(fresh) && !(identified && fresh.length === 1)) {
+                return { rows, stopped: false, failed: true, outage: true }
+            }
+            if (fresh.some((r) => !r.error)) identified = true
             cache.putTrackResults(folder, fresh)
             rows.push(...fresh)
             done += batch.length
             progress.value = { done, total: paths.length }
-            onBatch?.(rows)
+            opts.onBatch?.(rows)
         }
         return { rows, stopped: false, failed: false }
     }
@@ -177,23 +198,17 @@ export function useIdentifyRuns(
         identifyAbort = abort
         isIdentifying.value = true
         try {
-            const run = await fingerprintInBatches(
-                folder,
-                missing,
-                abort,
-                identifyProgress,
-                (rows) => (trackResults.value = mergeTrackResults(paths, cached, rows))
-            )
+            const run = await fingerprintInBatches(folder, missing, abort, identifyProgress, {
+                stopOnOutage: true,
+                onBatch: (rows) => (trackResults.value = mergeTrackResults(paths, cached, rows))
+            })
             // Cancelled or superseded: the dialog belongs to someone else now.
             if (run.stopped) return
             if (run.failed) {
                 // The batches before the failure stay on screen and in the cache;
                 // the dialog stays open so the message is read, not toasted away.
-                identifyError.value = identifyErrorMessage(run.error)
-            } else if (isOutage(run.rows)) {
-                // One sentence instead of a row of identical failures.
-                identifyError.value = OUTAGE_MESSAGE
-                trackResults.value = mergeTrackResults(paths, cached, [])
+                // An outage is one sentence instead of a row of identical failures.
+                identifyError.value = run.outage ? OUTAGE_MESSAGE : identifyErrorMessage(run.error)
             }
         } finally {
             if (identifyAbort === abort) {
@@ -268,17 +283,18 @@ export function useIdentifyRuns(
             })
         // fingerprint runs a batched pass and reports whether the run may go on;
         // when it may not, the dialog already says why (or the run was cancelled).
-        async function fingerprint(toDo: string[]): Promise<boolean> {
+        // Only phase 1 stops on an outage: the retry round runs after files were
+        // identified, so its failed lookups are per-file errors and the album
+        // matched from the rest stays.
+        async function fingerprint(toDo: string[], retry: boolean): Promise<boolean> {
             albumPhase.value = 'fingerprinting'
-            const run = await fingerprintInBatches(folder as string, toDo, abort, albumProgress)
+            const run = await fingerprintInBatches(folder as string, toDo, abort, albumProgress, {
+                stopOnOutage: !retry
+            })
             albumProgress.value = null
             if (run.stopped) return false
             if (run.failed) {
-                albumError.value = identifyErrorMessage(run.error)
-                return false
-            }
-            if (isOutage(run.rows)) {
-                albumError.value = OUTAGE_MESSAGE
+                albumError.value = run.outage ? OUTAGE_MESSAGE : identifyErrorMessage(run.error)
                 return false
             }
             for (const r of run.rows) if (r.error) failed.set(r.path, r.error)
@@ -294,14 +310,14 @@ export function useIdentifyRuns(
             const toFingerprint = opts.force
                 ? paths
                 : cache.getTrackResults(folder, paths).missing
-            if (toFingerprint.length > 0 && !(await fingerprint(toFingerprint))) return
+            if (toFingerprint.length > 0 && !(await fingerprint(toFingerprint, false))) return
 
             albumPhase.value = 'matching'
             let out = await resolve(usable())
             if (abort.signal.aborted) return
             const unfingerprinted = out.missing ?? []
             if (unfingerprinted.length > 0) {
-                if (!(await fingerprint(unfingerprinted))) return
+                if (!(await fingerprint(unfingerprinted, true))) return
                 albumPhase.value = 'matching'
                 out = await resolve(usable())
                 if (abort.signal.aborted) return

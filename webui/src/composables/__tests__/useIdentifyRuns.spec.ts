@@ -372,6 +372,10 @@ function httpError(status: number, message: string) {
     return Object.assign(new Error(message), { response: { status } })
 }
 
+// A row whose AcoustID lookup failed: the service's fault, not the file's.
+const lookupFailed = (p: string) =>
+    mkResult(p, { candidates: [], error: 'lookup failed', error_kind: 'lookup' })
+
 describe('useIdentifyRuns batched track identification', () => {
     it('identifies uncached tracks in chunks of the identify cap', async () => {
         const steps: Array<{ done: number; total: number } | null> = []
@@ -449,6 +453,45 @@ describe('useIdentifyRuns batched track identification', () => {
         expect(runs.identifyError.value).toBe(OUTAGE)
         expect(runs.trackResults.value).toEqual([])
         expect(runs.trackDialog.value).toBe(true)
+    })
+
+    it('stops at the first batch whose every lookup failed', async () => {
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+            vars.body.paths.map(lookupFailed)
+        )
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identify(fiveTracks())
+
+        expect(identifySpy).toHaveBeenCalledTimes(1)
+        expect(runs.identifyError.value).toBe(OUTAGE)
+        expect(runs.trackResults.value).toEqual([])
+    })
+
+    it('stops on an outage mid-run and keeps the rows it already has', async () => {
+        identifySpy
+            .mockResolvedValueOnce([mkResult('a.mp3'), mkResult('b.mp3')])
+            .mockResolvedValueOnce([lookupFailed('c.mp3'), lookupFailed('d.mp3')])
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identify(fiveTracks())
+
+        expect(identifySpy).toHaveBeenCalledTimes(2)
+        expect(runs.identifyError.value).toBe(OUTAGE)
+        expect(runs.trackResults.value.map((r) => r.path)).toEqual(['a.mp3', 'b.mp3'])
+    })
+
+    it('reads a lone failed lookup after identified files as that file’s error', async () => {
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+            vars.body.paths.map((p) => (p === 'e.mp3' ? lookupFailed(p) : mkResult(p)))
+        )
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identify(fiveTracks())
+
+        expect(identifySpy).toHaveBeenCalledTimes(3)
+        expect(runs.identifyError.value).toBeNull()
+        expect(runs.trackResults.value).toHaveLength(5)
     })
 
     it('keeps per-file rows when only some lookups failed', async () => {
@@ -622,6 +665,41 @@ describe('useIdentifyRuns batched album identification', () => {
 
         expect(identifyAlbumSpy).not.toHaveBeenCalled()
         expect(runs.albumError.value).toBe(OUTAGE)
+    })
+
+    it('stops fingerprinting the album at the first batch whose every lookup failed', async () => {
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+            vars.body.paths.map(lookupFailed)
+        )
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identifyAlbum(fiveTracks())
+
+        expect(identifySpy).toHaveBeenCalledTimes(1)
+        expect(identifyAlbumSpy).not.toHaveBeenCalled()
+        expect(runs.albumError.value).toBe(OUTAGE)
+        expect(runs.albumPhase.value).toBeNull()
+    })
+
+    it('keeps the album when the one re-fingerprinted file fails its lookup', async () => {
+        const three = [mkTrack('a.mp3'), mkTrack('b.mp3'), mkTrack('c.mp3')]
+        identifySpy
+            .mockImplementationOnce(async (vars: { body: IdentifyRequest }) =>
+                vars.body.paths.map((p) => mkResult(p))
+            )
+            .mockResolvedValueOnce([lookupFailed('c.mp3')])
+        identifyAlbumSpy
+            .mockResolvedValueOnce({ ...mkAlbumResponse('A'), errors: [], missing: ['c.mp3'] })
+            .mockResolvedValueOnce({ ...mkAlbumResponse('A'), errors: [], missing: [] })
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identifyAlbum(three)
+
+        expect(identifyAlbumSpy).toHaveBeenCalledTimes(2)
+        expect(lastBody(identifyAlbumSpy)).toEqual({ scan_folder: 'Main', paths: ['a.mp3', 'b.mp3'] })
+        expect(runs.albumError.value).toBeNull()
+        expect(runs.albumOptions.value).toHaveLength(1)
+        expect(runs.albumPathErrors.value).toEqual([{ path: 'c.mp3', error: 'lookup failed' }])
     })
 
     it('shows an error when the resolve itself fails', async () => {

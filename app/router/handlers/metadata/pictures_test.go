@@ -790,7 +790,7 @@ func TestApplyPicture_MissingSlotIs400(t *testing.T) {
 // same write cap as decodeSelection's JSON-body endpoints
 // (TestInventory_RejectsTooManyPaths): applyPicture reads paths[] from a
 // multipart form rather than decodeSelection, so it needs its own count
-// guard. 51 paths[] fields is well-formed but invalid input, so it answers
+// guard. 101 paths[] fields is well-formed but invalid input, so it answers
 // 422, not 400.
 func TestApplyPicture_RejectsTooManyPaths(t *testing.T) {
 	r, folder := newPictureHandler(t, t.TempDir(), nil)

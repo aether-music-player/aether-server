@@ -712,6 +712,9 @@ describe('picture staging', () => {
             expect(report.saved).toBe(2)
             expect(report.failed).toEqual([])
             expect(report.unknown).not.toContain(paths[4])
+            // The chunk after the stop was never sent: counted apart, not attempted.
+            expect(report.attempted).toBe(4)
+            expect(report.notSent).toBe(1)
             // The reindex covers chunk 1 and chunk 2, in write-cap sized requests.
             expect(reindexTracksSpy.mock.calls.flatMap((c) => c[0].paths)).toEqual(
                 paths.slice(0, 4)
@@ -719,6 +722,88 @@ describe('picture staging', () => {
             expect(session.overlays.value.has(paths[0])).toBe(false)
             expect(session.overlays.value.has(paths[2])).toBe(true)
             expect(session.overlays.value.has(paths[4])).toBe(true)
+        })
+
+        it('counts the tracks of later batches the stopped save never sent', async () => {
+            const paths = mkPaths(3)
+            const session = sized(paths, 50)
+            // One batch per track; batch 2 fails in transit, batch 3 never goes.
+            updateTracksSpy
+                .mockResolvedValueOnce(okRows([paths[0]]))
+                .mockRejectedValueOnce(new Error('Network Error'))
+            paths.forEach((p, i) => session.stageField([p], 'title', `T${i}`))
+            await session.save()
+            expect(session.lastReport.value).toMatchObject({
+                attempted: 2,
+                saved: 1,
+                unknown: [paths[1]],
+                notSent: 1
+            })
+            expect(session.overlays.value.has(paths[2])).toBe(true)
+        })
+
+        it('reports nothing unsent when every batch went out', async () => {
+            const session = mkSession()
+            session.stageField(['album/a.mp3'], 'title', 'New')
+            await session.save()
+            expect(session.lastReport.value?.notSent).toBe(0)
+        })
+
+        it('reports a chunk the server refused as failed with its reason, not as unknown', async () => {
+            const paths = mkPaths(3)
+            const session = sized(paths, 2)
+            const refused = Object.assign(new Error('Request failed with status code 422'), {
+                isAxiosError: true,
+                response: {
+                    status: 422,
+                    data: { title: 'Unprocessable Entity', detail: 'too many paths in one request' }
+                }
+            })
+            updateTracksSpy.mockRejectedValueOnce(refused)
+            session.stageField(paths, 'title', 'Same')
+            await session.save()
+            const report = session.lastReport.value!
+            expect(report.failed).toEqual(
+                paths.slice(0, 2).map((path) => ({ path, error: 'too many paths in one request' }))
+            )
+            expect(report.unknown).toEqual([])
+            expect(report.transportError).toBeNull()
+            expect(report.attempted).toBe(2)
+            expect(report.saved).toBe(0)
+            expect(report.notSent).toBe(1)
+            // Nothing of a refused request is on disk, so nothing is reindexed.
+            expect(reindexTracksSpy).not.toHaveBeenCalled()
+            expect(session.overlays.value.has(paths[0])).toBe(true)
+        })
+
+        it('keeps a chunk answered with a 5xx as unknown and reindexes it', async () => {
+            const paths = mkPaths(1)
+            const session = sized(paths, 2)
+            const broken = Object.assign(new Error('Request failed with status code 500'), {
+                isAxiosError: true,
+                response: { status: 500, data: { title: 'Internal Server Error' } }
+            })
+            updateTracksSpy.mockRejectedValueOnce(broken)
+            session.stageField(paths, 'title', 'Same')
+            await session.save()
+            const report = session.lastReport.value!
+            expect(report.unknown).toEqual(paths)
+            expect(report.failed).toEqual([])
+            expect(reindexTracksSpy.mock.calls.flatMap((c) => c[0].paths)).toEqual(paths)
+        })
+
+        it('clears the chunk progress before polling the reindex', async () => {
+            const paths = mkPaths(3)
+            const session = sized(paths, 2)
+            answerOk()
+            let during: unknown = 'not polled'
+            pollReindexSpy.mockImplementation(async () => {
+                during = session.saveProgress.value
+                return { failed: 0, pending: 0 }
+            })
+            session.stageField(paths, 'title', 'Same')
+            await session.save()
+            expect(during).toBeNull()
         })
 
         it('flags a possible album split across chunks', async () => {

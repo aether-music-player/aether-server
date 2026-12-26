@@ -97,13 +97,20 @@ When a view diverges from these registries, the registry wins.
   `identify-album` request over the whole selection, which resolves from that
   cache only (never fpcalc/AcoustID). Paths it reports as `missing` get **one**
   retry round — fingerprinted, then resolved again; a path still missing after
-  that is reported per file ("not fingerprinted") instead of looped on. Files
-  that failed to fingerprint are dropped from the album with their reason, and
-  fewer than two usable files ends the run with a message. Identify album is
-  disabled past `limits.read_paths` files. Per-file identify failures arrive
-  with a fixed sentence and an `error_kind` (`fingerprint`, `lookup`, `path`),
-  never raw fpcalc stderr. If every row of a run failed at the AcoustID
-  lookup (`error_kind: lookup`), one outage sentence replaces the rows. The
+  that is reported per file ("could not be fingerprinted") instead of looped
+  on. Files that failed to fingerprint are dropped from the album with their
+  reason, and fewer than two usable files ends the run with a message.
+  Identify album is disabled past `limits.read_paths` files. Per-file identify
+  failures arrive with a fixed sentence and an `error_kind` (`fingerprint`,
+  `lookup`, `path`), never raw fpcalc stderr. **AcoustID outage:** a batch in
+  which every lookup failed (`error_kind: lookup`) stops the pass at once —
+  no later batch is fingerprinted or looked up — and one outage sentence
+  replaces that batch's rows: per-track identify keeps the rows of the batches
+  before it, identify album ends the run. A lone file whose lookup fails after
+  the pass identified others is that file's error, not an outage. The album's
+  retry round never stops on an outage: it runs only after files were
+  identified, so its failed lookups become per-file errors and the album
+  matched from the rest stays. The
   server's `Identify.FingerprintWorkers` (0 = CPU count) bounds the fpcalc
   processes across all requests: a low value makes concurrent identify runs
   wait for free slots, and a wait longer than a reverse proxy's timeout fails
@@ -143,15 +150,26 @@ When a view diverges from these registries, the registry wins.
   (a disc folder stays in one request, a folder bigger than the cap is cut).
   `useEditSession` writes every tag batch with `defer_reindex`, then queues
   reindex in chunks of the write cap. While saving, the editor shows
-  "Saving done / total…" (`saveProgress`) and guards against leaving:
+  "Saving done / total…" (`saveProgress`, cleared once the batches are done,
+  so the reindex poll reads "Saving and re-indexing…") and guards against
+  leaving:
   `onBeforeRouteLeave` shows a "Save in progress" notice instead of the
   discard prompt, and `beforeunload` is prevented. The save collects a
   `SaveReport` (`lib/saveReport.ts`, cleared at save start): per-file write
-  errors, `unknown` paths of a batch whose request failed in transit (they may
-  or may not be written and stay staged), picture/artist-image errors, tag
-  edits skipped because a picture write failed, and `albumMaySplit` — an
+  errors, `unknown` paths of a batch whose request got no answer or a 5xx
+  (they may or may not be written, stay staged and are reindexed), `notSent` —
+  the tracks of the batches after a failed request, which the save never sent
+  and leaves staged (the summary "Saved X of Y" counts only attempted tracks;
+  the dialog gives the unsent ones their own line), picture/artist-image
+  errors, tag edits skipped because a picture write failed, and
+  `albumMaySplit` — an
   identity edit (album, album artists, release MBID) that landed on only some
-  files, judged across the whole save. `SaveReportDialog` opens only when
+  files, judged across the whole save. A failed tag request stops the save. A
+  request the server refused (a 4xx: too many paths, a bad field combination,
+  an unknown scan folder) wrote nothing, so each of its paths goes into the
+  per-file errors with the server's reason, and is not reindexed — never into
+  `unknown`, whose "connection failed" sentence would be false for it.
+  `SaveReportDialog` opens only when
   `hasWriteProblem` (any of those; an index that is merely behind is not one),
   has no auto-close, and lists the failures. Read errors show in their panels:
   the raw-tag panel lists per-file read errors, the pictures panel its
@@ -161,7 +179,7 @@ When a view diverges from these registries, the registry wins.
   raw-tags, pictures inventory, `identify`, `identify-album`, picture
   removals — are marked safe to retry, tag/picture writes and reindex are
   not. The query client never retries a 4xx (`shouldRetryQuery`: network
-  failures and 5xx only, up to three tries).
+  failures and 5xx only, up to three retries).
 - `lib/api/` — HTTP clients: `client.ts` (axios `apiClient`, `/api/v0`,
   overridable via `VITE_SERVER_URL_V0` in the browser; in the desktop app it
   rides the host transport — `adapter: 'fetch'` with `env.fetch` →

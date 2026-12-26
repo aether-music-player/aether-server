@@ -344,6 +344,15 @@ export type ArtistImageOp =
 
 export type EditSession = ReturnType<typeof useEditSession>
 
+// isRefusal reports whether the server answered a request with a 4xx: its
+// final word, so nothing of the request was written. Anything else that
+// rejects (no answer, a 5xx) leaves the outcome unknown.
+function isRefusal(err: unknown): boolean {
+    if (typeof err !== 'object' || err === null) return false
+    const status = (err as { response?: { status?: unknown } }).response?.status
+    return typeof status === 'number' && status >= 400 && status < 500
+}
+
 /**
  * useEditSession holds one folder-scoped editing session: per-track staged
  * field overlays plus per-album staged cover changes, none persisted until
@@ -1013,9 +1022,21 @@ export function useEditSession(
                         sent += chunk.length
                         saveProgress.value = { done: sent, total }
                     } catch (err) {
-                        // A transport-level failure likely affects the rest too:
-                        // the chunk may or may not be on disk, so its paths are
-                        // unknown. Stop and report what completed.
+                        // A failed request likely affects the rest too: stop and
+                        // report what completed (the rest counts as not sent).
+                        if (identity) identityMissed = true
+                        stopped = true
+                        if (!(err instanceof SplitWriteError) && isRefusal(err)) {
+                            // The server answered and refused the request (a 4xx:
+                            // too many paths, a bad field combination, an unknown
+                            // folder): nothing of it was written, so each path
+                            // failed for that reason and needs no reindex.
+                            const reason = apiErrorMessage(err)
+                            for (const p of chunk) report.failed.push({ path: p, error: reason })
+                            break
+                        }
+                        // No answer, or a 5xx: the chunk may or may not be on
+                        // disk, so its paths are unknown.
                         // The first write of a split patch may already be on disk.
                         if (err instanceof SplitWriteError) {
                             for (const p of err.written) writtenPaths.add(p)
@@ -1024,8 +1045,6 @@ export function useEditSession(
                             report.transportError = apiErrorMessage(err)
                         }
                         for (const p of chunk) unknownPaths.add(p)
-                        if (identity) identityMissed = true
-                        stopped = true
                         break
                     }
                 }
@@ -1044,6 +1063,9 @@ export function useEditSession(
             report.attempted = attempted.size
             report.saved = savedPaths.size
             report.unknown = [...unknownPaths]
+            // Every path sits in exactly one batch, so what was not attempted
+            // was never sent.
+            report.notSent = total - attempted.size
             // Reached only with tag batches to write; mark so the finally invalidates.
             wrote = true
 
@@ -1069,7 +1091,9 @@ export function useEditSession(
             // Poll every write's reindex job in one batch — pictures, artist
             // images and tag writes alike — now that the whole save has run.
             // isSaving stays true through this await, which is the
-            // "re-indexing…" state the Save button reflects.
+            // "re-indexing…" state the Save button reflects; the chunk count is
+            // over, so the progress note drops back to "Saving and re-indexing…".
+            saveProgress.value = null
             const result = await pollReindex(executionIds, { signal: saveAbort.signal })
             report.indexUnconfirmed = unconfirmedCount(result, notQueued)
             lastReport.value = report
