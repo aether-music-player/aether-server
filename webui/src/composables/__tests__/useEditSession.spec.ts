@@ -737,6 +737,80 @@ describe('picture staging', () => {
             expect(session.lastReport.value?.albumMaySplit).toBe(true)
         })
 
+        it('flags a split when each track is its own identity batch', async () => {
+            const paths = mkPaths(2)
+            const session = sized(paths, 50)
+            updateTracksSpy.mockImplementation(async (body: { paths: string[] }) =>
+                body.paths[0] === paths[1]
+                    ? { results: [{ path: paths[1], ok: false, error: 'locked' }] }
+                    : okRows(body.paths)
+            )
+            session.stageField(paths, 'album', 'New')
+            paths.forEach((p, i) => session.stageField([p], 'title', `T${i}`))
+            await session.save()
+            expect(updateTracksSpy).toHaveBeenCalledTimes(2)
+            expect(session.lastReport.value?.albumMaySplit).toBe(true)
+        })
+
+        it('flags a split when a later identity batch fails in transit', async () => {
+            const paths = mkPaths(2)
+            const session = sized(paths, 50)
+            updateTracksSpy
+                .mockResolvedValueOnce(okRows([paths[0]]))
+                .mockRejectedValueOnce(new Error('Network Error'))
+            session.stageField(paths, 'album', 'New')
+            paths.forEach((p, i) => session.stageField([p], 'title', `T${i}`))
+            await session.save()
+            expect(session.lastReport.value?.albumMaySplit).toBe(true)
+        })
+
+        it('flags a split when a later identity batch was never sent', async () => {
+            const paths = mkPaths(3)
+            const session = sized(paths, 50)
+            // Batch 1 (title T0) lands, batch 2 rejects, batch 3 is never sent.
+            updateTracksSpy
+                .mockResolvedValueOnce(okRows([paths[0]]))
+                .mockRejectedValueOnce(new Error('Network Error'))
+            session.stageField(paths, 'album', 'New')
+            paths.forEach((p, i) => session.stageField([p], 'title', `T${i}`))
+            await session.save()
+            expect(updateTracksSpy).toHaveBeenCalledTimes(2)
+            expect(session.lastReport.value?.unknown).toEqual([paths[1]])
+            expect(session.lastReport.value?.albumMaySplit).toBe(true)
+        })
+
+        it('flags a split when the only failure is an identity batch never sent', async () => {
+            // A non-identity batch fails in transit first; the identity batches
+            // after it are never sent, yet one identity batch already landed.
+            const paths = mkPaths(3)
+            const session = sized(paths, 50)
+            updateTracksSpy
+                .mockResolvedValueOnce(okRows([paths[0]]))
+                .mockRejectedValueOnce(new Error('Network Error'))
+            session.stageField([paths[0]], 'album', 'New')
+            session.stageField([paths[0]], 'title', 'A')
+            session.stageField([paths[1]], 'title', 'Plain')
+            session.stageField([paths[2]], 'album', 'New')
+            session.stageField([paths[2]], 'title', 'B')
+            await session.save()
+            expect(updateTracksSpy).toHaveBeenCalledTimes(2)
+            expect(session.lastReport.value?.albumMaySplit).toBe(true)
+        })
+
+        it('clears the previous report when a save starts', async () => {
+            const session = mkSession()
+            updateTracksSpy.mockResolvedValueOnce({
+                results: [{ path: 'album/a.mp3', ok: false, error: 'locked' }]
+            })
+            session.stageField(['album/a.mp3'], 'title', 'New')
+            await session.save()
+            expect(session.lastReport.value).not.toBeNull()
+            updateTracksSpy.mockResolvedValue(okRows(['album/a.mp3']))
+            pollReindexSpy.mockRejectedValueOnce(new Error('poll boom'))
+            await expect(session.save()).rejects.toThrow('poll boom')
+            expect(session.lastReport.value).toBeNull()
+        })
+
         it('does not flag a split for a non-identity edit', async () => {
             const paths = mkPaths(4)
             const session = sized(paths, 2)

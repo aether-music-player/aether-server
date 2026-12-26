@@ -889,6 +889,7 @@ export function useEditSession(
         const folder = scanFolder()
         if (isSaving.value || folder === null) return
         isSaving.value = true
+        lastReport.value = null
         // save() owns the single post-write cache invalidation: each write path
         // below flips this, and the finally invalidates once — instead of
         // savePictures / saveArtistImages / the tag loop each firing their own.
@@ -945,13 +946,12 @@ export function useEditSession(
             let sent = 0
             let serverWarned = false
             let stopped = false
+            let identityLanded = false
+            let identityMissed = false
             saveProgress.value = { done: 0, total }
             for (const batch of batches) {
                 if (stopped) break
-                // Per-batch tallies: an identity edit that landed on only some
-                // of the batch's files may have split the album.
-                const batchOk = new Set<string>()
-                const batchBad = new Set<string>()
+                const identity = isIdentityPatch(batch.fields)
                 for (const chunk of chunkPaths(batch.paths, writeSize)) {
                     for (const p of chunk) attempted.add(p)
                     try {
@@ -967,11 +967,11 @@ export function useEditSession(
                         for (const r of out.results) {
                             if (r.ok) {
                                 savedPaths.add(r.path)
-                                batchOk.add(r.path)
+                                if (identity) identityLanded = true
                                 overlays.value.delete(r.path)
                             } else {
                                 report.failed.push({ path: r.path, error: r.error ?? '' })
-                                batchBad.add(r.path)
+                                if (identity) identityMissed = true
                             }
                         }
                         for (const p of out.written) writtenPaths.add(p)
@@ -991,19 +991,24 @@ export function useEditSession(
                         } else {
                             report.transportError = apiErrorMessage(err)
                         }
-                        for (const p of chunk) {
-                            unknownPaths.add(p)
-                            batchBad.add(p)
-                        }
+                        for (const p of chunk) unknownPaths.add(p)
+                        if (identity) identityMissed = true
                         stopped = true
                         break
                     }
                 }
-                if (isIdentityPatch(batch.fields) && batchOk.size > 0 && batchBad.size > 0) {
-                    report.albumMaySplit = true
+            }
+            // Identity batches never sent (the save stopped) missed their edit too.
+            for (const batch of batches) {
+                if (isIdentityPatch(batch.fields) && batch.paths.some((p) => !attempted.has(p))) {
+                    identityMissed = true
                 }
             }
-            if (serverWarned) report.albumMaySplit = true
+            // groupPatches makes one batch per distinct patch, so an identity edit
+            // combined with per-track fields is one batch per track: judge the
+            // whole save, not each batch. Some identity writes landed while
+            // others failed, are unknown or never went out: the album may split.
+            if ((identityLanded && identityMissed) || serverWarned) report.albumMaySplit = true
             report.attempted = attempted.size
             report.saved = savedPaths.size
             report.unknown = [...unknownPaths]
