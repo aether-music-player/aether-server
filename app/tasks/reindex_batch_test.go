@@ -12,13 +12,13 @@ import (
 type batcherFixture struct {
 	mu      sync.Mutex
 	calls   []ReindexParams
-	waiting map[uuid.UUID]bool
+	states  map[uuid.UUID]ReindexJobState
 	failNxt bool
 	b       *ReindexBatcher
 }
 
 func newBatcherFixture() *batcherFixture {
-	f := &batcherFixture{waiting: map[uuid.UUID]bool{}}
+	f := &batcherFixture{states: map[uuid.UUID]ReindexJobState{}}
 	f.b = NewReindexBatcher(
 		func(p ReindexParams) (uuid.UUID, error) {
 			f.mu.Lock()
@@ -29,16 +29,22 @@ func newBatcherFixture() *batcherFixture {
 			}
 			id := uuid.New()
 			f.calls = append(f.calls, p)
-			f.waiting[id] = true
+			f.states[id] = ReindexJobWaiting
 			return id, nil
 		},
-		func(id uuid.UUID) bool {
+		func(id uuid.UUID) ReindexJobState {
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			return f.waiting[id]
+			return f.states[id]
 		},
 	)
 	return f
+}
+
+func (f *batcherFixture) setState(id uuid.UUID, st ReindexJobState) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.states[id] = st
 }
 
 func mustAdd(t *testing.T, f *batcherFixture, folder string, paths ...string) uuid.UUID {
@@ -91,12 +97,13 @@ func TestBatcherStartsNewJobAfterTake(t *testing.T) {
 func TestBatcherStartsNewJobWhenWaitingJobIsGone(t *testing.T) {
 	f := newBatcherFixture()
 	id1 := mustAdd(t, f, "Main", "a")
-	f.waiting[id1] = false
+	f.setState(id1, ReindexJobGone)
 	id2 := mustAdd(t, f, "Main", "b")
 	if id1 == id2 {
 		t.Fatal("want a new job when the old one is no longer waiting")
 	}
 	wantCalls(t, f, 2)
+	wantPaths(t, []string{"a"}, f.b.Take(f.calls[0]))
 }
 
 func TestBatcherKeepsFoldersApart(t *testing.T) {
@@ -146,4 +153,31 @@ func TestBatcherConcurrentAdd(t *testing.T) {
 	}
 	wg.Wait()
 	wantCalls(t, f, 1)
+}
+
+func TestBatcherKeepsStartedJobPaths(t *testing.T) {
+	f := newBatcherFixture()
+	id1 := mustAdd(t, f, "Main", "a")
+	mustAdd(t, f, "Main", "b")
+	f.setState(id1, ReindexJobRunning)
+	id2 := mustAdd(t, f, "Main", "c")
+	if id1 == id2 {
+		t.Fatal("want a new job once the first started")
+	}
+	wantCalls(t, f, 2)
+	wantPaths(t, []string{"a", "b"}, f.b.Take(f.calls[0]))
+	wantPaths(t, []string{"c"}, f.b.Take(f.calls[1]))
+}
+
+func TestBatcherPrunesGoneBatches(t *testing.T) {
+	f := newBatcherFixture()
+	id1 := mustAdd(t, f, "Main", "a")
+	f.setState(id1, ReindexJobGone)
+	mustAdd(t, f, "Main", "b")
+	f.b.mu.Lock()
+	n := len(f.b.batches)
+	f.b.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("batches: want 1 after pruning, got %d", n)
+	}
 }

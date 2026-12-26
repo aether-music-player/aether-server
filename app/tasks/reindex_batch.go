@@ -7,11 +7,23 @@ import (
 	"github.com/google/uuid"
 )
 
-// pendingBatch is the reindex job still waiting in the queue for one scan folder.
+// ReindexJobState is where a reindex job stands in the task queue.
+type ReindexJobState int
+
+const (
+	// ReindexJobWaiting means the job is queued and has not started.
+	ReindexJobWaiting ReindexJobState = iota
+	// ReindexJobRunning means the job has started (it may not have called Take yet).
+	ReindexJobRunning
+	// ReindexJobGone means the job is no longer known: finished, failed or cancelled.
+	ReindexJobGone
+)
+
+// pendingBatch is the paths owed to one enqueued reindex job.
 type pendingBatch struct {
-	id    uuid.UUID
-	token string
-	paths []string
+	id         uuid.UUID
+	scanFolder string
+	paths      []string
 }
 
 // ReindexBatcher merges reindex requests into the job that is still waiting in
@@ -19,35 +31,42 @@ type pendingBatch struct {
 // file. The job reads its paths back through Take when it starts. Safe for
 // concurrent use.
 type ReindexBatcher struct {
-	enqueue   func(ReindexParams) (uuid.UUID, error)
-	isWaiting func(uuid.UUID) bool
+	enqueue func(ReindexParams) (uuid.UUID, error)
+	state   func(uuid.UUID) ReindexJobState
 
 	mu      sync.Mutex
-	pending map[string]*pendingBatch // by scan folder
+	batches map[string]*pendingBatch // by batch token
+	current map[string]string        // scan folder -> token of the mergeable batch
 }
 
 // NewReindexBatcher builds a batcher. enqueue submits a reindex job and returns
-// its id; isWaiting reports whether that job is still queued, not yet running.
-func NewReindexBatcher(enqueue func(ReindexParams) (uuid.UUID, error), isWaiting func(uuid.UUID) bool) *ReindexBatcher {
+// its id; state reports where that job stands in the queue.
+func NewReindexBatcher(enqueue func(ReindexParams) (uuid.UUID, error), state func(uuid.UUID) ReindexJobState) *ReindexBatcher {
 	return &ReindexBatcher{
-		enqueue:   enqueue,
-		isWaiting: isWaiting,
-		pending:   map[string]*pendingBatch{},
+		enqueue: enqueue,
+		state:   state,
+		batches: map[string]*pendingBatch{},
+		current: map[string]string{},
 	}
 }
 
-// Add queues paths for reindexing. When the folder already has a waiting job
-// the paths join it and its id is returned; otherwise a new job is enqueued.
+// Add queues paths for reindexing. When the folder's current batch is still
+// waiting the paths join it and its job id is returned; otherwise a new job is
+// enqueued and becomes the folder's current batch. Batches of started jobs are
+// kept until their Take; batches of vanished jobs are pruned.
 func (b *ReindexBatcher) Add(scanFolder string, paths []string) (uuid.UUID, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if cur, ok := b.pending[scanFolder]; ok {
-		if b.isWaiting(cur.id) {
-			cur.paths = append(cur.paths, paths...)
-			return cur.id, nil
+	for token, pb := range b.batches {
+		if b.state(pb.id) == ReindexJobGone {
+			delete(b.batches, token)
 		}
-		delete(b.pending, scanFolder)
+	}
+
+	if cur, ok := b.batches[b.current[scanFolder]]; ok && b.state(cur.id) == ReindexJobWaiting {
+		cur.paths = append(cur.paths, paths...)
+		return cur.id, nil
 	}
 
 	token := uuid.NewString()
@@ -55,19 +74,22 @@ func (b *ReindexBatcher) Add(scanFolder string, paths []string) (uuid.UUID, erro
 	if err != nil {
 		return uuid.Nil, err
 	}
-	b.pending[scanFolder] = &pendingBatch{id: id, token: token, paths: slices.Clone(paths)}
+	b.batches[token] = &pendingBatch{id: id, scanFolder: scanFolder, paths: slices.Clone(paths)}
+	b.current[scanFolder] = token
 	return id, nil
 }
 
-// Take returns the sorted, de-duplicated paths a starting job must reindex. When
-// p belongs to the folder's pending batch the batch is closed and its merged
-// paths are returned; otherwise p.Paths is used.
+// Take returns the sorted, de-duplicated paths a starting job must reindex and
+// closes its batch. An unknown token falls back to p.Paths.
 func (b *ReindexBatcher) Take(p ReindexParams) []string {
 	b.mu.Lock()
 	paths := p.Paths
-	if cur, ok := b.pending[p.ScanFolder]; ok && p.Batch != "" && cur.token == p.Batch {
-		paths = cur.paths
-		delete(b.pending, p.ScanFolder)
+	if pb, ok := b.batches[p.Batch]; ok && p.Batch != "" {
+		paths = pb.paths
+		delete(b.batches, p.Batch)
+		if b.current[pb.scanFolder] == p.Batch {
+			delete(b.current, pb.scanFolder)
+		}
 	}
 	b.mu.Unlock()
 
