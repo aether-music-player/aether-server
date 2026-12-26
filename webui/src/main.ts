@@ -19,7 +19,7 @@ import {
     setConnectivityProbe
 } from './composables/useConnectivity'
 import { initHost } from './lib/host'
-import { isNetworkFailure } from './lib/retry'
+import { isNetworkFailure, shouldRetryQuery } from './lib/retry'
 import { subsonicClient } from './lib/api/subsonic'
 import { getVersion } from './lib/api/Version'
 import 'primeflex/primeflex.css'
@@ -85,7 +85,7 @@ const queryClient = new QueryClient({
             // the view sat loading until a reload. Failing instead lets the
             // connectivity probe below bring it back.
             networkMode: 'always',
-            retry: 3,
+            retry: shouldRetryQuery,
             staleTime: 1000 * 60 * 5,
             gcTime: 1000 * 60 * 30
         },
@@ -96,7 +96,7 @@ const queryClient = new QueryClient({
     },
     queryCache: new QueryCache({
         onError: (error) => {
-            // Queries retry 3 times, so this fires only after retries are exhausted.
+            // Fires after retries are exhausted, or at once for a 4xx.
             if (isConnectivityError(error)) {
                 reportNetworkError()
             }

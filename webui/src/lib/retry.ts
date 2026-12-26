@@ -48,6 +48,29 @@ export function isNetworkFailure(err: unknown): boolean {
     return err instanceof TypeError
 }
 
+/** The HTTP status an error carries: axios' response, or lib/api/subsonic.ts' message. */
+function httpStatusOf(err: unknown): number | undefined {
+    if (typeof err !== 'object' || err === null) return undefined
+    const e = err as { response?: { status?: number }; message?: string }
+    if (typeof e.response?.status === 'number') return e.response.status
+    // /rest throws a plain Error("HTTP error! status: 500") for a non-OK answer.
+    const m = /^HTTP error! status: (\d{3})$/.exec(e.message ?? '')
+    return m ? Number(m[1]) : undefined
+}
+
+/**
+ * The query client's `retry`: up to three retries, and only for a failure that
+ * may pass — no answer at all or a 5xx. A 4xx is the server's final word on the
+ * request, so it fails at once instead of holding the spinner. A Subsonic error
+ * answer (a 200 with an error body) has no status and is final too.
+ */
+export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+    if (failureCount >= 3) return false
+    if (isNetworkFailure(error)) return true
+    const status = httpStatusOf(error)
+    return status !== undefined && status >= 500
+}
+
 // The waits before the second and third attempts. Short: these cover a blip,
 // not an outage — vue-query's own retries and the connectivity probe
 // (useConnectivity) take over for anything longer. Specs run without the waits

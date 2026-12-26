@@ -4,6 +4,7 @@ import {
     isNetworkFailure,
     retryDelays,
     setRetryDelaysForTests,
+    shouldRetryQuery,
     TransientHttpError,
     withRetry
 } from '@/lib/retry'
@@ -45,6 +46,34 @@ describe('isNetworkFailure', () => {
         expect(isNetworkFailure(new AxiosError('canceled', 'ERR_CANCELED'))).toBe(false)
         expect(isNetworkFailure(new Error('Subsonic said no'))).toBe(false)
         expect(isNetworkFailure(null)).toBe(false)
+    })
+})
+
+describe('shouldRetryQuery', () => {
+    const axiosError = (status: number) =>
+        new AxiosError('x', 'ERR_BAD_REQUEST', undefined, undefined, { status } as never)
+
+    it('fails a 4xx at once', () => {
+        expect(shouldRetryQuery(0, axiosError(422))).toBe(false)
+        expect(shouldRetryQuery(0, axiosError(400))).toBe(false)
+        expect(shouldRetryQuery(0, new Error('HTTP error! status: 404'))).toBe(false)
+    })
+
+    it('retries a 5xx and a network failure', () => {
+        expect(shouldRetryQuery(0, axiosError(500))).toBe(true)
+        expect(shouldRetryQuery(2, axiosError(503))).toBe(true)
+        expect(shouldRetryQuery(0, new TypeError('Failed to fetch'))).toBe(true)
+        expect(shouldRetryQuery(0, new TransientHttpError(502))).toBe(true)
+        // What lib/api/subsonic.ts throws for a plain 500.
+        expect(shouldRetryQuery(0, new Error('HTTP error! status: 500'))).toBe(true)
+    })
+
+    it('does not retry a Subsonic error answer (a 200 with an error body)', () => {
+        expect(shouldRetryQuery(0, new Error('Data not found'))).toBe(false)
+    })
+
+    it('gives up after three retries', () => {
+        expect(shouldRetryQuery(3, axiosError(500))).toBe(false)
     })
 })
 
