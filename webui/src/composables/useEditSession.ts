@@ -916,6 +916,7 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                 return
             }
             const results: UpdateResult[] = []
+            const writtenPaths = new Set<string>()
             let transportError: unknown = null
             let albumMoved: string | null = null
             for (const batch of batches) {
@@ -930,6 +931,7 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                         defer_reindex: true
                     })
                     results.push(...out.results)
+                    for (const p of out.written) writtenPaths.add(p)
                     // A partial album-identity edit may have split the album;
                     // keep the warning so it survives a later clean batch.
                     if (out.warning) albumMoved = out.warning
@@ -948,19 +950,19 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
 
             // One reindex request per 50 written paths covers every tag batch,
             // so a save cannot flood the task queue with one job per track.
-            // A path that failed to write has nothing new on disk to index.
-            const written = [...new Set(results.filter((r) => r.ok).map((r) => r.path))]
+            // A path nothing wrote has nothing new on disk to index; one whose
+            // first split write landed does, though its row reads failed.
+            const written = [...writtenPaths]
             for (let i = 0; i < written.length; i += REINDEX_CHUNK) {
+                const chunk = written.slice(i, i + REINDEX_CHUNK)
                 try {
-                    const queued = await reindexTracks({
-                        scan_folder: folder,
-                        paths: written.slice(i, i + REINDEX_CHUNK)
-                    })
+                    const queued = await reindexTracks({ scan_folder: folder, paths: chunk })
                     if (queued.reindex) executionIds.push(queued.reindex.execution_id)
-                    if (queued.reindex_failed) notQueued++
+                    // Count tracks, not requests, so the warning reads true.
+                    if (queued.reindex_failed) notQueued += chunk.length
                 } catch {
                     // The tags are on disk; only the index is behind.
-                    notQueued++
+                    notQueued += chunk.length
                 }
             }
 

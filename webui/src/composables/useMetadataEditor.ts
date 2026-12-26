@@ -102,6 +102,10 @@ export interface UpdateTracksResult {
     reindex?: ReindexRef
     // True when any of the writes could not queue its reindex.
     reindexFailed: boolean
+    // Every path any of the writes put on disk. Wider than the ok rows of a
+    // split patch: a path whose first write landed but whose second failed is
+    // not ok, yet its tags changed and the index must catch up.
+    written: string[]
     // A partial album-identity edit may have split the album; see the server's
     // updateTracks handler. Human-readable, surfaced once per save.
     warning?: string
@@ -116,18 +120,20 @@ export interface UpdateTracksResult {
 export async function updateTracksPartitioned(
     body: UpdateTracksRequest
 ): Promise<UpdateTracksResult> {
+    const okPaths = (rows: UpdateResult[]) => rows.filter((r) => r.ok).map((r) => r.path)
     const parts = partitionFields(body.fields)
     if (!parts) {
         const out = await MetadataApi.updateTracks(body)
-        return { ...out, reindexFailed: out.reindex_failed === true }
+        return { ...out, reindexFailed: out.reindex_failed === true, written: okPaths(out.results) }
     }
     const first = await MetadataApi.updateTracks({ ...body, fields: parts.names })
     if (!first.results.some((r) => r.ok)) {
-        return { ...first, reindexFailed: first.reindex_failed === true }
+        return { ...first, reindexFailed: first.reindex_failed === true, written: [] }
     }
     const second = await MetadataApi.updateTracks({ ...body, fields: parts.mbids })
     return {
         results: mergeUpdateResults(first.results, second.results),
+        written: [...new Set([...okPaths(first.results), ...okPaths(second.results)])],
         reindex: second.reindex ?? first.reindex,
         reindexFailed: first.reindex_failed === true || second.reindex_failed === true,
         // The identity fields ride in the names batch (first), so its warning

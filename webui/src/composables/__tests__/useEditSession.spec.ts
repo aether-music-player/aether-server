@@ -548,6 +548,34 @@ describe('picture staging', () => {
         expect(reindexTracksSpy).not.toHaveBeenCalled()
     })
 
+    it('save reindexes a path the first split write wrote though the second failed', async () => {
+        const session = mkSession([mkTrack({ path: 'album/a.mp3' })])
+        updateTracksSpy
+            .mockResolvedValueOnce({ results: [{ path: 'album/a.mp3', ok: true }] })
+            .mockResolvedValueOnce({ results: [{ path: 'album/a.mp3', ok: false, error: 'x' }] })
+        session.stageField(['album/a.mp3'], 'artists', [{ name: 'New', mbid: 'new-id' }])
+        await session.save()
+        expect(updateTracksSpy).toHaveBeenCalledTimes(2)
+        expect(reindexTracksSpy).toHaveBeenCalledWith({
+            scan_folder: 'Main',
+            paths: ['album/a.mp3']
+        })
+    })
+
+    it('save counts tracks, not requests, when a reindex chunk is not queued', async () => {
+        const paths = Array.from({ length: 50 }, (_, i) => `album/${i}.mp3`)
+        const session = mkSession(paths.map((path) => mkTrack({ path })))
+        updateTracksSpy.mockImplementation(async (body: { paths: string[] }) => okRows(body.paths))
+        reindexTracksSpy.mockResolvedValue({ reindex_failed: true })
+        session.stageField(paths, 'title', 'Same')
+        await session.save()
+        expect(reindexWarnings()).toEqual([
+            expect.objectContaining({
+                detail: expect.stringContaining('for 50 items;')
+            })
+        ])
+    })
+
     it('save sends the reindex in chunks of 50', async () => {
         const paths = Array.from({ length: 120 }, (_, i) => `album/${i}.mp3`)
         const session = mkSession(paths.map((path) => mkTrack({ path })))

@@ -268,6 +268,44 @@ describe('updateTracksPartitioned', () => {
         expect(out.reindexFailed).toBe(true)
     })
 
+    it('reports every path any write wrote, even when the second write fails', async () => {
+        updateTracksMock
+            .mockResolvedValueOnce({
+                results: [
+                    { path: 'a.mp3', ok: true },
+                    { path: 'b.mp3', ok: false, error: 'locked' }
+                ]
+            })
+            .mockResolvedValueOnce({
+                results: [
+                    { path: 'a.mp3', ok: false, error: 'mbids' },
+                    { path: 'b.mp3', ok: false, error: 'mbids' }
+                ]
+            })
+        const out = await updateTracksPartitioned({
+            scan_folder: 'Main',
+            paths: ['a.mp3', 'b.mp3'],
+            fields: { artists: ['New'], artist_mbids: { New: 'id' } }
+        })
+        expect(out.results.map((r) => r.ok)).toEqual([false, false])
+        expect(out.written).toEqual(['a.mp3'])
+    })
+
+    it('reports the ok paths of an unsplit write as written', async () => {
+        updateTracksMock.mockResolvedValue({
+            results: [
+                { path: 'a.mp3', ok: true },
+                { path: 'b.mp3', ok: false }
+            ]
+        })
+        const out = await updateTracksPartitioned({
+            scan_folder: 'Main',
+            paths: ['a.mp3', 'b.mp3'],
+            fields: { title: 'T' }
+        })
+        expect(out.written).toEqual(['a.mp3'])
+    })
+
     it('reports reindexFailed false when no write flagged it', async () => {
         updateTracksMock.mockResolvedValue({ results: [{ path: 'a.mp3', ok: true }] })
         const out = await updateTracksPartitioned({

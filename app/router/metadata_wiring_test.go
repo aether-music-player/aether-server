@@ -2,7 +2,9 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +15,9 @@ import (
 	"strings"
 	"testing"
 
+	apptasks "github.com/aether-music-player/aether-server/app/tasks"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
+	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"gorm.io/gorm"
 )
 
@@ -43,6 +47,17 @@ func TestMetadataHandlersAreWiredToTheConfiguredScanFolders(t *testing.T) {
 		cfg.ScanFolders = set
 		// The metadata routes are mounted only when a tag reader is configured.
 		cfg.TagReader = noopTagReader{}
+		// A runner that is never started: the merged job just waits. Without
+		// the batcher reaching the handler, reindex answers `{}`.
+		runner, err := taskrunner.NewRunner(taskrunner.Cfg{QueueSize: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		taskrunner.Register[apptasks.ReindexParams](runner,
+			func(context.Context, *slog.Logger, apptasks.ReindexParams) error { return nil },
+			apptasks.ReindexTaskName, 1,
+			taskrunner.ExclusionGroup(apptasks.LibraryWriteExclusionGroup))
+		cfg.ReindexBatcher = apptasks.NewRunnerReindexBatcher(runner)
 	})
 	_, attach := doLogin(t, h, "alice", "secret")
 
@@ -111,6 +126,17 @@ func TestMetadataHandlersAreWiredToTheConfiguredScanFolders(t *testing.T) {
 			t.Fatalf("POST /metadata/reindex = %d, want 200: %s", w.Code, w.Body.String())
 		}
 		assertJSONResponse(t, doc, "reindexTracks", http.StatusOK, w)
+		var out struct {
+			Reindex struct {
+				ExecutionID string `json:"execution_id"`
+			} `json:"reindex"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decoding the body: %v: %s", err, w.Body.String())
+		}
+		if out.Reindex.ExecutionID == "" {
+			t.Fatalf("reindex body = %s, want reindex.execution_id (the batcher is not wired)", w.Body.String())
+		}
 		if w := post("No Such Folder"); w.Code != http.StatusNotFound {
 			t.Fatalf("POST /metadata/reindex for an unknown name = %d, want 404: %s", w.Code, w.Body.String())
 		}
