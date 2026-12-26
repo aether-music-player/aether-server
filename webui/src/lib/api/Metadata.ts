@@ -95,22 +95,29 @@ export async function getMetadataCapabilities() {
 // signal aborts the request: the server fingerprints the paths in a loop driven
 // by the request context, so cancelling stops it part-way instead of running the
 // remaining files for a response nobody will read.
+//
+// Marked idempotent: it only reads files and fills the server's fingerprint
+// cache, so the transport may repeat it after a network blip.
 export async function identifyTracks(body: IdentifyRequest, signal?: AbortSignal) {
-    const { data } = await apiClient.post<IdentifyResponse>('/metadata/identify', body, { signal })
+    const { data } = await apiClient.post<IdentifyResponse>('/metadata/identify', body, {
+        signal,
+        idempotent: true
+    })
     return data.results
 }
 
-// identifyAlbum maps a multi-file selection onto a single release. Slower than
-// identifyTracks: the server fingerprints every file and then fetches
-// MusicBrainz tracklists for the best candidate releases.
+// identifyAlbum maps a multi-file selection onto a single release. It never
+// fingerprints: the caller fingerprints the files first through identifyTracks,
+// and the paths with no cached fingerprint come back in `missing`. The server
+// then fetches MusicBrainz tracklists for the best candidate releases.
 // signal aborts the request: the server threads the request context through
-// fpcalc and the AcoustID/MusicBrainz lookups, so cancelling really does stop
-// the work rather than just abandoning the response.
+// the MusicBrainz lookups, so cancelling really does stop the work rather than
+// just abandoning the response. Idempotent for the same reason as identifyTracks.
 export async function identifyAlbum(body: IdentifyAlbumRequest, signal?: AbortSignal) {
     const { data } = await apiClient.post<IdentifyAlbumResponse>(
         '/metadata/identify-album',
         body,
-        { signal }
+        { signal, idempotent: true }
     )
     return data
 }

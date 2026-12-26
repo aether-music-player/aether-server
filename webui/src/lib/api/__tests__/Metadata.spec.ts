@@ -35,6 +35,29 @@ describe('Metadata API — picture writes', () => {
     })
 })
 
+describe('Metadata API — identify', () => {
+    it('identifyTracks and identifyAlbum mark themselves safe to retry', async () => {
+        post.mockResolvedValue({ data: { results: [], options: [], errors: [], missing: [] } })
+        const signal = new AbortController().signal
+
+        await Metadata.identifyTracks({ scan_folder: 'Main', paths: ['a.mp3'] }, signal)
+        await Metadata.identifyAlbum({ scan_folder: 'Main', paths: ['a.mp3', 'b.mp3'] }, signal)
+
+        expect(post).toHaveBeenNthCalledWith(
+            1,
+            '/metadata/identify',
+            { scan_folder: 'Main', paths: ['a.mp3'] },
+            expect.objectContaining({ idempotent: true, signal })
+        )
+        expect(post).toHaveBeenNthCalledWith(
+            2,
+            '/metadata/identify-album',
+            { scan_folder: 'Main', paths: ['a.mp3', 'b.mp3'] },
+            expect.objectContaining({ idempotent: true, signal })
+        )
+    })
+})
+
 describe('Metadata API — searchFolders', () => {
     it('GETs /metadata/folders with the query and returns folders + truncated', async () => {
         get.mockResolvedValue({

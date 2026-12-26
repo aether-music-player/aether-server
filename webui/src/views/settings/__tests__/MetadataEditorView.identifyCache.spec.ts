@@ -162,6 +162,10 @@ beforeEach(() => {
     useIdentifyCache().clear()
     identifySpy.mockReset()
     identifyAlbumSpy.mockReset()
+    // The album flow fingerprints through the per-track endpoint first.
+    identifySpy.mockImplementation(async (vars: { body: { paths: string[] } }) =>
+        vars.body.paths.map(mkResult)
+    )
     refetchSpy.mockReset()
     tracksRef.value = tracks
 })

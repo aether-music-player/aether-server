@@ -103,6 +103,11 @@ beforeEach(() => {
     useIdentifyCache().clear()
     identifySpy.mockReset()
     identifyAlbumSpy.mockReset()
+    // The album flow fingerprints through the per-track endpoint first; by default
+    // every requested file fingerprints fine.
+    identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+        vars.body.paths.map((p) => mkResult(p))
+    )
 })
 
 describe('useIdentifyRuns track identification', () => {
@@ -154,13 +159,14 @@ describe('useIdentifyRuns track identification', () => {
         expect(identifySpy).toHaveBeenCalledTimes(2)
     })
 
-    it('closes the dialog and caches nothing when the request fails', async () => {
+    it('keeps the dialog open with the error and caches nothing when the request fails', async () => {
         identifySpy.mockRejectedValue(new Error('boom'))
         const runs = useIdentifyRuns(() => 'Main')
 
         await runs.identify([mkTrack('a.mp3')])
 
-        expect(runs.trackDialog.value).toBe(false)
+        expect(runs.trackDialog.value).toBe(true)
+        expect(runs.identifyError.value).toBe('boom')
         await runs.identify([mkTrack('a.mp3')])
         expect(identifySpy).toHaveBeenCalledTimes(2)
     })
@@ -235,7 +241,9 @@ describe('useIdentifyRuns forgetAll', () => {
 
         await runs.identify([mkTrack('a.mp3')])
         await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
-        expect(identifySpy).toHaveBeenCalledTimes(2)
+        // identify(a), the album's phase 1 for b only (a is cached), then the same
+        // two again after the cache was dropped.
+        expect(identifySpy).toHaveBeenCalledTimes(4)
         expect(identifyAlbumSpy).toHaveBeenCalledTimes(2)
     })
 })
@@ -287,13 +295,15 @@ describe('useIdentifyRuns album identification', () => {
         expect(identifyAlbumSpy).toHaveBeenCalledTimes(2)
     })
 
-    it('closes the dialog and caches nothing when the request fails', async () => {
+    it('keeps the dialog open with the error and caches nothing when the request fails', async () => {
+        identifySpy.mockResolvedValue([mkResult('a.mp3'), mkResult('b.mp3')])
         identifyAlbumSpy.mockRejectedValue(new Error('boom'))
         const runs = useIdentifyRuns(() => 'Main')
 
         await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
 
-        expect(runs.albumDialog.value).toBe(false)
+        expect(runs.albumDialog.value).toBe(true)
+        expect(runs.albumError.value).toBe('boom')
         await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
         expect(identifyAlbumSpy).toHaveBeenCalledTimes(2)
     })
@@ -312,6 +322,8 @@ describe('useIdentifyRuns album identification', () => {
         })
         const runs = useIdentifyRuns(() => 'Main')
         void runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
+        // Let the fingerprint phase finish so the resolve is the request in flight.
+        await vi.waitFor(() => expect(seen).toBeDefined())
 
         runs.cancelAlbumIdentify()
 
@@ -340,5 +352,330 @@ describe('useIdentifyRuns album identification', () => {
         const runs = useIdentifyRuns(() => 'Main')
         await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
         expect(runs.albumTracks.value.map((t) => t.path)).toEqual(['a.mp3', 'b.mp3'])
+    })
+})
+
+// ----- Batched identification of big selections -----
+
+const smallLimits = () => ({ read_paths: 50, write_paths: 50, identify_paths: 2 })
+const five = ['a.mp3', 'b.mp3', 'c.mp3', 'd.mp3', 'e.mp3']
+const fiveTracks = () => five.map(mkTrack)
+const calledPaths = () => identifySpy.mock.calls.map((c) => c[0].body.paths)
+
+const OUTAGE = 'The identification service (AcoustID) is not answering. Try again in a moment.'
+const BUSY_HINT =
+    ' The server may be busy fingerprinting other files; try again, or ask the admin to raise Identify.FingerprintWorkers.'
+
+// A rejection shaped like axios', so apiErrorMessage reads its message and the
+// busy hint reads its status.
+function httpError(status: number, message: string) {
+    return Object.assign(new Error(message), { response: { status } })
+}
+
+describe('useIdentifyRuns batched track identification', () => {
+    it('identifies uncached tracks in chunks of the identify cap', async () => {
+        const steps: Array<{ done: number; total: number } | null> = []
+        const seenResults: number[] = []
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) => {
+            steps.push(runs.identifyProgress.value && { ...runs.identifyProgress.value })
+            seenResults.push(runs.trackResults.value.length)
+            return vars.body.paths.map((p) => mkResult(p))
+        })
+
+        await runs.identify(fiveTracks())
+
+        expect(calledPaths()).toEqual([
+            ['a.mp3', 'b.mp3'],
+            ['c.mp3', 'd.mp3'],
+            ['e.mp3']
+        ])
+        // Progress before each request: nothing, 2/5 and 4/5 done; null once finished.
+        expect(steps).toEqual([
+            { done: 0, total: 5 },
+            { done: 2, total: 5 },
+            { done: 4, total: 5 }
+        ])
+        // The results grow chunk by chunk.
+        expect(seenResults).toEqual([0, 2, 4])
+        expect(runs.trackResults.value.map((r) => r.path)).toEqual(five)
+        expect(runs.identifyProgress.value).toBeNull()
+        expect(runs.isIdentifying.value).toBe(false)
+    })
+
+    it('stops at the first failing chunk and keeps earlier results', async () => {
+        identifySpy
+            .mockResolvedValueOnce([mkResult('a.mp3'), mkResult('b.mp3')])
+            .mockRejectedValueOnce(httpError(500, 'The lookup broke.'))
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identify(fiveTracks())
+
+        expect(identifySpy).toHaveBeenCalledTimes(2)
+        expect(runs.trackResults.value.map((r) => r.path)).toEqual(['a.mp3', 'b.mp3'])
+        expect(runs.identifyError.value).toBe('The lookup broke.')
+        expect(runs.trackDialog.value).toBe(true)
+        expect(runs.isIdentifying.value).toBe(false)
+        expect(runs.identifyProgress.value).toBeNull()
+    })
+
+    it('cancel stops the later chunks', async () => {
+        let release: (rows: IdentifyTrackResult[]) => void = () => {}
+        identifySpy.mockImplementationOnce(
+            () => new Promise<IdentifyTrackResult[]>((resolve) => (release = resolve))
+        )
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+        const done = runs.identify(fiveTracks())
+
+        runs.cancelIdentify()
+        release([mkResult('a.mp3'), mkResult('b.mp3')])
+        await done
+
+        expect(identifySpy).toHaveBeenCalledTimes(1)
+        expect(runs.trackResults.value).toEqual([])
+        expect(runs.identifyProgress.value).toBeNull()
+    })
+
+    it('reports a service outage once, not per file', async () => {
+        const lookup = (p: string) =>
+            mkResult(p, { candidates: [], error: 'lookup failed', error_kind: 'lookup' })
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+            vars.body.paths.map(lookup)
+        )
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identify(fiveTracks())
+
+        expect(runs.identifyError.value).toBe(OUTAGE)
+        expect(runs.trackResults.value).toEqual([])
+        expect(runs.trackDialog.value).toBe(true)
+    })
+
+    it('keeps per-file rows when only some lookups failed', async () => {
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+            vars.body.paths.map((p) =>
+                p === 'b.mp3'
+                    ? mkResult(p, { candidates: [], error: 'lookup failed', error_kind: 'lookup' })
+                    : mkResult(p)
+            )
+        )
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identify(fiveTracks())
+
+        expect(runs.identifyError.value).toBeNull()
+        expect(runs.trackResults.value).toHaveLength(5)
+    })
+
+    it('clears the previous error when a new run starts', async () => {
+        identifySpy.mockRejectedValueOnce(new Error('boom'))
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+        await runs.identify([mkTrack('a.mp3')])
+        expect(runs.identifyError.value).toBe('boom')
+
+        await runs.identify([mkTrack('a.mp3')])
+
+        expect(runs.identifyError.value).toBeNull()
+    })
+})
+
+describe('useIdentifyRuns batched album identification', () => {
+    it('fingerprints the album in chunks, then resolves once', async () => {
+        const phases: Array<string | null> = []
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) => {
+            phases.push(runs.albumPhase.value)
+            return vars.body.paths.map((p) => mkResult(p))
+        })
+        identifyAlbumSpy.mockImplementation(async () => {
+            phases.push(runs.albumPhase.value)
+            return mkAlbumResponse('Album A')
+        })
+
+        await runs.identifyAlbum(fiveTracks())
+
+        expect(calledPaths()).toEqual([
+            ['a.mp3', 'b.mp3'],
+            ['c.mp3', 'd.mp3'],
+            ['e.mp3']
+        ])
+        expect(identifyAlbumSpy).toHaveBeenCalledTimes(1)
+        expect(lastBody(identifyAlbumSpy)).toEqual({ scan_folder: 'Main', paths: five })
+        expect(phases).toEqual(['fingerprinting', 'fingerprinting', 'fingerprinting', 'matching'])
+        expect(runs.albumPhase.value).toBeNull()
+        expect(runs.albumProgress.value).toBeNull()
+        expect(runs.isIdentifyingAlbum.value).toBe(false)
+        expect(runs.albumOptions.value.map((o) => o.album)).toEqual(['Album A'])
+    })
+
+    it('reports album fingerprint progress', async () => {
+        const steps: Array<{ done: number; total: number } | null> = []
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) => {
+            steps.push(runs.albumProgress.value && { ...runs.albumProgress.value })
+            return vars.body.paths.map((p) => mkResult(p))
+        })
+        identifyAlbumSpy.mockResolvedValue(mkAlbumResponse('Album A'))
+
+        await runs.identifyAlbum(fiveTracks())
+
+        expect(steps).toEqual([
+            { done: 0, total: 5 },
+            { done: 2, total: 5 },
+            { done: 4, total: 5 }
+        ])
+    })
+
+    it('leaves files that failed to fingerprint out of the resolve', async () => {
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+            vars.body.paths.map((p) =>
+                p === 'c.mp3'
+                    ? mkResult(p, { candidates: [], error: 'could not be read', error_kind: 'fingerprint' })
+                    : mkResult(p)
+            )
+        )
+        identifyAlbumSpy.mockResolvedValue({ options: mkAlbumResponse('A').options, errors: [], missing: [] })
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identifyAlbum(fiveTracks())
+
+        expect(lastBody(identifyAlbumSpy)).toEqual({
+            scan_folder: 'Main',
+            paths: ['a.mp3', 'b.mp3', 'd.mp3', 'e.mp3']
+        })
+        expect(runs.albumPathErrors.value).toEqual([{ path: 'c.mp3', error: 'could not be read' }])
+    })
+
+    it('re-fingerprints missing paths once, then reports them', async () => {
+        identifyAlbumSpy
+            .mockResolvedValueOnce({ ...mkAlbumResponse('A'), errors: [], missing: ['b.mp3'] })
+            .mockResolvedValueOnce({ ...mkAlbumResponse('A'), errors: [], missing: ['b.mp3'] })
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
+
+        // Phase 1 (both), the retry round for the missing path only.
+        expect(calledPaths()).toEqual([['a.mp3', 'b.mp3'], ['b.mp3']])
+        expect(identifyAlbumSpy).toHaveBeenCalledTimes(2)
+        expect(runs.albumPathErrors.value).toEqual([
+            { path: 'b.mp3', error: 'could not be fingerprinted' }
+        ])
+        expect(runs.albumError.value).toBeNull()
+        expect(runs.albumOptions.value).toHaveLength(1)
+    })
+
+    it('reads a missing field an older server left out as nothing missing', async () => {
+        const old = mkAlbumResponse('A') as Partial<IdentifyAlbumResponse>
+        delete old.missing
+        identifyAlbumSpy.mockResolvedValue(old)
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
+
+        expect(identifyAlbumSpy).toHaveBeenCalledTimes(1)
+        expect(runs.albumError.value).toBeNull()
+    })
+
+    it('shows an album error instead of closing the dialog', async () => {
+        identifySpy
+            .mockResolvedValueOnce([mkResult('a.mp3'), mkResult('b.mp3')])
+            .mockRejectedValueOnce(httpError(500, 'The lookup broke.'))
+        const runs = useIdentifyRuns(() => 'Main', smallLimits)
+
+        await runs.identifyAlbum(fiveTracks())
+
+        expect(identifyAlbumSpy).not.toHaveBeenCalled()
+        expect(runs.albumError.value).toBe('The lookup broke.')
+        expect(runs.albumDialog.value).toBe(true)
+        expect(runs.isIdentifyingAlbum.value).toBe(false)
+        expect(runs.albumPhase.value).toBeNull()
+    })
+
+    it('does not resolve when fewer than 2 files fingerprinted', async () => {
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+            vars.body.paths.map((p) =>
+                p === 'a.mp3'
+                    ? mkResult(p)
+                    : mkResult(p, { candidates: [], error: 'could not be read', error_kind: 'fingerprint' })
+            )
+        )
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
+
+        expect(identifyAlbumSpy).not.toHaveBeenCalled()
+        expect(runs.albumError.value).toBe(
+            'Fewer than 2 files could be fingerprinted, so there is no album to match.'
+        )
+        expect(runs.albumDialog.value).toBe(true)
+    })
+
+    it('reports a service outage once, not per file', async () => {
+        identifySpy.mockImplementation(async (vars: { body: IdentifyRequest }) =>
+            vars.body.paths.map((p) =>
+                mkResult(p, { candidates: [], error: 'lookup failed', error_kind: 'lookup' })
+            )
+        )
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
+
+        expect(identifyAlbumSpy).not.toHaveBeenCalled()
+        expect(runs.albumError.value).toBe(OUTAGE)
+    })
+
+    it('shows an error when the resolve itself fails', async () => {
+        identifyAlbumSpy.mockRejectedValue(httpError(500, 'MusicBrainz is down.'))
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
+
+        expect(runs.albumError.value).toBe('MusicBrainz is down.')
+        expect(runs.albumDialog.value).toBe(true)
+    })
+
+    it('skips fingerprinting for paths the per-track cache already answered', async () => {
+        const runs = useIdentifyRuns(() => 'Main')
+        await runs.identify([mkTrack('a.mp3'), mkTrack('b.mp3')])
+        identifySpy.mockClear()
+        identifyAlbumSpy.mockResolvedValue(mkAlbumResponse('A'))
+
+        await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
+
+        expect(identifySpy).not.toHaveBeenCalled()
+        expect(identifyAlbumSpy).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe('useIdentifyRuns busy hint', () => {
+    it.each([
+        ['a 504', httpError(504, 'Gateway Timeout')],
+        ['a 502', httpError(502, 'Bad Gateway')],
+        ['a network failure', 'connect ECONNREFUSED']
+    ])('adds a busy hint when a batch fails with %s', async (_name, err) => {
+        identifySpy.mockRejectedValue(err)
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identify([mkTrack('a.mp3')])
+
+        expect(runs.identifyError.value?.endsWith(BUSY_HINT)).toBe(true)
+    })
+
+    it('adds no hint to a 4xx', async () => {
+        identifySpy.mockRejectedValue(httpError(400, 'Too many paths.'))
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identify([mkTrack('a.mp3')])
+
+        expect(runs.identifyError.value).toBe('Too many paths.')
+    })
+
+    it('adds the hint on the album flow too', async () => {
+        identifyAlbumSpy.mockRejectedValue(httpError(504, 'Gateway Timeout'))
+        const runs = useIdentifyRuns(() => 'Main')
+
+        await runs.identifyAlbum([mkTrack('a.mp3'), mkTrack('b.mp3')])
+
+        expect(runs.albumError.value).toBe(`Gateway Timeout${BUSY_HINT}`)
     })
 })

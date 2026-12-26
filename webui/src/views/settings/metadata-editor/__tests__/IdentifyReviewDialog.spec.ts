@@ -602,3 +602,47 @@ describe('IdentifyReviewDialog re-identify', () => {
         expect(w.emitted('cancel')).toBeUndefined()
     })
 })
+
+describe('IdentifyReviewDialog batches', () => {
+    it('shows the batch progress while identifying', () => {
+        const pending = [mkTrack({ path: 'a.mp3' })]
+        const w = mount(IdentifyReviewDialog, {
+            props: {
+                visible: true,
+                results: [],
+                tracks: pending,
+                loading: true,
+                pending,
+                progress: { done: 2, total: 5 }
+            },
+            global: { stubs }
+        })
+        expect(w.find('[data-test="identify-loading"]').text()).toContain('Identifying 2 / 5…')
+    })
+
+    it('renders the error above the results', () => {
+        const w = mount(IdentifyReviewDialog, {
+            props: {
+                visible: true,
+                results: [highResult],
+                tracks: [mkTrack()],
+                loading: false,
+                pending: [mkTrack()],
+                error: 'The lookup broke.'
+            },
+            global: { stubs }
+        })
+        const error = w.find('[data-test="identify-run-error"]')
+        expect(error.exists()).toBe(true)
+        expect(error.text()).toContain('The lookup broke.')
+        // The rows that did arrive stay reviewable.
+        expect(w.find('[data-test="identify-row-a.mp3"]').exists()).toBe(true)
+        const html = w.html()
+        expect(html.indexOf('identify-run-error')).toBeLessThan(html.indexOf('identify-row-a.mp3'))
+    })
+
+    it('shows no error block without an error', () => {
+        const w = mountDialog([highResult])
+        expect(w.find('[data-test="identify-run-error"]').exists()).toBe(false)
+    })
+})

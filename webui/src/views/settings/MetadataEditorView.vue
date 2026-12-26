@@ -158,7 +158,7 @@ watch(
 // Both identify flows (and the in-memory cache behind them) live in
 // useIdentifyRuns: the dialog state, the abort controllers and the cache reads
 // are one concern, and the view only wires them to its children.
-const runs = useIdentifyRuns(() => selectedScanFolder.value)
+const runs = useIdentifyRuns(() => selectedScanFolder.value, () => limits.value)
 
 // guardUnsaved runs the action directly, or behind a discard confirmation when
 // the session holds staged changes. Cancel leaves everything as-is.
@@ -431,6 +431,7 @@ function onAlbumReidentify() {
                     :identifyUnavailableReason="identifyUnavailableReason"
                     :isIdentifying="runs.isIdentifying.value"
                     :isIdentifyingAlbum="runs.isIdentifyingAlbum.value"
+                    :maxAlbumPaths="limits.read_paths"
                     @identify="(t) => runs.identify(t)"
                     @identify-album="(t) => runs.identifyAlbum(t)"
                 />
@@ -501,6 +502,8 @@ function onAlbumReidentify() {
             :tracks="tracksQuery.data.value ?? []"
             :loading="runs.isIdentifying.value"
             :pending="runs.pendingTracks.value"
+            :progress="runs.identifyProgress.value"
+            :error="runs.identifyError.value"
             @apply="onIdentifyApply"
             @cancel="runs.cancelIdentify"
             @reidentify="onReidentify"
@@ -512,6 +515,9 @@ function onAlbumReidentify() {
             :tracks="runs.albumTracks.value"
             :pathErrors="runs.albumPathErrors.value"
             :loading="runs.isIdentifyingAlbum.value"
+            :phase="runs.albumPhase.value"
+            :progress="runs.albumProgress.value"
+            :error="runs.albumError.value"
             @apply="onAlbumIdentifyApply"
             @cancel="runs.cancelAlbumIdentify"
             @reidentify="onAlbumReidentify"

@@ -86,7 +86,15 @@ When a view diverges from these registries, the registry wins.
   query key, and reuse is per path, not per request. `useIdentifyRuns.ts`
   owns both identify flows over it (dialog state, abort controllers,
   cache reads); the way past a cached answer is the dialogs' Re-identify
-  action or the editor's Reload, which clears the cache. This is the outer of
+  action or the editor's Reload, which clears the cache. Neither flow sends a
+  big selection in one request: both fingerprint through `/metadata/identify`
+  in batches of the capabilities' `identify_paths`, stopping at the first
+  failed batch (the message shows in the dialog, with a busy-server hint on a
+  502/504/network failure). Identify album then makes one `identify-album`
+  request over the whole selection, re-fingerprints the paths it reports as
+  `missing` once, and is disabled past `limits.read_paths` files. If every
+  row of a run failed at the AcoustID lookup, one outage sentence replaces
+  the rows. This is the outer of
   two cache layers — the server shares the per-file fingerprint pass between
   both identify flows (`identify.Cache`, see
   [architecture.md](architecture.md)), so a Re-identify that misses here can
