@@ -2,6 +2,7 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { useToast } from 'primevue/usetoast'
 import {
+    SplitWriteError,
     invalidateAfterMetadataWrite,
     updateTracksPartitioned,
     useApplyPicture,
@@ -938,7 +939,13 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                 } catch (err) {
                     // A transport-level failure likely affects the remaining
                     // batches too; stop and report what completed.
-                    transportError = err
+                    // The first write of a split patch may already be on disk.
+                    if (err instanceof SplitWriteError) {
+                        for (const p of err.written) writtenPaths.add(p)
+                        transportError = err.cause
+                    } else {
+                        transportError = err
+                    }
                     break
                 }
             }

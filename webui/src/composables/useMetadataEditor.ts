@@ -111,6 +111,19 @@ export interface UpdateTracksResult {
     warning?: string
 }
 
+// Thrown when the second write of a split patch fails after the first landed.
+// `cause` is the original error; `written` the paths the first write put on
+// disk, which still need a reindex.
+export class SplitWriteError extends Error {
+    constructor(
+        readonly cause: unknown,
+        readonly written: string[]
+    ) {
+        super(cause instanceof Error ? cause.message : String(cause))
+        this.name = 'SplitWriteError'
+    }
+}
+
 // updateTracksPartitioned performs one logical tracks update, transparently
 // splitting it into the two sequential PUTs the server requires when a patch
 // both renames artists and sets their MB IDs. Shared by useUpdateTracks and
@@ -130,7 +143,14 @@ export async function updateTracksPartitioned(
     if (!first.results.some((r) => r.ok)) {
         return { ...first, reindexFailed: first.reindex_failed === true, written: [] }
     }
-    const second = await MetadataApi.updateTracks({ ...body, fields: parts.mbids })
+    let second: Awaited<ReturnType<typeof MetadataApi.updateTracks>>
+    try {
+        second = await MetadataApi.updateTracks({ ...body, fields: parts.mbids })
+    } catch (err) {
+        // The names write is already on disk; hand its paths to the caller so
+        // the reindex still covers them.
+        throw new SplitWriteError(err, okPaths(first.results))
+    }
     return {
         results: mergeUpdateResults(first.results, second.results),
         written: [...new Set([...okPaths(first.results), ...okPaths(second.results)])],
@@ -152,7 +172,14 @@ export function useUpdateTracks() {
     onScopeDispose(() => abort.abort(), true)
     return useMutation({
         mutationFn: async (body: UpdateTracksRequest) => {
-            const out = await updateTracksPartitioned(body)
+            let out: UpdateTracksResult
+            try {
+                out = await updateTracksPartitioned(body)
+            } catch (err) {
+                // This path does not defer its reindex, so the original error
+                // is all the caller needs.
+                throw err instanceof SplitWriteError ? err.cause : err
+            }
             const { failed, pending } = await pollReindex(
                 out.reindex ? [out.reindex.execution_id] : [],
                 { signal: abort.signal }

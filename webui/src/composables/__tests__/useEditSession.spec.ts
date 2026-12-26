@@ -562,6 +562,22 @@ describe('picture staging', () => {
         })
     })
 
+    it('save reindexes the first split write when the second write throws', async () => {
+        const session = mkSession([mkTrack({ path: 'album/a.mp3' })])
+        updateTracksSpy
+            .mockResolvedValueOnce({ results: [{ path: 'album/a.mp3', ok: true }] })
+            .mockRejectedValueOnce(new Error('network down'))
+        session.stageField(['album/a.mp3'], 'artists', [{ name: 'New', mbid: 'new-id' }])
+        await session.save()
+        expect(updateTracksSpy).toHaveBeenCalledTimes(2)
+        expect(reindexTracksSpy).toHaveBeenCalledWith({
+            scan_folder: 'Main',
+            paths: ['album/a.mp3']
+        })
+        // The transport error is still reported.
+        expect(toastAddSpy.mock.calls.some((c) => c[0].severity === 'error')).toBe(true)
+    })
+
     it('save counts tracks, not requests, when a reindex chunk is not queued', async () => {
         const paths = Array.from({ length: 50 }, (_, i) => `album/${i}.mp3`)
         const session = mkSession(paths.map((path) => mkTrack({ path })))
