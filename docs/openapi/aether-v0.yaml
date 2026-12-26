@@ -2982,13 +2982,29 @@ components:
         `/metadata/identify-album`) is available on this server.
       properties:
         identify: { type: boolean }
+        limits:
+          type: object
+          description: >
+            Per-request caps on `paths[]`, by cost class. A request over its
+            cap is a `422`; clients batch larger selections.
+          properties:
+            read_paths:
+              type: integer
+              description: Tag/picture reads (raw-tags, inventory, identify-album).
+            write_paths:
+              type: integer
+              description: Writes (update tracks, reindex, picture apply, removals).
+            identify_paths:
+              type: integer
+              description: Fingerprint identification (identify).
+          required: [read_paths, write_paths, identify_paths]
         identify_unavailable_reason:
           type: string
           description: >
             Why identification is off (a missing fpcalc binary, a missing
             AcoustID key, ...) — a fixed, human-readable sentence, never a
             raw error. Present only when `identify` is `false`.
-      required: [identify]
+      required: [identify, limits]
 
     ArtistCredit:
       type: object

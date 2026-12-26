@@ -114,7 +114,7 @@ func TestIdentifyAlbum_ValidationErrors(t *testing.T) {
 
 	// Over-cap paths[] is likewise a 422 itemising /paths — the same shared
 	// bound (checkPaths) as the floor cases above.
-	tooMany := make([]string, 51)
+	tooMany := make([]string, 1001)
 	for i := range tooMany {
 		tooMany[i] = "a.mp3"
 	}

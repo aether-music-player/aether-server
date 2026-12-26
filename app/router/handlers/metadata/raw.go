@@ -30,7 +30,7 @@ type rawTagsResultDTO struct {
 // repeated ?paths= query param overflowed a reverse proxy's header buffer). See
 // docs/superpowers/specs/2026-08-22-metadata-picture-api-header-safe-redesign.md.
 func (h *TagsHandler) rawTags(w http.ResponseWriter, r *http.Request) {
-	folder, sel, ok := decodeSelection(h.Folders, w, r, h.Problems)
+	folder, sel, ok := decodeSelection(h.Folders, w, r, h.Problems, maxReadPaths)
 	if !ok {
 		return
 	}

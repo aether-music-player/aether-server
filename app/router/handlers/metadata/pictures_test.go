@@ -787,21 +787,30 @@ func TestApplyPicture_MissingSlotIs400(t *testing.T) {
 }
 
 // TestApplyPicture_RejectsTooManyPaths confirms applyPicture enforces the
-// same maxSelectionPaths cap as decodeSelection's JSON-body endpoints
+// same write cap as decodeSelection's JSON-body endpoints
 // (TestInventory_RejectsTooManyPaths): applyPicture reads paths[] from a
 // multipart form rather than decodeSelection, so it needs its own count
 // guard. 51 paths[] fields is well-formed but invalid input, so it answers
 // 422, not 400.
 func TestApplyPicture_RejectsTooManyPaths(t *testing.T) {
 	r, folder := newPictureHandler(t, t.TempDir(), nil)
-	paths := make([]string, 51)
+	// 100 is the write cap and must not be refused for its size.
+	atCap := make([]string, 100)
+	for i := range atCap {
+		atCap[i] = "album/" + strconv.Itoa(i) + ".flac"
+	}
+	okBody, okCT := buildPictureForm(t, folder.Name, "folder", "", atCap, "art.png", pngBytes)
+	if w := postPicture(t, r, okBody, okCT); w.Code == http.StatusUnprocessableEntity {
+		t.Fatalf("100 paths refused with 422: %s", w.Body.String())
+	}
+	paths := make([]string, 101)
 	for i := range paths {
 		paths[i] = "album/" + strconv.Itoa(i) + ".flac"
 	}
 	body, ct := buildPictureForm(t, folder.Name, "folder", "", paths, "art.png", pngBytes)
 	w := postPicture(t, r, body, ct)
 	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 422 for 51 paths, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 422 for 101 paths, got %d: %s", w.Code, w.Body.String())
 	}
 	var problem problemjson.ValidationDetails
 	if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil {
@@ -1420,12 +1429,12 @@ func TestInventory_RequiresNonEmptyPaths(t *testing.T) {
 	}
 }
 
-// TestInventory_RejectsTooManyPaths confirms the maxSelectionPaths cap:
+// TestInventory_RejectsTooManyPaths confirms the read cap (1000):
 // defense in depth now that the selection travels in a body instead of a
 // query string. Well-formed but invalid input, so it answers 422, not 400.
 func TestInventory_RejectsTooManyPaths(t *testing.T) {
 	r, folder := newPictureHandler(t, t.TempDir(), nil)
-	paths := make([]string, 51)
+	paths := make([]string, 1001)
 	for i := range paths {
 		paths[i] = "album/" + strconv.Itoa(i) + ".flac"
 	}
@@ -1438,7 +1447,7 @@ func TestInventory_RejectsTooManyPaths(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 422 for 51 paths, got %d: %s", w.Code, w.Body.String())
+		t.Fatalf("expected 422 for 1001 paths, got %d: %s", w.Code, w.Body.String())
 	}
 }
 

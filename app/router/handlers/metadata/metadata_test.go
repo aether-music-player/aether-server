@@ -1035,7 +1035,7 @@ func TestReindexEndpointRejectsEscapingPath(t *testing.T) {
 func TestReindexEndpointRejectsOverCap(t *testing.T) {
 	rx := &fakeReindexer{}
 	r, folder := reindexTestHandler(t, rx)
-	paths := make([]string, 51)
+	paths := make([]string, 101)
 	for i := range paths {
 		paths[i] = fmt.Sprintf("%d.flac", i)
 	}

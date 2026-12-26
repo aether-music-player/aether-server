@@ -59,7 +59,14 @@ func (h *IdentifyHandler) Routes(r *mux.Router) {
 }
 
 func (h *IdentifyHandler) capabilities(w http.ResponseWriter, _ *http.Request) {
-	body := map[string]any{"identify": h.Identifier != nil}
+	body := map[string]any{
+		"identify": h.Identifier != nil,
+		"limits": map[string]int{
+			"read_paths":     maxReadPaths,
+			"write_paths":    maxWritePaths,
+			"identify_paths": maxIdentifyPaths,
+		},
+	}
 	if h.Identifier == nil {
 		reason := h.IdentifyUnavailableReason
 		if reason == "" {
@@ -118,7 +125,7 @@ func (h *IdentifyHandler) identify(w http.ResponseWriter, r *http.Request) {
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
 		return
 	}
-	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, h.Problems)
+	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, maxIdentifyPaths, h.Problems)
 	if !ok {
 		return
 	}

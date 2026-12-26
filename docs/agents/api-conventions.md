@@ -84,8 +84,10 @@ the response shape an ordinary read response, not a mutation result.
   complete, unfiltered tag map of a set of files; same `{scan_folder, paths[]}`
   body, decoded by the shared package-level `decodeSelection`
   (`app/router/handlers/metadata/selection.go`), which also enforces the
-  selection cap (`maxSelectionPaths = 50`,
-  `app/router/handlers/metadata/limits.go`) as defense-in-depth — the body
+  per-endpoint selection cap (`maxReadPaths = 1000`,
+  `maxWritePaths = 100`, `maxIdentifyPaths = 25`,
+  `app/router/handlers/metadata/limits.go`, reported in
+  `/metadata/capabilities` `limits`) as defense-in-depth — the body
   already removes the 431 risk; the cap bounds the work a single request can
   demand.
 - `POST /libraries/preview` (`Handler.preview`,
@@ -279,8 +281,8 @@ a layering rule rather than a formatting one:
 - Everything the *request* needs in order to be processable is checked
   before any row is attempted, and a failure there is an ordinary
   problem+json rejection: malformed JSON or an invalid field combination
-  (`400`), a missing `scan_folder` (`400`), a selection over
-  `maxSelectionPaths` (`422`), a scan folder that is not configured (`404`),
+  (`400`), a missing `scan_folder` (`400`), a selection over the
+  endpoint's cap (`422`), a scan folder that is not configured (`404`),
   and, for `updateTracks`, a path outside the scan folder root (`400`, all
   paths are resolved before any file is written).
   Those are the only non-2xx responses these endpoints produce.

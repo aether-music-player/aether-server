@@ -102,6 +102,30 @@ func TestCapabilities_ReportsIdentify(t *testing.T) {
 
 // The UI greys out Identify and shows this reason, so it must reach the client
 // verbatim — and never leak when the feature is actually available.
+func TestCapabilities_ReportsLimits(t *testing.T) {
+	for _, ident := range []metaHandler.IdentifyService{nil, fakeIdentifier{}} {
+		r, _ := newIdentifyHandler(t, t.TempDir(), ident)
+		req := httptest.NewRequest("GET", "/metadata/capabilities", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var body struct {
+			Limits map[string]int `json:"limits"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]int{"read_paths": 1000, "write_paths": 100, "identify_paths": 25}
+		if len(body.Limits) != len(want) {
+			t.Fatalf("limits = %v, want %v", body.Limits, want)
+		}
+		for k, v := range want {
+			if body.Limits[k] != v {
+				t.Fatalf("limits = %v, want %v", body.Limits, want)
+			}
+		}
+	}
+}
+
 func TestCapabilities_ReportsUnavailableReason(t *testing.T) {
 	const reason = "fpcalc not found; install libchromaprint-tools"
 
@@ -242,7 +266,7 @@ func TestIdentify_ValidationErrors(t *testing.T) {
 
 	// Over-cap paths[] is likewise a 422 itemising /paths — the same shared
 	// bound (checkPaths) as the empty case above.
-	tooMany := make([]string, 51)
+	tooMany := make([]string, 26)
 	for i := range tooMany {
 		tooMany[i] = "a.mp3"
 	}

@@ -68,7 +68,7 @@ func (h *TagsHandler) reindex(w http.ResponseWriter, r *http.Request) {
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
 		return
 	}
-	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, h.Problems)
+	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, maxWritePaths, h.Problems)
 	if !ok {
 		return
 	}
@@ -318,7 +318,7 @@ func (h *TagsHandler) updateTracks(w http.ResponseWriter, r *http.Request) {
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", msg)
 		return
 	}
-	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, h.Problems)
+	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, maxWritePaths, h.Problems)
 	if !ok {
 		return
 	}

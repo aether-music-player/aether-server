@@ -53,7 +53,7 @@ func (h *IdentifyHandler) identifyAlbum(w http.ResponseWriter, r *http.Request) 
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
 		return
 	}
-	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, minAlbumIdentifyPaths, h.Problems)
+	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, minAlbumIdentifyPaths, maxReadPaths, h.Problems)
 	if !ok {
 		return
 	}
