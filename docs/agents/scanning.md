@@ -226,7 +226,9 @@ started but not yet called `Take` keeps its batch (a later `Add` never deletes
 it), and `Add` prunes batches whose job is Gone (`ReindexJobState`: Waiting,
 Running, Gone — cancelled, finished, failed or unknown to the runner all read
 as Gone, so a vanished job is never mergeable). A cancelled waiting job thus
-gets a new job on the next `Add`. The task calls `Take(params)` at the start of
+gets a new job on the next `Add`; cancelling a waiting reindex on the Tasks page
+discards every save merged into it, so the prune logs a warning (job, scan
+folder, path count) when it drops a batch that still holds paths. The task calls `Take(params)` at the start of
 the run: it returns the batch's sorted, de-duplicated paths and removes the
 batch; after a restart the batch is unknown (batches live in memory only, while
 tempo reloads the waiting job from the DB) and it falls back to `params.Paths`

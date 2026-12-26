@@ -202,6 +202,30 @@ func TestBatcherKeepsStartedJobPaths(t *testing.T) {
 	wantPaths(t, []string{"c"}, f.b.Take(f.calls[1]))
 }
 
+func TestBatcherPruneWarnsWhenGoneBatchHeldPaths(t *testing.T) {
+	f := newBatcherFixture()
+	id1 := mustAdd(t, f, "Main", "a")
+	mustAdd(t, f, "Main", "b")
+	f.setState(id1, ReindexJobGone)
+	mustAdd(t, f, "Main", "c")
+	out := f.logs.String()
+	for _, want := range []string{"level=WARN", "scan_folder=Main", "paths=2", "job=" + id1.String()} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log %q misses %q", out, want)
+		}
+	}
+}
+
+func TestBatcherPruneDoesNotWarnForEmptyBatch(t *testing.T) {
+	f := newBatcherFixture()
+	id1 := mustAdd(t, f, "Main")
+	f.setState(id1, ReindexJobGone)
+	mustAdd(t, f, "Main", "b")
+	if out := f.logs.String(); out != "" {
+		t.Errorf("want no log for a batch without paths, got %q", out)
+	}
+}
+
 func TestBatcherPrunesGoneBatches(t *testing.T) {
 	f := newBatcherFixture()
 	id1 := mustAdd(t, f, "Main", "a")

@@ -100,6 +100,12 @@ func (b *ReindexBatcher) Add(scanFolder string, paths []string) (uuid.UUID, erro
 
 	for token, pb := range b.batches {
 		if b.state(pb.id) == ReindexJobGone {
+			if len(pb.paths) > 0 {
+				b.log.Warn("reindex job is gone before it started, dropping its batch; its paths are lost until the next scan",
+					slog.String("job", pb.id.String()),
+					slog.String("scan_folder", pb.scanFolder),
+					slog.Int("paths", len(pb.paths)))
+			}
 			delete(b.batches, token)
 		}
 	}
