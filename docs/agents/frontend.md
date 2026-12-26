@@ -90,11 +90,24 @@ When a view diverges from these registries, the registry wins.
   big selection in one request: both fingerprint through `/metadata/identify`
   in batches of the capabilities' `identify_paths`, stopping at the first
   failed batch (the message shows in the dialog, with a busy-server hint on a
-  502/504/network failure). Identify album then makes one `identify-album`
-  request over the whole selection, re-fingerprints the paths it reports as
-  `missing` once, and is disabled past `limits.read_paths` files. If every
-  row of a run failed at the AcoustID lookup, one outage sentence replaces
-  the rows. This is the outer of
+  502/504/network failure). Identify album runs in **two phases**
+  (`phase`: `fingerprinting` then `matching`): phase 1 fingerprints, in
+  batches, only the files the SPA cache has no answer for (all of them on
+  Re-identify), which fills the server's fingerprint cache; phase 2 makes one
+  `identify-album` request over the whole selection, which resolves from that
+  cache only (never fpcalc/AcoustID). Paths it reports as `missing` get **one**
+  retry round — fingerprinted, then resolved again; a path still missing after
+  that is reported per file ("not fingerprinted") instead of looped on. Files
+  that failed to fingerprint are dropped from the album with their reason, and
+  fewer than two usable files ends the run with a message. Identify album is
+  disabled past `limits.read_paths` files. Per-file identify failures arrive
+  with a fixed sentence and an `error_kind` (`fingerprint`, `lookup`, `path`),
+  never raw fpcalc stderr. If every row of a run failed at the AcoustID
+  lookup (`error_kind: lookup`), one outage sentence replaces the rows. The
+  server's `Identify.FingerprintWorkers` (0 = CPU count) bounds the fpcalc
+  processes across all requests: a low value makes concurrent identify runs
+  wait for free slots, and a wait longer than a reverse proxy's timeout fails
+  the batch with the busy-server hint. This is the outer of
   two cache layers — the server shares the per-file fingerprint pass between
   both identify flows (`identify.Cache`, see
   [architecture.md](architecture.md)), so a Re-identify that misses here can
@@ -121,9 +134,34 @@ When a view diverges from these registries, the registry wins.
   plus the entire `['subsonic']` tree (the music UI). The last one is blunt on
   purpose: artist and genre ids are not stable across a tag edit, and album ids
   still churn on partial edits, merges and identity swaps (see `scanning.md`).
-  The editor works in file paths, so there is no precise key set to target. The
-  server re-indexes synchronously, so a resolved write already means the DB is
-  current; no polling needed.
+  The editor works in file paths, so there is no precise key set to target.
+  **Big saves are batched.** `lib/editorLimits.ts` reads the three caps from
+  `/metadata/capabilities` `limits` (`read_paths` 1000, `write_paths` 100,
+  `identify_paths` 25 on the server today; a server that reports none gets
+  conservative defaults) and `lib/pathChunks.ts` splits path lists:
+  `chunkPaths` for tag writes and reindex, `chunkByFolder` for picture writes
+  (a disc folder stays in one request, a folder bigger than the cap is cut).
+  `useEditSession` writes every tag batch with `defer_reindex`, then queues
+  reindex in chunks of the write cap. While saving, the editor shows
+  "Saving done / total…" (`saveProgress`) and guards against leaving:
+  `onBeforeRouteLeave` shows a "Save in progress" notice instead of the
+  discard prompt, and `beforeunload` is prevented. The save collects a
+  `SaveReport` (`lib/saveReport.ts`, cleared at save start): per-file write
+  errors, `unknown` paths of a batch whose request failed in transit (they may
+  or may not be written and stay staged), picture/artist-image errors, tag
+  edits skipped because a picture write failed, and `albumMaySplit` — an
+  identity edit (album, album artists, release MBID) that landed on only some
+  files, judged across the whole save. `SaveReportDialog` opens only when
+  `hasWriteProblem` (any of those; an index that is merely behind is not one),
+  has no auto-close, and lists the failures. Read errors show in their panels:
+  the raw-tag panel lists per-file read errors, the pictures panel its
+  inventory/read failure. **Retry rules:** the axios client retries only
+  idempotent requests (GET/HEAD/OPTIONS/PUT/DELETE, or a request marked
+  `idempotent: true`); the metadata reads carried in a POST body —
+  raw-tags, pictures inventory, `identify`, `identify-album`, picture
+  removals — are marked safe to retry, tag/picture writes and reindex are
+  not. The query client never retries a 4xx (`shouldRetryQuery`: network
+  failures and 5xx only, up to three tries).
 - `lib/api/` — HTTP clients: `client.ts` (axios `apiClient`, `/api/v0`,
   overridable via `VITE_SERVER_URL_V0` in the browser; in the desktop app it
   rides the host transport — `adapter: 'fetch'` with `env.fetch` →

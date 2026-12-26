@@ -249,7 +249,7 @@ Queueing is that request's only action, so a failure is a problem+json
 rejection, not a flag: 429 `queue_full` (`taskrunner.ErrQueueFull`, as in
 `triggerTask`), 500 `internal` (any other error or an empty id), 503
 `unavailable` (re-indexing disabled). The SPA (`useEditSession.ts`) writes every
-tag batch with `defer_reindex`, then sends the written paths in chunks of 50; a
+tag batch with `defer_reindex`, then sends the written paths in chunks of the server's write cap; a
 chunk whose request is rejected (any of the above, or a transport error)
 surfaces as a "not confirmed" warning.
 
