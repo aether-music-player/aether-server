@@ -60,6 +60,23 @@ const rows = ref(new Map<string, RowState>())
 // the album on a batch of files and leave their titles alone).
 const selectedFields = ref<IdentifyFieldId[]>([...ALL_IDENTIFY_FIELD_IDS])
 
+// The dialog stays mounted between runs, so without this a field unticked for
+// one identify would stay unticked for the next. Every run starts from "take
+// the match".
+watch(
+    () => props.visible,
+    (open) => {
+        if (open) selectedFields.value = [...ALL_IDENTIFY_FIELD_IDS]
+    }
+)
+
+// Whether a field is ticked. The preview greys out an unticked field's values
+// and drops their change mark, since the save leaves those tags alone.
+const stagedFields = computed(() => new Set(selectedFields.value))
+function staged(id: IdentifyFieldId): boolean {
+    return stagedFields.value.has(id)
+}
+
 watch(
     () => props.results,
     (results) => {
@@ -392,13 +409,16 @@ function cancel() {
 
                 <span
                     class="col-target cell-target"
-                    :class="{ changed: titleChanged(result.path) }"
+                    :class="{
+                        changed: staged('title') && titleChanged(result.path),
+                        skipped: !staged('title')
+                    }"
                     :data-test="`identify-title-${result.path}`"
                 >
                     <span
                         v-if="targetTitle(result.path) !== ''"
                         v-tooltip.top="
-                            titleChanged(result.path)
+                            staged('title') && titleChanged(result.path)
                                 ? replacesTooltip(currentTitle(result.path))
                                 : ''
                         "
@@ -410,13 +430,16 @@ function cancel() {
 
                 <span
                     class="col-target cell-target"
-                    :class="{ changed: artistChanged(result.path) }"
+                    :class="{
+                        changed: staged('artists') && artistChanged(result.path),
+                        skipped: !staged('artists')
+                    }"
                     :data-test="`identify-artist-${result.path}`"
                 >
                     <span
                         v-if="targetArtist(result.path) !== ''"
                         v-tooltip.top="
-                            artistChanged(result.path)
+                            staged('artists') && artistChanged(result.path)
                                 ? replacesTooltip(currentArtist(result.path))
                                 : ''
                         "
@@ -432,13 +455,16 @@ function cancel() {
                      like every other target that stages nothing. -->
                 <span
                     class="col-target cell-target"
-                    :class="{ changed: genresChanged(result.path) }"
+                    :class="{
+                        changed: staged('genres') && genresChanged(result.path),
+                        skipped: !staged('genres')
+                    }"
                     :data-test="`identify-genres-${result.path}`"
                 >
                     <span
                         v-if="targetGenres(result.path) !== ''"
                         v-tooltip.top="
-                            genresChanged(result.path)
+                            staged('genres') && genresChanged(result.path)
                                 ? replacesTooltip(currentGenres(result.path))
                                 : ''
                         "
@@ -668,6 +694,12 @@ function cancel() {
     font-weight: 600;
     color: var(--app-staged);
     cursor: help;
+}
+/* A field the user unticked in "Stage fields": the value stays readable, but
+   greyed out, because the save leaves that tag as it is. */
+.cell-target.skipped .cell-value {
+    color: var(--app-text-secondary);
+    opacity: 0.5;
 }
 .cell-unchanged {
     font-size: 0.8rem;

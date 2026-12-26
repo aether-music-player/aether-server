@@ -70,6 +70,23 @@ const pickerVisible = ref(false)
 // album and year over a rip whose titles are already right).
 const selectedFields = ref<IdentifyFieldId[]>([...ALL_IDENTIFY_FIELD_IDS])
 
+// The dialog stays mounted between runs, so without this a field unticked for
+// one album would stay unticked for the next. Every run starts from "take the
+// release".
+watch(
+    () => props.visible,
+    (open) => {
+        if (open) selectedFields.value = [...ALL_IDENTIFY_FIELD_IDS]
+    }
+)
+
+// Whether a field is ticked. The preview greys out an unticked field's values
+// and drops their change mark, since the save leaves those tags alone.
+const stagedFields = computed(() => new Set(selectedFields.value))
+function staged(id: IdentifyFieldId): boolean {
+    return stagedFields.value.has(id)
+}
+
 const selectedOption = computed<AlbumOption | undefined>(() =>
     props.options.find((o) => o.release_mbid === selectedMbid.value)
 )
@@ -600,11 +617,21 @@ function cancel() {
                 v-if="selectedGenres.length > 0 || selectedTypes.length > 0"
                 class="album-group-fields"
             >
-                <p v-if="selectedGenres.length > 0" class="album-group-field" data-test="album-genres">
+                <p
+                    v-if="selectedGenres.length > 0"
+                    class="album-group-field"
+                    :class="{ skipped: !staged('genres') }"
+                    data-test="album-genres"
+                >
                     <span class="album-group-label">Genres</span>
                     <span class="album-group-value">{{ selectedGenres.join(', ') }}</span>
                 </p>
-                <p v-if="selectedTypes.length > 0" class="album-group-field" data-test="album-types">
+                <p
+                    v-if="selectedTypes.length > 0"
+                    class="album-group-field"
+                    :class="{ skipped: !staged('release_types') }"
+                    data-test="album-types"
+                >
                     <span class="album-group-label">Release type</span>
                     <span class="album-group-value">{{ formatReleaseTypes(selectedTypes) }}</span>
                 </p>
@@ -637,7 +664,11 @@ function cancel() {
                 </div>
 
                 <template v-for="(group, gi) in discGroups" :key="group.discNumber">
-                    <div v-if="hasMultipleDiscs && group.discNumber > 0" class="disc-header">
+                    <div
+                        v-if="hasMultipleDiscs && group.discNumber > 0"
+                        class="disc-header"
+                        :class="{ skipped: !staged('disc_number') }"
+                    >
                         Disc {{ group.discNumber }}
                     </div>
                     <!-- The unplaced group carries no disc, so it gets its own
@@ -695,7 +726,10 @@ function cancel() {
                                 :inputId="`album-include-${row.path}`"
                             />
                         </span>
-                        <span class="col-index track-number">
+                        <span
+                            class="col-index track-number"
+                            :class="{ skipped: !staged('track_number') }"
+                        >
                             <template v-if="resolved(row.path)">
                                 {{ resolved(row.path)!.track_number }}
                             </template>
@@ -715,13 +749,18 @@ function cancel() {
                         </label>
                         <span
                             class="col-target cell-target"
-                            :class="{ changed: titleChanged(row.path) }"
+                            :class="{
+                                changed: staged('title') && titleChanged(row.path),
+                                skipped: !staged('title')
+                            }"
                             :data-test="`album-title-${row.path}`"
                         >
                             <span
                                 v-if="targetTitle(row.path) !== ''"
                                 v-tooltip.top="
-                                    titleChanged(row.path) ? replacesTooltip(currentTitle(row.path)) : ''
+                                    staged('title') && titleChanged(row.path)
+                                        ? replacesTooltip(currentTitle(row.path))
+                                        : ''
                                 "
                                 class="cell-value"
                                 >{{ targetTitle(row.path) }}</span
@@ -731,13 +770,18 @@ function cancel() {
 
                         <span
                             class="col-target cell-target"
-                            :class="{ changed: artistChanged(row.path) }"
+                            :class="{
+                                changed: staged('artists') && artistChanged(row.path),
+                                skipped: !staged('artists')
+                            }"
                             :data-test="`album-artist-${row.path}`"
                         >
                             <span
                                 v-if="targetArtist(row.path) !== ''"
                                 v-tooltip.top="
-                                    artistChanged(row.path) ? replacesTooltip(currentArtist(row.path)) : ''
+                                    staged('artists') && artistChanged(row.path)
+                                        ? replacesTooltip(currentArtist(row.path))
+                                        : ''
                                 "
                                 class="cell-value"
                                 >{{ targetArtist(row.path) }}</span
@@ -747,13 +791,18 @@ function cancel() {
 
                         <span
                             class="col-target cell-target"
-                            :class="{ changed: albumChanged(row.path) }"
+                            :class="{
+                                changed: staged('album') && albumChanged(row.path),
+                                skipped: !staged('album')
+                            }"
                             :data-test="`album-album-${row.path}`"
                         >
                             <span
                                 v-if="targetAlbum() !== ''"
                                 v-tooltip.top="
-                                    albumChanged(row.path) ? replacesTooltip(currentAlbum(row.path)) : ''
+                                    staged('album') && albumChanged(row.path)
+                                        ? replacesTooltip(currentAlbum(row.path))
+                                        : ''
                                 "
                                 class="cell-value"
                                 >{{ targetAlbum() }}</span
@@ -762,13 +811,18 @@ function cancel() {
                         </span>
                         <span
                             class="col-target col-year cell-target"
-                            :class="{ changed: yearChanged(row.path) }"
+                            :class="{
+                                changed: staged('year') && yearChanged(row.path),
+                                skipped: !staged('year')
+                            }"
                             :data-test="`album-year-${row.path}`"
                         >
                             <span
                                 v-if="targetYear() !== ''"
                                 v-tooltip.top="
-                                    yearChanged(row.path) ? replacesTooltip(currentYear(row.path)) : ''
+                                    staged('year') && yearChanged(row.path)
+                                        ? replacesTooltip(currentYear(row.path))
+                                        : ''
                                 "
                                 class="cell-value"
                                 >{{ targetYear() }}</span
@@ -1133,6 +1187,15 @@ function cancel() {
     font-weight: 600;
     color: var(--app-staged);
     cursor: help;
+}
+/* A field the user unticked in "Stage fields": the value stays readable, but
+   greyed out, because the save leaves that tag as it is. */
+.cell-target.skipped .cell-value,
+.track-number.skipped,
+.disc-header.skipped,
+.album-group-field.skipped .album-group-value {
+    color: var(--app-text-secondary);
+    opacity: 0.5;
 }
 .cell-unchanged {
     font-size: 0.8rem;
