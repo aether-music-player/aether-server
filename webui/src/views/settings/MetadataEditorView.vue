@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import Dialog from 'primevue/dialog'
 import ConfirmDialog from 'primevue/confirmdialog'
@@ -20,6 +20,8 @@ import TrackList from './metadata-editor/TrackList.vue'
 import EditPanel from './metadata-editor/EditPanel.vue'
 import IdentifyReviewDialog from './metadata-editor/IdentifyReviewDialog.vue'
 import IdentifyAlbumDialog from './metadata-editor/IdentifyAlbumDialog.vue'
+import SaveReportDialog from './metadata-editor/SaveReportDialog.vue'
+import { limitsFrom } from '@/lib/editorLimits'
 import { pickOverlayFields, type IdentifyFieldId } from '@/lib/identifyFields'
 import type { AlbumIdentifyPick, IdentifyPick, Track, TrackOverlay } from '@/types/metadata'
 
@@ -123,9 +125,14 @@ const tracksQuery = useTracks(
     () => selectedPath.value
 )
 
+// Per-request path caps from the server; a save splits its writes by them.
+const capabilitiesQuery = useMetadataCapabilities()
+const limits = computed(() => limitsFrom(capabilitiesQuery.data.value))
+
 const session = useEditSession(
     () => tracksQuery.data.value,
-    () => selectedScanFolder.value
+    () => selectedScanFolder.value,
+    () => limits.value
 )
 
 // A save (and any reload/invalidation) refetches the tracks into brand-new
@@ -239,6 +246,21 @@ function onCancel() {
 }
 
 onBeforeRouteLeave((_to, _from, next) => {
+    // Leaving mid-save would tear the session down while writes are in flight:
+    // there is nothing to choose, so the only button keeps the user here.
+    if (session.isSaving.value) {
+        confirm.require({
+            header: 'Save in progress',
+            message: 'A save is in progress. Wait until it finishes before leaving this page.',
+            icon: 'ms-warning',
+            acceptLabel: 'Stay',
+            // ConfirmDialog always renders a reject button; hide it.
+            rejectProps: { style: 'display: none' },
+            accept: () => next(false),
+            reject: () => next(false)
+        })
+        return
+    }
     if (!session.hasStagedChanges.value) {
         next()
         return
@@ -258,9 +280,16 @@ onBeforeRouteLeave((_to, _from, next) => {
     })
 })
 
+// Closing or reloading the tab mid-save is just as destructive as leaving the
+// route; ask the browser to confirm, only while a save runs.
+function onBeforeUnload(event: BeforeUnloadEvent) {
+    if (session.isSaving.value) event.preventDefault()
+}
+onMounted(() => window.addEventListener('beforeunload', onBeforeUnload))
+onUnmounted(() => window.removeEventListener('beforeunload', onBeforeUnload))
+
 // ----- Identify -----
 
-const capabilitiesQuery = useMetadataCapabilities()
 const canIdentify = computed(() => capabilitiesQuery.data.value?.identify === true)
 // When identification is off the button stays visible but disabled, explaining
 // what the server is missing — a hidden button reads as a broken build.
@@ -345,7 +374,11 @@ function onAlbumReidentify() {
             <span class="header-spacer"></span>
             <span v-if="session.isSaving.value" class="saving-note" data-test="saving-note">
                 <i class="icon-spin ms-progress-activity"></i>
-                Saving and re-indexing…
+                <template v-if="session.saveProgress.value">
+                    Saving {{ session.saveProgress.value.done }} /
+                    {{ session.saveProgress.value.total }}…
+                </template>
+                <template v-else>Saving and re-indexing…</template>
             </span>
             <span
                 v-else-if="session.hasStagedChanges.value"
@@ -483,6 +516,8 @@ function onAlbumReidentify() {
             @cancel="runs.cancelAlbumIdentify"
             @reidentify="onAlbumReidentify"
         />
+
+        <SaveReportDialog :report="session.lastReport.value" @close="session.dismissReport()" />
 
         <ConfirmDialog />
     </div>
