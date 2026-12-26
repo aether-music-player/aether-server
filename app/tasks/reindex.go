@@ -24,6 +24,9 @@ const ReindexTaskName = "reindex"
 type ReindexParams struct {
 	ScanFolder string   `json:"scan_folder"`
 	Paths      []string `json:"paths"`
+	// Batch ties the job to the ReindexBatcher batch it was enqueued for; the
+	// job reads the merged paths back with Take.
+	Batch string `json:"batch,omitempty"`
 }
 
 var ReindexTaskDef = TaskDef{
