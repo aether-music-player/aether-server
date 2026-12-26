@@ -2722,24 +2722,35 @@ components:
         execution_id: { type: string, format: uuid }
       required: [execution_id]
 
-    MutationResult:
+    ReindexOutcome:
       type: object
       description: >
-        Shared response shape: applyPicture always sets `ok`/`slot`/`type`
-        (plus `reindex` when a re-index was enqueued); clearPictureSelection
-        sets only `ok` (plus `reindex`) — `slot`/`type` are absent from that
-        response entirely, not merely empty.
+        How the re-index a write enqueues went, shared by every write
+        response. At most one of the two properties is present; neither when
+        nothing needed re-indexing or re-indexing is disabled.
       properties:
-        ok: { type: boolean }
-        slot: { $ref: '#/components/schemas/PictureSlot' }
-        type: { $ref: '#/components/schemas/PictureType' }
         reindex: { $ref: '#/components/schemas/ReindexRef' }
         reindex_failed:
           type: boolean
           description: >
             true when the write landed but its re-index could not be queued;
             the index catches up on the next scan. Absent otherwise.
-      required: [ok]
+
+    MutationResult:
+      description: >
+        Shared response shape: applyPicture always sets `ok`/`slot`/`type`;
+        clearPictureSelection and deleteArtistImage set only `ok` —
+        `slot`/`type` are absent from those responses entirely, not merely
+        empty. All three also carry the `ReindexOutcome` (`reindex` when a
+        re-index was enqueued, `reindex_failed` when it could not be).
+      allOf:
+        - $ref: '#/components/schemas/ReindexOutcome'
+        - type: object
+          properties:
+            ok: { type: boolean }
+            slot: { $ref: '#/components/schemas/PictureSlot' }
+            type: { $ref: '#/components/schemas/PictureType' }
+          required: [ok]
 
     PictureCandidate:
       type: object
@@ -2948,23 +2959,19 @@ components:
       required: [path, ok]
 
     UpdateTracksResponse:
-      type: object
       description: >
-        One row per requested path, in request order, plus a reference to
-        the re-index job enqueued for the written files. Returned on
+        One row per requested path, in request order, plus the
+        `ReindexOutcome` for the written files. Returned on
         `updateTracks`' only success status, `200` — including when every
         row failed; see the operation's description for the status rule.
-      properties:
-        results:
-          type: array
-          items: { $ref: '#/components/schemas/UpdateTracksResult' }
-        reindex: { $ref: '#/components/schemas/ReindexRef' }
-        reindex_failed:
-          type: boolean
-          description: >
-            true when the write landed but its re-index could not be queued;
-            the index catches up on the next scan. Absent otherwise.
-      required: [results]
+      allOf:
+        - $ref: '#/components/schemas/ReindexOutcome'
+        - type: object
+          properties:
+            results:
+              type: array
+              items: { $ref: '#/components/schemas/UpdateTracksResult' }
+          required: [results]
 
     MetadataCapabilities:
       type: object
@@ -3295,19 +3302,15 @@ components:
       required: [scan_folder, path]
 
     ApplyArtistImageResult:
-      type: object
-      properties:
-        ok: { type: boolean }
-        path:
-          type: string
-          description: Folder-relative path of the written file, e.g. "Radiohead/artist.jpg".
-        reindex: { $ref: '#/components/schemas/ReindexRef' }
-        reindex_failed:
-          type: boolean
-          description: >
-            true when the write landed but its re-index could not be queued;
-            the index catches up on the next scan. Absent otherwise.
-      required: [ok, path]
+      allOf:
+        - $ref: '#/components/schemas/ReindexOutcome'
+        - type: object
+          properties:
+            ok: { type: boolean }
+            path:
+              type: string
+              description: Folder-relative path of the written file, e.g. "Radiohead/artist.jpg".
+          required: [ok, path]
 
     HealthStatus:
       type: object
