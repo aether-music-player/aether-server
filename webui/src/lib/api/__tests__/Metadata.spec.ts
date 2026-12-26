@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const get = vi.fn()
+const post = vi.fn()
 
 vi.mock('@/lib/api/client', () => ({
     apiClient: {
-        get: (...a: unknown[]) => get(...a)
+        get: (...a: unknown[]) => get(...a),
+        post: (...a: unknown[]) => post(...a)
     }
 }))
 
@@ -12,6 +14,25 @@ import * as Metadata from '@/lib/api/Metadata'
 
 beforeEach(() => {
     get.mockReset()
+    post.mockReset()
+})
+
+describe('Metadata API — picture writes', () => {
+    it('deletePicture marks the removal safe to retry', async () => {
+        post.mockResolvedValue({ data: { ok: true } })
+        await Metadata.deletePicture('Main', ['a.mp3'], 'Front Cover', 'folder')
+        expect(post).toHaveBeenCalledWith(
+            '/metadata/pictures/removals',
+            { scan_folder: 'Main', paths: ['a.mp3'], type: 'Front Cover', slot: 'folder' },
+            expect.objectContaining({ idempotent: true })
+        )
+    })
+
+    it('applyPicture stays unmarked (it re-uploads the image)', async () => {
+        post.mockResolvedValue({ data: { ok: true } })
+        await Metadata.applyPicture(new FormData())
+        expect(post.mock.calls[0][2]).not.toHaveProperty('idempotent')
+    })
 })
 
 describe('Metadata API — searchFolders', () => {

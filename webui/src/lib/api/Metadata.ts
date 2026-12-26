@@ -241,11 +241,16 @@ export async function deletePicture(
     type: string,
     slot: PictureSlot
 ): Promise<DeletePictureResult> {
-    const { data } = await apiClient.post<DeletePictureResult>('/metadata/pictures/removals', {
-        scan_folder: scanFolder,
-        paths,
-        type,
-        slot
-    })
+    const { data } = await apiClient.post<DeletePictureResult>(
+        '/metadata/pictures/removals',
+        {
+            scan_folder: scanFolder,
+            paths,
+            type,
+            slot
+        },
+        // A repeated removal is harmless: the server ignores a missing file.
+        { idempotent: true }
+    )
     return data
 }

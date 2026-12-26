@@ -13,7 +13,8 @@ import { applyArtistImage, deleteArtistImage, reindexTracks } from '@/lib/api/Me
 import { albumKey, dirOf } from '@/lib/albumIdentity'
 import { apiErrorMessage } from '@/lib/apiError'
 import { DEFAULT_LIMITS, type EditorLimits } from '@/lib/editorLimits'
-import { chunkPaths } from '@/lib/pathChunks'
+import { pictureTypeLabel } from '@/lib/pictureTypes'
+import { chunkByFolder, chunkPaths } from '@/lib/pathChunks'
 import { emptyReport, hasWriteProblem, isIdentityPatch, type SaveReport } from '@/lib/saveReport'
 import type {
     ArtistCredit,
@@ -724,10 +725,13 @@ export function useEditSession(
         // Whether any op reached disk. save() owns the one post-write cache
         // invalidation, so each step reports whether it wrote.
         wrote: boolean
+        // One sentence per op that failed, for the save report.
+        errors: string[]
     }
 
     // savePictures persists all staged picture ops. ok is false to abort the
-    // save on the first failure (the mutations show their own error toasts).
+    // save on the first failure; the failure goes into `errors` (the quiet
+    // mutations toast nothing).
     // A failed re-index is not a write failure — the image is on disk — so it
     // does not abort; its execution id is collected instead and polled once by
     // save() alongside every other write's, at the end of the batch. The
@@ -739,52 +743,70 @@ export function useEditSession(
     async function savePictures(): Promise<SavePicturesOutcome> {
         const folder = scanFolder()
         if (folder === null) {
-            return { ok: pictures.value.size === 0, executionIds: [], notQueued: 0, wrote: false }
+            return {
+                ok: pictures.value.size === 0,
+                executionIds: [],
+                notQueued: 0,
+                wrote: false,
+                errors: []
+            }
         }
         let wrote = false
         let notQueued = 0
         const executionIds: string[] = []
+        const writeSize = limits().write_paths
+        const errors: string[] = []
         for (const [key, entry] of pictures.value) {
             for (const [type, slots] of entry.ops) {
                 for (const [slot, op] of [...slots]) {
-                    try {
-                        let out: { reindex?: ReindexRef; reindex_failed?: boolean } | undefined
-                        if (op.kind === 'set') {
-                            const form = new FormData()
-                            form.append('scan_folder', folder)
-                            form.append('slot', slot)
-                            form.append('type', type)
-                            for (const p of op.paths) form.append('paths', p)
-                            if (op.file) form.append('image', op.file)
-                            else if (op.imageUrl) form.append('image_url', op.imageUrl)
-                            out = await applyPictureMutation.mutateAsync(form)
-                        } else {
-                            out = await deletePictureMutation.mutateAsync({
-                                scanFolder: folder,
-                                type,
-                                slot,
-                                // Both slots need the staged files: embedded
-                                // removal applies to them directly, and a folder
-                                // removal needs them to reach every directory the
-                                // album spans.
-                                paths: op.paths
-                            })
+                    // One request per chunk of whole disc folders. A written
+                    // chunk leaves the op, so a failed save keeps only what is
+                    // still unwritten and a retry does not redo the rest.
+                    for (const chunk of chunkByFolder(op.paths, writeSize)) {
+                        try {
+                            let out: { reindex?: ReindexRef; reindex_failed?: boolean } | undefined
+                            if (op.kind === 'set') {
+                                const form = new FormData()
+                                form.append('scan_folder', folder)
+                                form.append('slot', slot)
+                                form.append('type', type)
+                                for (const p of chunk) form.append('paths', p)
+                                if (op.file) form.append('image', op.file)
+                                else if (op.imageUrl) form.append('image_url', op.imageUrl)
+                                out = await applyPictureMutation.mutateAsync(form)
+                            } else {
+                                out = await deletePictureMutation.mutateAsync({
+                                    scanFolder: folder,
+                                    type,
+                                    slot,
+                                    // Both slots need the staged files: embedded
+                                    // removal applies to them directly, and a
+                                    // folder removal needs them to reach every
+                                    // directory the album spans.
+                                    paths: chunk
+                                })
+                            }
+                            if (out?.reindex) executionIds.push(out.reindex.execution_id)
+                            if (out?.reindex_failed) notQueued++
+                            const written = new Set(chunk)
+                            op.paths = op.paths.filter((p) => !written.has(p))
+                            wrote = true
+                        } catch (err) {
+                            errors.push(
+                                `${pictureTypeLabel(type)} (${slot}) was not saved: ${apiErrorMessage(err)}`
+                            )
+                            if (wrote) picturesSavedAt.value = Date.now()
+                            return { ok: false, executionIds, notQueued, wrote, errors }
                         }
-                        if (out?.reindex) executionIds.push(out.reindex.execution_id)
-                        if (out?.reindex_failed) notQueued++
-                        releaseOpPreview(op)
-                        slots.delete(slot)
-                        wrote = true
-                    } catch {
-                        if (wrote) picturesSavedAt.value = Date.now()
-                        return { ok: false, executionIds, notQueued, wrote }
                     }
+                    releaseOpPreview(op)
+                    slots.delete(slot)
                 }
             }
             prunePictureEntry(key)
         }
         if (wrote) picturesSavedAt.value = Date.now()
-        return { ok: true, executionIds, notQueued, wrote }
+        return { ok: true, executionIds, notQueued, wrote, errors }
     }
 
     // saveArtistImages persists staged artist-folder image ops (writes and
@@ -797,7 +819,13 @@ export function useEditSession(
     async function saveArtistImages(): Promise<SavePicturesOutcome> {
         const folder = scanFolder()
         if (folder === null) {
-            return { ok: artistImages.value.size === 0, executionIds: [], notQueued: 0, wrote: false }
+            return {
+                ok: artistImages.value.size === 0,
+                executionIds: [],
+                notQueued: 0,
+                wrote: false,
+                errors: []
+            }
         }
         let wrote = false
         let notQueued = 0
@@ -824,23 +852,22 @@ export function useEditSession(
                 artistImages.value.delete(folderPath)
                 wrote = true
             } catch (err) {
-                // The artist-image APIs are called raw (unlike the picture
-                // mutations, which toast on their own onError), so surface the
-                // failure here — otherwise the save aborts silently with a
-                // green-looking UI, dropping the staged image and the pending
-                // track patches without a word.
-                toast.add({
-                    severity: 'error',
-                    summary: 'Failed to save artist image',
-                    detail: apiErrorMessage(err),
-                    life: 8000
-                })
+                // The failure goes into the save report, which stays on screen
+                // until dismissed; the staged image stays for a retry.
                 if (wrote) picturesSavedAt.value = Date.now()
-                return { ok: false, executionIds, notQueued, wrote }
+                return {
+                    ok: false,
+                    executionIds,
+                    notQueued,
+                    wrote,
+                    errors: [
+                        `Artist image for ${folderPath} was not saved: ${apiErrorMessage(err)}`
+                    ]
+                }
             }
         }
         if (wrote) picturesSavedAt.value = Date.now()
-        return { ok: true, executionIds, notQueued, wrote }
+        return { ok: true, executionIds, notQueued, wrote, errors: [] }
     }
 
     // unconfirmedCount is how many writes the index is not confirmed to have
@@ -874,11 +901,16 @@ export function useEditSession(
     }
 
     // finishAbortedSave settles a save that stopped before its tag writes:
-    // polls what the images already queued, then records the report. The picture
-    // mutations toast their own errors; the report carries the skipped edits.
-    async function finishAbortedSave(executionIds: string[], notQueued: number) {
+    // polls what the images already queued, then records the report: the image
+    // error and the skipped tag edits.
+    async function finishAbortedSave(
+        executionIds: string[],
+        notQueued: number,
+        errors: string[]
+    ) {
         const result = await pollReindex(executionIds, { signal: saveAbort.signal })
         const report = emptyReport()
+        report.pictureErrors = errors
         report.skippedTagTracks = skippedTagTrackCount()
         report.indexUnconfirmed = unconfirmedCount(result, notQueued)
         lastReport.value = report
@@ -911,7 +943,7 @@ export function useEditSession(
                 // The images collected so far are on disk regardless of the
                 // abort; settle their re-index before reporting so the warning
                 // (if any) reflects a terminal status, not a job still running.
-                await finishAbortedSave(executionIds, notQueued)
+                await finishAbortedSave(executionIds, notQueued, pics.errors)
                 return
             }
 
@@ -920,7 +952,7 @@ export function useEditSession(
             executionIds.push(...arts.executionIds)
             notQueued += arts.notQueued
             if (!arts.ok) {
-                await finishAbortedSave(executionIds, notQueued)
+                await finishAbortedSave(executionIds, notQueued, arts.errors)
                 return
             }
 

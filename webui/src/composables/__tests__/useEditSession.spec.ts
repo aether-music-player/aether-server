@@ -997,11 +997,11 @@ describe('picture staging', () => {
         ])
         await session.save()
         expect(pollReindexSpy).toHaveBeenCalledWith(['del-1'], { signal: expect.any(AbortSignal) })
-        expect(reindexWarnings()).toEqual([
-            expect.objectContaining({
-                detail: 'The re-index did not confirm completion for 1 item; if the change does not appear, a full scan will fix it.'
-            })
-        ])
+        // The picture failure is a write problem, so the report carries both
+        // it and the unconfirmed index; no separate index toast.
+        expect(session.lastReport.value?.pictureErrors).toHaveLength(1)
+        expect(session.lastReport.value?.indexUnconfirmed).toBe(1)
+        expect(reindexWarnings()).toEqual([])
     })
 
     it('stays silent when every collected write re-indexed cleanly', async () => {
@@ -1011,6 +1011,74 @@ describe('picture staging', () => {
         await session.save()
         expect(pollReindexSpy).toHaveBeenCalledWith(['del-1'], { signal: expect.any(AbortSignal) })
         expect(reindexWarnings()).toEqual([])
+    })
+
+    describe('batched picture writes', () => {
+        const cd1 = ['CD1/1.mp3', 'CD1/2.mp3', 'CD1/3.mp3']
+        const cd2 = ['CD2/1.mp3', 'CD2/2.mp3', 'CD2/3.mp3']
+        const discTracks = [...cd1, ...cd2].map((path) => mkTrack({ path }))
+        const key = albumKey(discTracks[0])
+        const cap = (n: number): EditorLimits => ({ ...DEFAULT_LIMITS, write_paths: n })
+
+        it('save posts one form per folder chunk for a set op', async () => {
+            const session = mkSession(discTracks, 'Main', cap(4))
+            session.stagePictureSet(key, 'Front Cover', 'folder', { file: null, imageUrl: 'u' }, [
+                ...cd1,
+                ...cd2
+            ])
+            await session.save()
+            expect(applyPictureSpy).toHaveBeenCalledTimes(2)
+            const forms = applyPictureSpy.mock.calls.map((c) => c[0] as FormData)
+            expect(forms[0].getAll('paths')).toEqual(cd1)
+            expect(forms[1].getAll('paths')).toEqual(cd2)
+            for (const f of forms) {
+                expect(f.get('type')).toBe('Front Cover')
+                expect(f.get('slot')).toBe('folder')
+                expect(f.get('image_url')).toBe('u')
+            }
+            expect(session.hasStagedChanges.value).toBe(false)
+        })
+
+        it('save sends one removal per folder chunk', async () => {
+            const session = mkSession(discTracks, 'Main', cap(4))
+            session.stagePictureRemoval(key, 'Front Cover', 'folder', [...cd1, ...cd2])
+            await session.save()
+            expect(deletePictureSpy).toHaveBeenCalledTimes(2)
+            expect(deletePictureSpy.mock.calls[0][0].paths).toEqual(cd1)
+            expect(deletePictureSpy.mock.calls[1][0].paths).toEqual(cd2)
+        })
+
+        it('a folder removal split across two chunks succeeds twice', async () => {
+            const session = mkSession(discTracks, 'Main', cap(2))
+            session.stagePictureRemoval(key, 'Front Cover', 'folder', cd1)
+            await session.save()
+            expect(deletePictureSpy).toHaveBeenCalledTimes(2)
+            expect(deletePictureSpy.mock.calls[0][0].paths).toEqual(cd1.slice(0, 2))
+            expect(deletePictureSpy.mock.calls[1][0].paths).toEqual(cd1.slice(2))
+            expect(session.getPictureOp(key, 'Front Cover', 'folder')).toBeUndefined()
+            expect(session.hasStagedChanges.value).toBe(false)
+        })
+
+        it('a failed picture chunk shrinks the op to the unwritten paths', async () => {
+            const session = mkSession(discTracks, 'Main', cap(4))
+            applyPictureSpy
+                .mockResolvedValueOnce({ ok: true })
+                .mockRejectedValueOnce(new Error('disk full'))
+            session.stagePictureSet(key, 'Back Cover', 'folder', { file: null, imageUrl: 'u' }, [
+                ...cd1,
+                ...cd2
+            ])
+            session.stageField(['CD1/1.mp3'], 'title', 'New')
+            await session.save()
+            const op = session.getPictureOp(key, 'Back Cover', 'folder')
+            expect(op?.paths).toEqual(cd2)
+            const report = session.lastReport.value
+            expect(report?.pictureErrors).toHaveLength(1)
+            expect(report?.pictureErrors[0]).toContain('Back cover')
+            expect(report?.pictureErrors[0]).toContain('disk full')
+            expect(report?.skippedTagTracks).toBe(1)
+            expect(toastAddSpy).not.toHaveBeenCalled()
+        })
     })
 
     it('aborts the save on the first failure, keeping the failed op staged', async () => {
@@ -1634,19 +1702,22 @@ describe('useEditSession artist image', () => {
         )
     })
 
-    it('surfaces an error toast when an artist-image write fails', async () => {
+    it('an artist-image write failure goes into the report', async () => {
         const session = mkSession()
-        // Unlike the picture path (whose mutations toast on error), the artist
-        // APIs are called raw — a failed write must not vanish silently while
-        // the rest of the save is aborted.
         applyArtistImageSpy.mockReset()
         applyArtistImageSpy.mockRejectedValue(new Error('write failed'))
         session.stageArtistImageSet(FOLDER, { file: null, mbid: 'mb', url: 'http://p/x.jpg' })
         await session.save()
+        expect(session.lastReport.value?.pictureErrors).toHaveLength(1)
+        expect(session.lastReport.value?.pictureErrors[0]).toContain(
+            `Artist image for ${FOLDER} was not saved`
+        )
+        expect(session.lastReport.value?.pictureErrors[0]).toContain('write failed')
+        expect(session.getArtistImageOp(FOLDER)).toBeDefined()
         const errorToasts = toastAddSpy.mock.calls
             .map((c) => c[0] as { severity?: string })
             .filter((tst) => tst.severity === 'error')
-        expect(errorToasts.length).toBeGreaterThan(0)
+        expect(errorToasts).toEqual([])
     })
 
     it('discardArtistImageOp clears it and revokes a file preview', () => {
