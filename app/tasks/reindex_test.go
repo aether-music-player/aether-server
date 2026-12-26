@@ -13,6 +13,7 @@ import (
 	"github.com/aether-music-player/aether-server/internal/scanner"
 	"github.com/aether-music-player/aether-server/internal/store"
 	"github.com/aether-music-player/aether-server/internal/tags"
+	"github.com/google/uuid"
 )
 
 func TestNewReindexTaskFnIndexesPaths(t *testing.T) {
@@ -22,7 +23,7 @@ func TestNewReindexTaskFnIndexesPaths(t *testing.T) {
 	// internal/scanner/*_test.go.)
 	cfg, store, reader, folder, audioPath := setupReindexFixture(t)
 
-	fn := NewReindexTaskFn(cfg, store, reader)
+	fn := NewReindexTaskFn(cfg, store, reader, nil)
 	if err := fn(context.Background(), slog.Default(), ReindexParams{ScanFolder: folder, Paths: []string{audioPath}}); err != nil {
 		t.Fatalf("reindex fn: %v", err)
 	}
@@ -74,4 +75,90 @@ func countTracks(t *testing.T, s *store.Store, scanFolder string) int {
 	var n int64
 	s.DB().Model(&model.Track{}).Where("scan_folder = ?", scanFolder).Count(&n)
 	return int(n)
+}
+
+// copyFixtureNextTo copies an existing fixture file to a sibling named name.
+func copyFixtureNextTo(t *testing.T, src, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(filepath.Dir(src), name)
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
+func TestReindexTaskIndexesMergedPaths(t *testing.T) {
+	cfg, st, reader, folder, a := setupReindexFixture(t)
+	b := copyFixtureNextTo(t, a, "song2.flac")
+
+	var captured []ReindexParams
+	batcher := NewReindexBatcher(
+		func(p ReindexParams) (uuid.UUID, error) {
+			captured = append(captured, p)
+			return uuid.New(), nil
+		},
+		func(uuid.UUID) ReindexJobState { return ReindexJobWaiting },
+	)
+	if _, err := batcher.Add(folder, []string{a}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := batcher.Add(folder, []string{b}); err != nil {
+		t.Fatal(err)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("want one enqueued job, got %d", len(captured))
+	}
+
+	fn := NewReindexTaskFn(cfg, st, reader, batcher)
+	if err := fn(context.Background(), slog.Default(), captured[0]); err != nil {
+		t.Fatalf("reindex fn: %v", err)
+	}
+	if n := countTracks(t, st, folder); n != 2 {
+		t.Fatalf("merged paths not indexed: got %d tracks, want 2", n)
+	}
+}
+
+func TestReindexTaskFallsBackToParamsPaths(t *testing.T) {
+	cfg, st, reader, folder, a := setupReindexFixture(t)
+	copyFixtureNextTo(t, a, "song2.flac")
+
+	batcher := NewReindexBatcher(
+		func(ReindexParams) (uuid.UUID, error) { return uuid.New(), nil },
+		func(uuid.UUID) ReindexJobState { return ReindexJobWaiting },
+	)
+	fn := NewReindexTaskFn(cfg, st, reader, batcher)
+	if err := fn(context.Background(), slog.Default(), ReindexParams{ScanFolder: folder, Paths: []string{a}, Batch: "lost"}); err != nil {
+		t.Fatalf("reindex fn: %v", err)
+	}
+	if n := countTracks(t, st, folder); n != 1 {
+		t.Fatalf("got %d tracks, want 1", n)
+	}
+}
+
+func TestReindexJobStateFromStatus(t *testing.T) {
+	cases := []struct {
+		status string
+		found  bool
+		want   ReindexJobState
+	}{
+		{"waiting", true, ReindexJobWaiting},
+		{"running", true, ReindexJobRunning},
+		{"complete", true, ReindexJobGone},
+		{"failed", true, ReindexJobGone},
+		{"panicked", true, ReindexJobGone},
+		{"canceled", true, ReindexJobGone},
+		{"cancel_error", true, ReindexJobGone},
+		{"unknown", true, ReindexJobGone},
+		{"", false, ReindexJobGone},
+		{"waiting", false, ReindexJobGone},
+	}
+	for _, c := range cases {
+		if got := reindexJobStateFromStatus(c.status, c.found); got != c.want {
+			t.Errorf("status %q found=%v: got %v, want %v", c.status, c.found, got, c.want)
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/google/uuid"
 )
 
@@ -18,6 +19,38 @@ const (
 	// ReindexJobGone means the job is no longer known: finished, failed or cancelled.
 	ReindexJobGone
 )
+
+// reindexJobStateFromStatus maps a taskrunner status to a ReindexJobState.
+// Anything but waiting or running, and any id the runner no longer lists, is
+// Gone: a vanished job must never read as mergeable.
+func reindexJobStateFromStatus(status string, found bool) ReindexJobState {
+	if !found {
+		return ReindexJobGone
+	}
+	switch status {
+	case "waiting":
+		return ReindexJobWaiting
+	case "running":
+		return ReindexJobRunning
+	default:
+		return ReindexJobGone
+	}
+}
+
+// NewRunnerReindexBatcher builds the ReindexBatcher over the task runner's
+// reindex task: jobs are enqueued with taskrunner.Enqueue and their state is
+// read back from the runner's list.
+func NewRunnerReindexBatcher(r *taskrunner.Runner) *ReindexBatcher {
+	return NewReindexBatcher(
+		func(p ReindexParams) (uuid.UUID, error) {
+			id, _, err := taskrunner.Enqueue[ReindexParams](r, ReindexTaskName, p)
+			return id, err
+		},
+		func(id uuid.UUID) ReindexJobState {
+			return reindexJobStateFromStatus(r.TaskStatus(id))
+		},
+	)
+}
 
 // pendingBatch is the paths owed to one enqueued reindex job.
 type pendingBatch struct {

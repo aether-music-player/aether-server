@@ -71,7 +71,7 @@ func TestNewReindexTaskFnReportsUnsaveableTracks(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	fn := NewReindexTaskFn(cfg, st, reader)
+	fn := NewReindexTaskFn(cfg, st, reader, nil)
 	if err := fn(context.Background(), log, ReindexParams{ScanFolder: folder, Paths: []string{audioPath}}); err != nil {
 		t.Fatalf("an unsaveable track must not fail the reindex job: %v", err)
 	}
