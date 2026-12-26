@@ -40,7 +40,8 @@ const mkAlbumResponse = (album: string): IdentifyAlbumResponse => ({
             tracks: []
         }
     ],
-    errors: []
+    errors: [],
+    missing: []
 })
 
 beforeEach(() => {

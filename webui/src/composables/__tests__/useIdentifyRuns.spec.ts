@@ -89,7 +89,8 @@ const mkAlbumResponse = (album: string): IdentifyAlbumResponse => ({
             tracks: []
         }
     ],
-    errors: [{ path: 'c.mp3', error: 'could not be read' }]
+    errors: [{ path: 'c.mp3', error: 'could not be read' }],
+    missing: []
 })
 
 // The body the spies were called with, so a test can assert which paths were

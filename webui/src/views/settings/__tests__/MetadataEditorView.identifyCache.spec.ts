@@ -92,7 +92,8 @@ const albumResponse: IdentifyAlbumResponse = {
             tracks: []
         }
     ],
-    errors: []
+    errors: [],
+    missing: []
 }
 
 const tracks = [mkTrack('a.mp3'), mkTrack('b.mp3')]

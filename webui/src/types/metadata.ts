@@ -136,6 +136,13 @@ export interface MetadataCapabilities {
     // Only sent when identify is false; shown to the user on the disabled
     // Identify button so a missing server dependency is discoverable.
     identify_unavailable_reason?: string
+    // Per-request path caps the server enforces. Optional: an older server does
+    // not send them, and the SPA then falls back to its defaults.
+    limits?: {
+        read_paths: number
+        write_paths: number
+        identify_paths: number
+    }
 }
 
 // One release (album) an identified recording appears on. track_number /
@@ -162,6 +169,9 @@ export interface IdentifyTrackResult {
     path: string
     candidates: IdentifyCandidate[]
     error?: string
+    // Which stage failed when `error` is set: fingerprinting, the MusicBrainz
+    // lookup, or the path check.
+    error_kind?: 'fingerprint' | 'lookup' | 'path'
 }
 
 // One confirmed identify pick from the review dialog: the accepted candidate
@@ -248,6 +258,9 @@ export interface IdentifyAlbumResponse {
     // reached the resolver but could not be fingerprinted or looked up. `error`
     // is a short user-facing reason, never a raw server error.
     errors: { path: string; error: string }[]
+    // Requested paths that matched no file in the library, so nothing was
+    // identified for them. Always present (empty when none).
+    missing: string[]
 }
 
 // One song's confirmed placement from the album dialog: the album the user
