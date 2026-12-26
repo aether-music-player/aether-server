@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
@@ -130,23 +131,32 @@ func (h *IdentifyHandler) identify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fingerprint + lookup sequentially: fpcalc is CPU-bound and the AcoustID
-	// client is rate-limited, so parallelism buys nothing here. Per-path errors
-	// are reported per row, not as a request failure.
-	results := make([]identifyResultDTO, 0, len(body.Paths))
-	for _, p := range body.Paths {
+	// One goroutine per path (at most maxIdentifyPaths). That is safe for the
+	// server: the fpcalc client holds a server-wide slot limit
+	// (Identify.FingerprintWorkers) that bounds the CPU-bound runs, and the
+	// AcoustID client rate-limits lookups. Each goroutine writes only its own
+	// index, so results keep the request order. Per-path errors are reported
+	// per row, not as a request failure.
+	results := make([]identifyResultDTO, len(body.Paths))
+	var wg sync.WaitGroup
+	for i, p := range body.Paths {
 		abs, rerr := metadataedit.ResolveInRoot(folder.Path, p)
 		if rerr != nil {
-			results = append(results, identifyResultDTO{Path: p, Candidates: []identifyCandidateDTO{}, Error: rerr.Error()})
+			results[i] = identifyResultDTO{Path: p, Candidates: []identifyCandidateDTO{}, Error: rerr.Error()}
 			continue
 		}
-		recs, ierr := h.Identifier.IdentifyFile(r.Context(), abs)
-		if ierr != nil {
-			results = append(results, identifyResultDTO{Path: p, Candidates: []identifyCandidateDTO{}, Error: ierr.Error()})
-			continue
-		}
-		results = append(results, identifyResultDTO{Path: p, Candidates: toCandidateDTOs(recs)})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			recs, ierr := h.Identifier.IdentifyFile(r.Context(), abs)
+			if ierr != nil {
+				results[i] = identifyResultDTO{Path: p, Candidates: []identifyCandidateDTO{}, Error: ierr.Error()}
+				return
+			}
+			results[i] = identifyResultDTO{Path: p, Candidates: toCandidateDTOs(recs)}
+		}()
 	}
+	wg.Wait()
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 

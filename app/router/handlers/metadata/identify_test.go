@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	metaHandler "github.com/aether-music-player/aether-server/app/router/handlers/metadata"
 	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
@@ -227,6 +230,100 @@ func TestIdentify_ReturnsCandidatesPerPath(t *testing.T) {
 	}
 	if len(c[0].Releases) != 1 || c[0].Releases[0].Album != "Album" || c[0].Releases[0].Year != 2001 {
 		t.Fatalf("unexpected releases: %s", w.Body.String())
+	}
+}
+
+type funcIdentifier func(ctx context.Context, path string) ([]acoustid.Recording, error)
+
+func (f funcIdentifier) IdentifyFile(ctx context.Context, path string) ([]acoustid.Recording, error) {
+	return f(ctx, path)
+}
+
+func writeTracks(t *testing.T, root string, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(root, n), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type identifyResultsBody struct {
+	Results []struct {
+		Path  string `json:"path"`
+		Error string `json:"error"`
+	} `json:"results"`
+}
+
+func TestIdentify_RunsPathsConcurrently(t *testing.T) {
+	root := t.TempDir()
+	writeTracks(t, root, "a.mp3", "b.mp3", "c.mp3")
+	var mu sync.Mutex
+	inFlight := 0
+	allIn := make(chan struct{})
+	ident := funcIdentifier(func(context.Context, string) ([]acoustid.Recording, error) {
+		mu.Lock()
+		inFlight++
+		if inFlight == 3 {
+			close(allIn)
+		}
+		mu.Unlock()
+		select {
+		case <-allIn:
+			return nil, nil
+		case <-time.After(time.Second):
+			return nil, errors.New("calls did not overlap")
+		}
+	})
+	r, folder := newIdentifyHandler(t, root, ident)
+
+	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{"a.mp3", "b.mp3", "c.mp3"}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body identifyResultsBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Results) != 3 {
+		t.Fatalf("expected 3 results, got %s", w.Body.String())
+	}
+	for _, res := range body.Results {
+		if res.Error != "" {
+			t.Fatalf("path %s: %s", res.Path, res.Error)
+		}
+	}
+}
+
+func TestIdentify_KeepsRequestOrder(t *testing.T) {
+	root := t.TempDir()
+	writeTracks(t, root, "a.mp3", "b.mp3", "c.mp3")
+	delays := map[string]time.Duration{"a.mp3": 150 * time.Millisecond, "b.mp3": 75 * time.Millisecond}
+	ident := funcIdentifier(func(_ context.Context, p string) ([]acoustid.Recording, error) {
+		time.Sleep(delays[filepath.Base(p)])
+		return nil, nil
+	})
+	r, folder := newIdentifyHandler(t, root, ident)
+	paths := []string{"a.mp3", "b.mp3", "../bad.mp3", "c.mp3"}
+
+	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body identifyResultsBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Results) != len(paths) {
+		t.Fatalf("expected %d results, got %s", len(paths), w.Body.String())
+	}
+	for i, p := range paths {
+		if body.Results[i].Path != p {
+			t.Fatalf("results[%d].path = %q, want %q", i, body.Results[i].Path, p)
+		}
+	}
+	if body.Results[2].Error == "" {
+		t.Fatalf("expected the traversal path to carry an error: %s", w.Body.String())
 	}
 }
 
