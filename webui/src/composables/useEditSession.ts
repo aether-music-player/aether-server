@@ -12,6 +12,10 @@ import { pollReindex } from '@/composables/useReindexPolling'
 import { applyArtistImage, deleteArtistImage, reindexTracks } from '@/lib/api/Metadata'
 import { albumKey, dirOf } from '@/lib/albumIdentity'
 import { apiErrorMessage } from '@/lib/apiError'
+import { DEFAULT_LIMITS, type EditorLimits } from '@/lib/editorLimits'
+import { pictureTypeLabel } from '@/lib/pictureTypes'
+import { chunkByFolder, chunkPaths } from '@/lib/pathChunks'
+import { emptyReport, hasWriteProblem, isIdentityPatch, type SaveReport } from '@/lib/saveReport'
 import type {
     ArtistCredit,
     IdentifyCandidate,
@@ -340,12 +344,25 @@ export type ArtistImageOp =
 
 export type EditSession = ReturnType<typeof useEditSession>
 
+// isRefusal reports whether the server answered a request with a 4xx: its
+// final word, so nothing of the request was written. Anything else that
+// rejects (no answer, a 5xx) leaves the outcome unknown.
+function isRefusal(err: unknown): boolean {
+    if (typeof err !== 'object' || err === null) return false
+    const status = (err as { response?: { status?: unknown } }).response?.status
+    return typeof status === 'number' && status >= 400 && status < 500
+}
+
 /**
  * useEditSession holds one folder-scoped editing session: per-track staged
  * field overlays plus per-album staged cover changes, none persisted until
  * save(). Instantiate once in the metadata editor view.
  */
-export function useEditSession(tracks: () => Track[] | undefined, scanFolder: () => string | null) {
+export function useEditSession(
+    tracks: () => Track[] | undefined,
+    scanFolder: () => string | null,
+    limits: () => EditorLimits = () => DEFAULT_LIMITS
+) {
     const qc = useQueryClient()
     const toast = useToast()
     // The session drives many picture ops per save and owns the aggregate
@@ -363,6 +380,13 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
     // folder; independent of album identity (an artist folder holds many albums).
     const artistImages = ref(new Map<string, ArtistImageOp>())
     const isSaving = ref(false)
+    // What the last save did and did not write; shown until dismissed.
+    const lastReport = ref<SaveReport | null>(null)
+    // Tag paths sent so far / to send, while a save writes its batches.
+    const saveProgress = ref<{ done: number; total: number } | null>(null)
+    function dismissReport() {
+        lastReport.value = null
+    }
     // Bumped when a save wrote picture changes, so thumbnails cache-bust.
     const picturesSavedAt = ref(0)
 
@@ -700,9 +724,6 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
 
     // ----- Save -----
 
-    // The server accepts at most this many paths per reindex request.
-    const REINDEX_CHUNK = 50
-
     // One savePictures run: whether every staged op was written, plus every
     // reindex job any of them enqueued (save() polls them all in one batch).
     interface SavePicturesOutcome {
@@ -713,10 +734,13 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
         // Whether any op reached disk. save() owns the one post-write cache
         // invalidation, so each step reports whether it wrote.
         wrote: boolean
+        // One sentence per op that failed, for the save report.
+        errors: string[]
     }
 
     // savePictures persists all staged picture ops. ok is false to abort the
-    // save on the first failure (the mutations show their own error toasts).
+    // save on the first failure; the failure goes into `errors` (the quiet
+    // mutations toast nothing).
     // A failed re-index is not a write failure — the image is on disk — so it
     // does not abort; its execution id is collected instead and polled once by
     // save() alongside every other write's, at the end of the batch. The
@@ -728,52 +752,70 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
     async function savePictures(): Promise<SavePicturesOutcome> {
         const folder = scanFolder()
         if (folder === null) {
-            return { ok: pictures.value.size === 0, executionIds: [], notQueued: 0, wrote: false }
+            return {
+                ok: pictures.value.size === 0,
+                executionIds: [],
+                notQueued: 0,
+                wrote: false,
+                errors: []
+            }
         }
         let wrote = false
         let notQueued = 0
         const executionIds: string[] = []
+        const writeSize = limits().write_paths
+        const errors: string[] = []
         for (const [key, entry] of pictures.value) {
             for (const [type, slots] of entry.ops) {
                 for (const [slot, op] of [...slots]) {
-                    try {
-                        let out: { reindex?: ReindexRef; reindex_failed?: boolean } | undefined
-                        if (op.kind === 'set') {
-                            const form = new FormData()
-                            form.append('scan_folder', folder)
-                            form.append('slot', slot)
-                            form.append('type', type)
-                            for (const p of op.paths) form.append('paths', p)
-                            if (op.file) form.append('image', op.file)
-                            else if (op.imageUrl) form.append('image_url', op.imageUrl)
-                            out = await applyPictureMutation.mutateAsync(form)
-                        } else {
-                            out = await deletePictureMutation.mutateAsync({
-                                scanFolder: folder,
-                                type,
-                                slot,
-                                // Both slots need the staged files: embedded
-                                // removal applies to them directly, and a folder
-                                // removal needs them to reach every directory the
-                                // album spans.
-                                paths: op.paths
-                            })
+                    // One request per chunk of whole disc folders. A written
+                    // chunk leaves the op, so a failed save keeps only what is
+                    // still unwritten and a retry does not redo the rest.
+                    for (const chunk of chunkByFolder(op.paths, writeSize)) {
+                        try {
+                            let out: { reindex?: ReindexRef; reindex_failed?: boolean } | undefined
+                            if (op.kind === 'set') {
+                                const form = new FormData()
+                                form.append('scan_folder', folder)
+                                form.append('slot', slot)
+                                form.append('type', type)
+                                for (const p of chunk) form.append('paths', p)
+                                if (op.file) form.append('image', op.file)
+                                else if (op.imageUrl) form.append('image_url', op.imageUrl)
+                                out = await applyPictureMutation.mutateAsync(form)
+                            } else {
+                                out = await deletePictureMutation.mutateAsync({
+                                    scanFolder: folder,
+                                    type,
+                                    slot,
+                                    // Both slots need the staged files: embedded
+                                    // removal applies to them directly, and a
+                                    // folder removal needs them to reach every
+                                    // directory the album spans.
+                                    paths: chunk
+                                })
+                            }
+                            if (out?.reindex) executionIds.push(out.reindex.execution_id)
+                            if (out?.reindex_failed) notQueued++
+                            const written = new Set(chunk)
+                            op.paths = op.paths.filter((p) => !written.has(p))
+                            wrote = true
+                        } catch (err) {
+                            errors.push(
+                                `${pictureTypeLabel(type)} (${slot}) was not saved: ${apiErrorMessage(err)}`
+                            )
+                            if (wrote) picturesSavedAt.value = Date.now()
+                            return { ok: false, executionIds, notQueued, wrote, errors }
                         }
-                        if (out?.reindex) executionIds.push(out.reindex.execution_id)
-                        if (out?.reindex_failed) notQueued++
-                        releaseOpPreview(op)
-                        slots.delete(slot)
-                        wrote = true
-                    } catch {
-                        if (wrote) picturesSavedAt.value = Date.now()
-                        return { ok: false, executionIds, notQueued, wrote }
                     }
+                    releaseOpPreview(op)
+                    slots.delete(slot)
                 }
             }
             prunePictureEntry(key)
         }
         if (wrote) picturesSavedAt.value = Date.now()
-        return { ok: true, executionIds, notQueued, wrote }
+        return { ok: true, executionIds, notQueued, wrote, errors }
     }
 
     // saveArtistImages persists staged artist-folder image ops (writes and
@@ -786,7 +828,13 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
     async function saveArtistImages(): Promise<SavePicturesOutcome> {
         const folder = scanFolder()
         if (folder === null) {
-            return { ok: artistImages.value.size === 0, executionIds: [], notQueued: 0, wrote: false }
+            return {
+                ok: artistImages.value.size === 0,
+                executionIds: [],
+                notQueued: 0,
+                wrote: false,
+                errors: []
+            }
         }
         let wrote = false
         let notQueued = 0
@@ -813,32 +861,36 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                 artistImages.value.delete(folderPath)
                 wrote = true
             } catch (err) {
-                // The artist-image APIs are called raw (unlike the picture
-                // mutations, which toast on their own onError), so surface the
-                // failure here — otherwise the save aborts silently with a
-                // green-looking UI, dropping the staged image and the pending
-                // track patches without a word.
-                toast.add({
-                    severity: 'error',
-                    summary: 'Failed to save artist image',
-                    detail: apiErrorMessage(err),
-                    life: 8000
-                })
+                // The failure goes into the save report, which stays on screen
+                // until dismissed; the staged image stays for a retry.
                 if (wrote) picturesSavedAt.value = Date.now()
-                return { ok: false, executionIds, notQueued, wrote }
+                return {
+                    ok: false,
+                    executionIds,
+                    notQueued,
+                    wrote,
+                    errors: [
+                        `Artist image for ${folderPath} was not saved: ${apiErrorMessage(err)}`
+                    ]
+                }
             }
         }
         if (wrote) picturesSavedAt.value = Date.now()
-        return { ok: true, executionIds, notQueued, wrote }
+        return { ok: true, executionIds, notQueued, wrote, errors: [] }
     }
 
-    // reportReindexFailure warns that some writes landed on disk but their
-    // re-index did not complete (as polled, in one batch, from every
-    // execution id the save collected — pictures, artist images and tag
-    // batches alike). notQueued counts the writes whose reindex the server could
-    // not queue at all (no execution to poll): they are unconfirmed too.
-    function reportReindexFailure(result: { failed: number; pending: number }, notQueued = 0) {
-        const unconfirmed = result.failed + result.pending + notQueued
+    // unconfirmedCount is how many writes the index is not confirmed to have
+    // caught up with: re-indexes polled (in one batch, from every execution id
+    // the save collected — pictures, artist images and tag batches alike) that
+    // failed or are still pending, plus writes whose reindex the server could
+    // not queue at all (no execution to poll).
+    function unconfirmedCount(result: { failed: number; pending: number }, notQueued = 0) {
+        return result.failed + result.pending + notQueued
+    }
+
+    // warnIndexUnconfirmed toasts that some writes landed on disk but the
+    // index is behind. Kept a toast: the data is safe, it is not a write problem.
+    function warnIndexUnconfirmed(unconfirmed: number) {
         if (unconfirmed === 0) return
         toast.add({
             severity: 'warn',
@@ -848,28 +900,37 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
         })
     }
 
-    // reportSkippedTagEdits warns, on a save that aborted because a picture or
-    // artist-image write failed, that the pending tag edits were never attempted.
-    // Without this the user sees only the picture error and the "Unsaved changes"
-    // pill, with nothing stating the staged field overlays were skipped (they
-    // stay staged — saving again retries them). Uses groupPatches, the same
-    // helper save() uses to build the tag batches, so no-op overlays don't warn.
-    function reportSkippedTagEdits() {
+    // skippedTagTrackCount counts the staged tracks whose tag edits a save that
+    // aborted on a picture or artist-image failure never attempted (they stay
+    // staged — saving again retries them). Uses groupPatches, the same helper
+    // save() uses to build the tag batches, so no-op overlays don't count.
+    function skippedTagTrackCount(): number {
         const batches = groupPatches(originals.value, overlays.value)
-        if (batches.length === 0) return
-        const tracks = new Set(batches.flatMap((b) => b.paths)).size
-        toast.add({
-            severity: 'warn',
-            summary: `Tag edits for ${tracks} track${tracks === 1 ? '' : 's'} were not saved`,
-            detail: 'The picture or artist-image save failed, so the pending tag edits were not attempted. They are still staged — save again to retry.',
-            life: 8000
-        })
+        return new Set(batches.flatMap((b) => b.paths)).size
+    }
+
+    // finishAbortedSave settles a save that stopped before its tag writes:
+    // polls what the images already queued, then records the report: the image
+    // error and the skipped tag edits.
+    async function finishAbortedSave(
+        executionIds: string[],
+        notQueued: number,
+        errors: string[]
+    ) {
+        const result = await pollReindex(executionIds, { signal: saveAbort.signal })
+        const report = emptyReport()
+        report.pictureErrors = errors
+        report.skippedTagTracks = skippedTagTrackCount()
+        report.indexUnconfirmed = unconfirmedCount(result, notQueued)
+        lastReport.value = report
+        if (!hasWriteProblem(report)) warnIndexUnconfirmed(report.indexUnconfirmed)
     }
 
     async function save() {
         const folder = scanFolder()
         if (isSaving.value || folder === null) return
         isSaving.value = true
+        lastReport.value = null
         // save() owns the single post-write cache invalidation: each write path
         // below flips this, and the finally invalidates once — instead of
         // savePictures / saveArtistImages / the tag loop each firing their own.
@@ -891,9 +952,7 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                 // The images collected so far are on disk regardless of the
                 // abort; settle their re-index before reporting so the warning
                 // (if any) reflects a terminal status, not a job still running.
-                const result = await pollReindex(executionIds, { signal: saveAbort.signal })
-                reportReindexFailure(result, notQueued)
-                reportSkippedTagEdits()
+                await finishAbortedSave(executionIds, notQueued, pics.errors)
                 return
             }
 
@@ -902,9 +961,7 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
             executionIds.push(...arts.executionIds)
             notQueued += arts.notQueued
             if (!arts.ok) {
-                const result = await pollReindex(executionIds, { signal: saveAbort.signal })
-                reportReindexFailure(result, notQueued)
-                reportSkippedTagEdits()
+                await finishAbortedSave(executionIds, notQueued, arts.errors)
                 return
             }
 
@@ -913,55 +970,113 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
                 // Overlays may exist whose patch is a no-op; nothing to write.
                 overlays.value.clear()
                 const result = await pollReindex(executionIds, { signal: saveAbort.signal })
-                reportReindexFailure(result, notQueued)
+                const noop = emptyReport()
+                noop.indexUnconfirmed = unconfirmedCount(result, notQueued)
+                lastReport.value = noop
+                warnIndexUnconfirmed(noop.indexUnconfirmed)
                 return
             }
-            const results: UpdateResult[] = []
+
+            const report = emptyReport()
+            const attempted = new Set<string>()
+            const savedPaths = new Set<string>()
+            const unknownPaths = new Set<string>()
             const writtenPaths = new Set<string>()
-            let transportError: unknown = null
-            let albumMoved: string | null = null
+            const writeSize = limits().write_paths
+            const total = new Set(batches.flatMap((b) => b.paths)).size
+            let sent = 0
+            let serverWarned = false
+            let stopped = false
+            let identityLanded = false
+            let identityMissed = false
+            saveProgress.value = { done: 0, total }
             for (const batch of batches) {
-                try {
-                    // Sequential on purpose: the server writes tags into files
-                    // and the batches may touch the same directories.
-                    const out = await updateTracksPartitioned({
-                        scan_folder: folder,
-                        paths: batch.paths,
-                        fields: batch.fields,
-                        // One reindex for the whole save, queued below.
-                        defer_reindex: true
-                    })
-                    results.push(...out.results)
-                    for (const p of out.written) writtenPaths.add(p)
-                    // A partial album-identity edit may have split the album;
-                    // keep the warning so it survives a later clean batch.
-                    if (out.warning) albumMoved = out.warning
-                } catch (err) {
-                    // A transport-level failure likely affects the remaining
-                    // batches too; stop and report what completed.
-                    // The first write of a split patch may already be on disk.
-                    if (err instanceof SplitWriteError) {
-                        for (const p of err.written) writtenPaths.add(p)
-                        transportError = err.cause
-                    } else {
-                        transportError = err
+                if (stopped) break
+                const identity = isIdentityPatch(batch.fields)
+                for (const chunk of chunkPaths(batch.paths, writeSize)) {
+                    for (const p of chunk) attempted.add(p)
+                    try {
+                        // Sequential on purpose: the server writes tags into
+                        // files and the batches may touch the same directories.
+                        const out = await updateTracksPartitioned({
+                            scan_folder: folder,
+                            paths: chunk,
+                            fields: batch.fields,
+                            // One reindex for the whole save, queued below.
+                            defer_reindex: true
+                        })
+                        for (const r of out.results) {
+                            if (r.ok) {
+                                savedPaths.add(r.path)
+                                if (identity) identityLanded = true
+                                overlays.value.delete(r.path)
+                            } else {
+                                report.failed.push({ path: r.path, error: r.error ?? '' })
+                                if (identity) identityMissed = true
+                            }
+                        }
+                        for (const p of out.written) writtenPaths.add(p)
+                        // Keep the server's split warning so it survives a
+                        // later clean chunk.
+                        if (out.warning) serverWarned = true
+                        sent += chunk.length
+                        saveProgress.value = { done: sent, total }
+                    } catch (err) {
+                        // A failed request likely affects the rest too: stop and
+                        // report what completed (the rest counts as not sent).
+                        if (identity) identityMissed = true
+                        stopped = true
+                        if (!(err instanceof SplitWriteError) && isRefusal(err)) {
+                            // The server answered and refused the request (a 4xx:
+                            // too many paths, a bad field combination, an unknown
+                            // folder): nothing of it was written, so each path
+                            // failed for that reason and needs no reindex.
+                            const reason = apiErrorMessage(err)
+                            for (const p of chunk) report.failed.push({ path: p, error: reason })
+                            break
+                        }
+                        // No answer, or a 5xx: the chunk may or may not be on
+                        // disk, so its paths are unknown.
+                        // The first write of a split patch may already be on disk.
+                        if (err instanceof SplitWriteError) {
+                            for (const p of err.written) writtenPaths.add(p)
+                            report.transportError = apiErrorMessage(err.cause)
+                        } else {
+                            report.transportError = apiErrorMessage(err)
+                        }
+                        for (const p of chunk) unknownPaths.add(p)
+                        break
                     }
-                    break
                 }
             }
-            for (const r of results) {
-                if (r.ok) overlays.value.delete(r.path)
+            // Identity batches never sent (the save stopped) missed their edit too.
+            for (const batch of batches) {
+                if (isIdentityPatch(batch.fields) && batch.paths.some((p) => !attempted.has(p))) {
+                    identityMissed = true
+                }
             }
+            // groupPatches makes one batch per distinct patch, so an identity edit
+            // combined with per-track fields is one batch per track: judge the
+            // whole save, not each batch. Some identity writes landed while
+            // others failed, are unknown or never went out: the album may split.
+            if ((identityLanded && identityMissed) || serverWarned) report.albumMaySplit = true
+            report.attempted = attempted.size
+            report.saved = savedPaths.size
+            report.unknown = [...unknownPaths]
+            // Every path sits in exactly one batch, so what was not attempted
+            // was never sent.
+            report.notSent = total - attempted.size
             // Reached only with tag batches to write; mark so the finally invalidates.
             wrote = true
 
-            // One reindex request per 50 written paths covers every tag batch,
+            // One reindex request per write-cap of paths covers every tag batch,
             // so a save cannot flood the task queue with one job per track.
             // A path nothing wrote has nothing new on disk to index; one whose
-            // first split write landed does, though its row reads failed.
-            const written = [...writtenPaths]
-            for (let i = 0; i < written.length; i += REINDEX_CHUNK) {
-                const chunk = written.slice(i, i + REINDEX_CHUNK)
+            // first split write landed does, though its row reads failed. A path
+            // whose request failed in transit may have landed, so it is
+            // reindexed too.
+            const toIndex = [...new Set([...writtenPaths, ...unknownPaths])]
+            for (const chunk of chunkPaths(toIndex, writeSize)) {
                 try {
                     const queued = await reindexTracks({ scan_folder: folder, paths: chunk })
                     executionIds.push(queued.reindex.execution_id)
@@ -976,46 +1091,25 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
             // Poll every write's reindex job in one batch — pictures, artist
             // images and tag writes alike — now that the whole save has run.
             // isSaving stays true through this await, which is the
-            // "re-indexing…" state the Save button reflects.
+            // "re-indexing…" state the Save button reflects; the chunk count is
+            // over, so the progress note drops back to "Saving and re-indexing…".
+            saveProgress.value = null
             const result = await pollReindex(executionIds, { signal: saveAbort.signal })
-            reportReindexFailure(result, notQueued)
-            if (albumMoved !== null) {
-                toast.add({
-                    severity: 'warn',
-                    summary: 'Album may have been split',
-                    detail: albumMoved,
-                    life: 10000
-                })
-            }
+            report.indexUnconfirmed = unconfirmedCount(result, notQueued)
+            lastReport.value = report
 
-            const ok = results.filter((r) => r.ok).length
-            const failed = results.length - ok
-            if (transportError !== null) {
-                const err = transportError as any
-                toast.add({
-                    severity: 'error',
-                    summary: `Failed to save metadata (${ok} track${ok === 1 ? '' : 's'} saved before the error)`,
-                    detail: apiErrorMessage(err),
-                    life: 8000
-                })
-            } else if (failed === 0) {
+            // A write problem is shown by the report (no toast); otherwise a
+            // success toast, plus the index warning when the index is behind.
+            if (!hasWriteProblem(report)) {
+                warnIndexUnconfirmed(report.indexUnconfirmed)
                 toast.add({
                     severity: 'success',
-                    summary: `${ok} of ${results.length} saved`,
+                    summary: `${report.saved} of ${report.attempted} saved`,
                     life: 3000
-                })
-            } else {
-                toast.add({
-                    severity: 'warn',
-                    summary: `${ok} of ${results.length} saved, ${failed} failed`,
-                    detail: results
-                        .filter((r) => !r.ok)
-                        .map((r) => `${r.path}: ${r.error}`)
-                        .join('\n'),
-                    life: 8000
                 })
             }
         } finally {
+            saveProgress.value = null
             if (wrote) invalidateAfterMetadataWrite(qc)
             isSaving.value = false
         }
@@ -1026,6 +1120,9 @@ export function useEditSession(tracks: () => Track[] | undefined, scanFolder: ()
         stagedPaths,
         hasStagedChanges,
         isSaving,
+        lastReport,
+        saveProgress,
+        dismissReport,
         picturesSavedAt,
         effective,
         stageField,

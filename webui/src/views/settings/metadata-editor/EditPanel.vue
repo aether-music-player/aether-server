@@ -32,6 +32,9 @@ const props = defineProps<{
     identifyUnavailableReason?: string
     isIdentifying: boolean
     isIdentifyingAlbum: boolean
+    // The most files one Identify album run may cover (the server's read cap): the
+    // album request names every file, so a bigger selection cannot be sent.
+    maxAlbumPaths: number
 }>()
 const emit = defineEmits<{
     (e: 'identify', tracks: Track[]): void
@@ -125,10 +128,12 @@ const identifyTooltip = computed(() => {
 // appears from two selected tracks up — below that, per-track Identify is
 // strictly better and this button would just be a worse duplicate.
 const showAlbumIdentify = computed(() => props.selection.length > 1)
+const albumTooBig = computed(() => identifiable.value.length > props.maxAlbumPaths)
 const albumIdentifyDisabled = computed(
     () =>
         !props.canIdentify ||
         identifiable.value.length < 2 ||
+        albumTooBig.value ||
         props.isIdentifying ||
         props.isIdentifyingAlbum
 )
@@ -141,6 +146,9 @@ const albumIdentifyTooltip = computed(() => {
     }
     if (identifiable.value.length < 2) {
         return 'At least two readable tracks are needed to identify an album'
+    }
+    if (albumTooBig.value) {
+        return `Identify album works on up to ${props.maxAlbumPaths} files at once.`
     }
     return 'Map these tracks onto a single album on MusicBrainz'
 })

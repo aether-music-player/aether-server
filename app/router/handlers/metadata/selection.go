@@ -58,13 +58,13 @@ func resolveFolderRel(folders *scanfolder.Set, r *http.Request) (folder *scanfol
 
 // checkPaths is the single owner of the paths[] bounds shared by every
 // endpoint that accepts a {scan_folder, paths[]} selection. An empty selection
-// (below minPaths) or one over maxSelectionPaths is well-formed-but-invalid
+// (below minPaths) or one over maxPaths is well-formed-but-invalid
 // input: it answers a 422 ValidationProblem itemising /paths, writes that
 // response, and returns false. A valid paths[] returns true and writes
 // nothing. minPaths is 1 for every endpoint except identify-album (2). Keeping
 // the bound here is what stops the empty-vs-over-cap status from drifting the
 // way it did when each handler hand-rolled the check.
-func checkPaths(w http.ResponseWriter, r *http.Request, paths []string, minPaths int, pw *problemjson.Writer) bool {
+func checkPaths(w http.ResponseWriter, r *http.Request, paths []string, minPaths, maxPaths int, pw *problemjson.Writer) bool {
 	if len(paths) < minPaths {
 		detail := errNoSelection.Error()
 		if minPaths > 1 {
@@ -73,7 +73,7 @@ func checkPaths(w http.ResponseWriter, r *http.Request, paths []string, minPaths
 		pw.WriteValidation(w, r, detail, problemjson.FieldError{Pointer: "/paths", Detail: detail})
 		return false
 	}
-	if len(paths) > maxSelectionPaths {
+	if len(paths) > maxPaths {
 		pw.WriteValidation(w, r, errTooManyPaths.Error(), problemjson.FieldError{Pointer: "/paths", Detail: errTooManyPaths.Error()})
 		return false
 	}
@@ -97,8 +97,8 @@ func resolveFolder(folders *scanfolder.Set, w http.ResponseWriter, r *http.Reque
 // owns every failure response and returns the resolved folder with ok=true only
 // when the caller may proceed. Every {scan_folder, paths[]} endpoint runs
 // through here so status code and error-body shape are defined in one place.
-func resolveSelection(folders *scanfolder.Set, w http.ResponseWriter, r *http.Request, name string, paths []string, minPaths int, pw *problemjson.Writer) (*scanfolder.Folder, bool) {
-	if !checkPaths(w, r, paths, minPaths, pw) {
+func resolveSelection(folders *scanfolder.Set, w http.ResponseWriter, r *http.Request, name string, paths []string, minPaths, maxPaths int, pw *problemjson.Writer) (*scanfolder.Folder, bool) {
+	if !checkPaths(w, r, paths, minPaths, maxPaths, pw) {
 		return nil, false
 	}
 	return resolveFolder(folders, w, r, name, pw)
@@ -112,14 +112,14 @@ func resolveSelection(folders *scanfolder.Set, w http.ResponseWriter, r *http.Re
 // reported through the same malformed-JSON 400 branch as any other unparseable
 // body. On any failure it has already written the response and returns
 // ok=false; callers only check ok.
-func decodeSelection(folders *scanfolder.Set, w http.ResponseWriter, r *http.Request, pw *problemjson.Writer) (*scanfolder.Folder, pictureSelection, bool) {
+func decodeSelection(folders *scanfolder.Set, w http.ResponseWriter, r *http.Request, pw *problemjson.Writer, maxPaths int) (*scanfolder.Folder, pictureSelection, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxSelectionBodyBytes)
 	var sel pictureSelection
 	if derr := json.NewDecoder(r.Body).Decode(&sel); derr != nil {
 		pw.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+derr.Error())
 		return nil, pictureSelection{}, false
 	}
-	folder, ok := resolveSelection(folders, w, r, sel.ScanFolder, sel.Paths, 1, pw)
+	folder, ok := resolveSelection(folders, w, r, sel.ScanFolder, sel.Paths, 1, maxPaths, pw)
 	if !ok {
 		return nil, pictureSelection{}, false
 	}

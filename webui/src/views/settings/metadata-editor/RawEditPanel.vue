@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import InputText from 'primevue/inputtext'
 import Textarea from 'primevue/textarea'
 import Button from 'primevue/button'
+import { apiErrorMessage } from '@/lib/apiError'
 import { useRawTags } from '@/composables/useMetadataEditor'
 import type { EditSession } from '@/composables/useEditSession'
 import type { Track } from '@/types/metadata'
@@ -232,6 +233,9 @@ function addTag() {
         <div v-if="rawQuery.isLoading.value" class="raw-loading">
             <i class="icon-spin ms-progress-activity"></i>
         </div>
+        <small v-else-if="rawQuery.isError.value" class="raw-error" data-test="raw-error">
+            {{ apiErrorMessage(rawQuery.error.value) }}
+        </small>
         <template v-else>
             <small v-for="err in readErrors" :key="err.path" class="raw-error">
                 {{ err.path }}: {{ err.error }}

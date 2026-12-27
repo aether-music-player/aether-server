@@ -3,8 +3,12 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
+	"sync"
 
+	"github.com/aether-music-player/aether-server/internal/identify"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/internal/tags"
@@ -59,7 +63,14 @@ func (h *IdentifyHandler) Routes(r *mux.Router) {
 }
 
 func (h *IdentifyHandler) capabilities(w http.ResponseWriter, _ *http.Request) {
-	body := map[string]any{"identify": h.Identifier != nil}
+	body := map[string]any{
+		"identify": h.Identifier != nil,
+		"limits": map[string]int{
+			"read_paths":     maxReadPaths,
+			"write_paths":    maxWritePaths,
+			"identify_paths": maxIdentifyPaths,
+		},
+	}
 	if h.Identifier == nil {
 		reason := h.IdentifyUnavailableReason
 		if reason == "" {
@@ -100,7 +111,19 @@ type identifyCandidateDTO struct {
 type identifyResultDTO struct {
 	Path       string                 `json:"path"`
 	Candidates []identifyCandidateDTO `json:"candidates"`
-	Error      string                 `json:"error,omitempty"`
+	// Error is one of identify's fixed sentences, never a Go error: this body is
+	// rendered verbatim and a raw error would leak server paths and fpcalc's
+	// stderr. ErrorKind says which sentence and what the user can do about it.
+	Error     string `json:"error,omitempty"`
+	ErrorKind string `json:"error_kind,omitempty"`
+}
+
+// failedRow is the result row for a path that produced no identification.
+func failedRow(path string, kind identify.Kind) identifyResultDTO {
+	return identifyResultDTO{
+		Path: path, Candidates: []identifyCandidateDTO{},
+		Error: identify.Reason(kind), ErrorKind: string(kind),
+	}
 }
 
 func (h *IdentifyHandler) identify(w http.ResponseWriter, r *http.Request) {
@@ -118,28 +141,45 @@ func (h *IdentifyHandler) identify(w http.ResponseWriter, r *http.Request) {
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
 		return
 	}
-	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, h.Problems)
+	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, maxIdentifyPaths, h.Problems)
 	if !ok {
 		return
 	}
 
-	// Fingerprint + lookup sequentially: fpcalc is CPU-bound and the AcoustID
-	// client is rate-limited, so parallelism buys nothing here. Per-path errors
-	// are reported per row, not as a request failure.
-	results := make([]identifyResultDTO, 0, len(body.Paths))
-	for _, p := range body.Paths {
+	// One goroutine per path (at most maxIdentifyPaths). That is safe for the
+	// server: the fpcalc client holds a server-wide slot limit
+	// (Identify.FingerprintWorkers) that bounds the CPU-bound runs, and the
+	// AcoustID client rate-limits lookups. Each goroutine writes only its own
+	// index, so results keep the request order. Per-path errors are reported
+	// per row, not as a request failure.
+	results := make([]identifyResultDTO, len(body.Paths))
+	var wg sync.WaitGroup
+	for i, p := range body.Paths {
 		abs, rerr := metadataedit.ResolveInRoot(folder.Path, p)
 		if rerr != nil {
-			results = append(results, identifyResultDTO{Path: p, Candidates: []identifyCandidateDTO{}, Error: rerr.Error()})
+			results[i] = failedRow(p, identify.KindPath)
 			continue
 		}
-		recs, ierr := h.Identifier.IdentifyFile(r.Context(), abs)
-		if ierr != nil {
-			results = append(results, identifyResultDTO{Path: p, Candidates: []identifyCandidateDTO{}, Error: ierr.Error()})
-			continue
-		}
-		results = append(results, identifyResultDTO{Path: p, Candidates: toCandidateDTOs(recs)})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// This goroutine runs outside net/http's per-request recover, so a
+			// panic here would crash the server. Turn it into this path's failure.
+			defer func() {
+				if v := recover(); v != nil {
+					slog.Error("identify panicked", "path", p, "panic", v, "stack", string(debug.Stack()))
+					results[i] = failedRow(p, identify.KindFingerprint)
+				}
+			}()
+			recs, ierr := h.Identifier.IdentifyFile(r.Context(), abs)
+			if ierr != nil {
+				results[i] = failedRow(p, identify.FailureKind(ierr))
+				return
+			}
+			results[i] = identifyResultDTO{Path: p, Candidates: toCandidateDTOs(recs)}
+		}()
 	}
+	wg.Wait()
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 

@@ -177,7 +177,7 @@ func runServer(configFile string) error {
 			slog.String("component", "startup"))
 	default:
 		userAgent := fmt.Sprintf("Aether/%s (https://github.com/aether-music-player/aether-server)", metainfo.Version)
-		identifier = identify.New(fpcalc.New(""), acoustid.New(acoustIDAppKey, userAgent))
+		identifier = identify.New(fpcalc.New("", cfg.Identify.FingerprintWorkers), acoustid.New(acoustIDAppKey, userAgent))
 		// One cache on the shared identifier, so the per-track and album
 		// endpoints reuse each other's fingerprint pass rather than each paying
 		// an fpcalc run plus a rate-limited AcoustID call per file.

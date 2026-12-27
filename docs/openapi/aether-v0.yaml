@@ -295,7 +295,7 @@ paths:
         the POST body, decoded the same way as the picture-selection
         endpoints: this was one of the endpoints the production 431 was
         reported against (a repeated `?paths=` query param overflowing a
-        reverse proxy's header buffer even at the pre-existing 50-path cap).
+        reverse proxy's header buffer even at a modest path count).
         A read that needs a list is a POST to a read sub-resource — not
         GET-with-body, not the (unsupported-by-tooling) IETF `QUERY` method.
         Always 200 once the selection itself is valid: a per-file read
@@ -431,8 +431,8 @@ paths:
         field combination, a scan folder that is not configured, a path
         outside the scan folder root) fails before any row is attempted and
         answers the normal `application/problem+json` 400/404 below; a `paths`
-        selection over the shared `maxSelectionPaths` cap (50, the same bound
-        the picture-selection endpoints enforce) answers 422
+        selection over the write cap (100, `limits.write_paths` in
+        `/metadata/capabilities`) answers 422
         `ValidationProblem`, itemising `/paths`. Once the request is accepted
         the response is always `200`
         — like its read-only sibling `batchReadRawTags` — whatever happened
@@ -481,7 +481,8 @@ paths:
         paths, so a save costs one background task, not one per request.
         Validation matches `updateTracks`: a path outside the scan folder
         root answers 400, an unconfigured scan folder 404, and a `paths`
-        list over `maxSelectionPaths` (50) or an empty `paths` list answers
+        list over the write cap (100, `limits.write_paths` in
+        `/metadata/capabilities`) or an empty `paths` list answers
         422 `ValidationProblem`.
       tags: [metadata-browse]
       requestBody:
@@ -538,12 +539,12 @@ paths:
       operationId: identifyTracks
       summary: Resolve a track selection to MusicBrainz recording candidates by acoustic fingerprint.
       description: >
-        Fingerprints each file (fpcalc) and looks it up against AcoustID,
-        sequentially — fingerprinting is CPU-bound and the AcoustID client
-        is rate-limited, so concurrency buys nothing. A per-file failure (an
-        unreadable file, a path outside the scan folder, an upstream lookup
-        failure) is reported on that file's own result row, verbatim, and
-        never fails the whole request; the request itself only fails
+        Fingerprints each file (fpcalc) and looks it up against AcoustID;
+        every answer is remembered in a server-side cache that
+        `identifyAlbum` resolves from. A per-file failure (an unreadable
+        file, a path outside the scan folder, an upstream lookup failure) is
+        reported on that file's own result row as a fixed sentence plus an
+        `error_kind` (never a raw error) and never fails the whole request; the request itself only fails
         validation (a bad selection) or answers 503 when no identification
         service is configured — see `getMetadataCapabilities`.
       tags: [metadata-identify]
@@ -571,17 +572,17 @@ paths:
       operationId: identifyAlbum
       summary: Map a multi-file selection onto a single best-matching MusicBrainz release.
       description: >
-        Fingerprints every file, unions every release any candidate
-        mentions into ranked options, enriches the best few (capped at 8,
+        Resolves the selection from the fingerprint cache only — it never
+        fingerprints and never calls AcoustID. Files not in the cache yet
+        are listed in `missing`: identify them through `identifyTracks`
+        (in small batches) and resolve again. From the cached answers it
+        unions every release any candidate mentions into ranked options, enriches the best few (capped at 8,
         since MusicBrainz is rate-limited) with their full tracklist, and
         places files the fingerprint missed onto the enriched tracklist by
-        duration/title/track-number hints. A partial failure (one bad file
-        among many) is never a request failure — it is reported in `errors`
-        and the option list is still built from the rest. The request
-        itself fails (429/502) only when EVERY file failed and at least one
-        failure came from the AcoustID service itself (an outage), rather
-        than from the files; it answers 503 when no album-identification
-        service is configured — see `getMetadataCapabilities`.
+        duration/title/track-number hints. A path refused before resolution is
+        reported in `errors`; the option list is still built from the rest.
+        It answers 503 when no album-identification service is configured —
+        see `getMetadataCapabilities`.
       tags: [metadata-identify]
       requestBody:
         required: true
@@ -593,7 +594,7 @@ paths:
           description: >
             Candidate releases, best first, each carrying one assignment
             per input file, plus the files this identification did not
-            cover.
+            cover and the files still to fingerprint.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/IdentifyAlbumResult' }
@@ -2611,8 +2612,12 @@ components:
           type: array
           items: { type: string }
           minItems: 1
-          maxItems: 50
-          description: Selected track paths, folder-relative.
+          description: >
+            Selected track paths, folder-relative. The cap depends on the
+            endpoint's cost class: 1000 for reads (raw-tags, inventory,
+            identify-album), 100 for removals, 25 for identify — see `limits`
+            in `/metadata/capabilities`. Over the cap answers 422,
+            itemising `/paths`.
       required: [scan_folder, paths]
 
     RawTagsRequest:
@@ -2680,8 +2685,8 @@ components:
       description: >
         multipart/form-data. Exactly one of `image`/`image_url` must be
         supplied; if both are present the uploaded file wins and `image_url`
-        is never consulted. `paths` is capped at the same `maxSelectionPaths`
-        (50) as the JSON-bodied selection endpoints — an oversized selection
+        is never consulted. `paths` is capped at the write cap (100,
+        `limits.write_paths` in `/metadata/capabilities`) — an oversized selection
         answers 422, itemising `/paths` — and the whole request is additionally
         bounded by a 12 MiB size cap.
       properties:
@@ -2690,7 +2695,7 @@ components:
           type: array
           items: { type: string }
           minItems: 1
-          maxItems: 50
+          maxItems: 100
           description: Selected track paths, folder-relative; one repeated form field per path.
         slot: { $ref: '#/components/schemas/PictureSlot' }
         type: { $ref: '#/components/schemas/PictureType' }
@@ -2910,10 +2915,10 @@ components:
           type: array
           items: { type: string }
           minItems: 1
-          maxItems: 50
+          maxItems: 100
           description: >
-            Selected track paths, folder-relative. Capped at the same
-            `maxSelectionPaths` (50) as the picture-selection endpoints — an
+            Selected track paths, folder-relative. Capped at the write cap
+            (100, `limits.write_paths` in `/metadata/capabilities`) — an
             oversized selection answers 422, itemising `/paths`.
         fields: { $ref: '#/components/schemas/UpdateTracksFields' }
         defer_reindex:
@@ -2932,10 +2937,11 @@ components:
           type: array
           items: { type: string }
           minItems: 1
-          maxItems: 50
+          maxItems: 100
           description: >
             Written track paths, folder-relative, as sent to the write
-            endpoints. Capped at `maxSelectionPaths` (50); an oversized
+            endpoints. Capped at the write cap (100, `limits.write_paths`
+            in `/metadata/capabilities`); an oversized
             list answers 422, itemising `/paths`.
       required: [scan_folder, paths]
 
@@ -2982,13 +2988,29 @@ components:
         `/metadata/identify-album`) is available on this server.
       properties:
         identify: { type: boolean }
+        limits:
+          type: object
+          description: >
+            Per-request caps on `paths[]`, by cost class. A request over its
+            cap is a `422`; clients batch larger selections.
+          properties:
+            read_paths:
+              type: integer
+              description: Tag/picture reads (raw-tags, inventory, identify-album).
+            write_paths:
+              type: integer
+              description: Writes (update tracks, reindex, picture apply, removals).
+            identify_paths:
+              type: integer
+              description: Fingerprint identification (identify).
+          required: [read_paths, write_paths, identify_paths]
         identify_unavailable_reason:
           type: string
           description: >
             Why identification is off (a missing fpcalc binary, a missing
             AcoustID key, ...) — a fixed, human-readable sentence, never a
             raw error. Present only when `identify` is `false`.
-      required: [identify]
+      required: [identify, limits]
 
     ArtistCredit:
       type: object
@@ -3051,9 +3073,19 @@ components:
           type: string
           description: >
             Set instead of (an empty) `candidates` when this file could not
-            be resolved (outside the scan folder, unreadable, or the AcoustID
-            lookup failed) — the raw error text, since this endpoint has no
-            `albumidentify`-style fixed-sentence policy.
+            be resolved. Always one of three fixed sentences, never a raw
+            error (server paths and fpcalc's stderr must not reach the
+            client): "could not be fingerprinted", "could not be looked up —
+            the identification service failed", "is outside the scan
+            folder". `error_kind` names which one.
+        error_kind:
+          type: string
+          enum: [fingerprint, lookup, path]
+          description: >
+            Present exactly when `error` is. `fingerprint`: the local
+            fingerprint step failed (retrying will not help). `lookup`: the
+            AcoustID lookup failed (worth retrying later). `path`: the path
+            resolved outside the scan folder.
       required: [path, candidates]
 
     IdentifyRequest:
@@ -3113,7 +3145,7 @@ components:
           type: string
           description: >
             Set, instead of a placement, when this file could not be
-            fingerprinted/looked up at all — one of `albumidentify`'s three
+            fingerprinted/looked up at all — one of `identify`'s three
             fixed reasons, never a raw error (unlike `IdentifyResult.error`).
       required:
         - path
@@ -3185,7 +3217,7 @@ components:
         One requested file `/metadata/identify-album` did not cover: either
         refused before identification (outside the scan folder) or a file that
         reached the resolver but could not be fingerprinted/looked up.
-        `error` is always one of `albumidentify`'s fixed, short sentences —
+        `error` is always one of `identify`'s fixed, short sentences —
         never a raw error, since this is rendered verbatim in the dialog.
       properties:
         path: { type: string }
@@ -3224,7 +3256,15 @@ components:
         errors:
           type: array
           items: { $ref: '#/components/schemas/IdentifyPathError' }
-      required: [options, errors]
+        missing:
+          type: array
+          items: { type: string }
+          description: >
+            Files not fingerprinted yet; identify them through
+            /metadata/identify and resolve again. They take no part in
+            ranking and get no assignment. Always present, an empty array
+            when nothing is missing.
+      required: [options, errors, missing]
 
     ArtistFolder:
       type: object

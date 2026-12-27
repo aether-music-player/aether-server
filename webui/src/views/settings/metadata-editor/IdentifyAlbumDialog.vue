@@ -36,6 +36,14 @@ const props = defineProps<{
     // start; while this is true the body is a progress note and there is nothing
     // to review yet.
     loading: boolean
+    // The run's step while `loading`: fingerprinting the files batch by batch,
+    // then one request that matches them onto a release.
+    phase?: 'fingerprinting' | 'matching' | null
+    // Files fingerprinted out of files asked for, during the fingerprint phase.
+    progress?: { done: number; total: number } | null
+    // Why the run produced no options. Replaces the results: there is nothing to
+    // review, and "none matched" would say something untrue.
+    error?: string | null
 }>()
 const emit = defineEmits<{
     (e: 'update:visible', v: boolean): void
@@ -537,21 +545,33 @@ function cancel() {
         <div v-if="loading" class="album-loading" data-test="album-loading">
             <i class="icon-spin ms-progress-activity"></i>
             <div class="loading-text">
-                <p class="loading-headline">
+                <p v-if="phase === 'matching'" class="loading-headline">Matching the album…</p>
+                <p v-else-if="phase === 'fingerprinting' && progress" class="loading-headline">
+                    Fingerprinting {{ progress.done }} / {{ progress.total }}…
+                </p>
+                <p v-else class="loading-headline">
                     Identifying {{ tracks.length }} song{{ tracks.length === 1 ? '' : 's' }}…
                 </p>
                 <!-- Sets the expectation: this is one fpcalc run plus a
                      rate-limited AcoustID call per file, then MusicBrainz
                      lookups, so tens of seconds is normal rather than a hang. -->
-                <small class="loading-note">
+                <small v-if="phase === 'matching'" class="loading-note">
+                    Looking up matching releases. This can take a while; Cancel stops it.
+                </small>
+                <small v-else class="loading-note">
                     Fingerprinting each file and looking up matching releases. This can take a
                     while; Cancel stops it.
                 </small>
             </div>
         </div>
 
+        <div v-else-if="error" class="album-run-error" role="alert" data-test="album-error">
+            <p class="album-run-error-text">{{ error }}</p>
+            <Button label="Close" data-test="album-error-close" @click="cancel" />
+        </div>
+
         <div
-            v-else-if="pathErrors.length > 0"
+            v-if="!loading && pathErrors.length > 0"
             class="album-path-errors"
             data-test="album-path-errors"
         >
@@ -569,7 +589,7 @@ function cancel() {
         </div>
 
         <div
-            v-if="!loading && options.length === 0 && pathErrors.length === 0"
+            v-if="!loading && !error && options.length === 0 && pathErrors.length === 0"
             class="album-empty"
             data-test="album-empty"
         >
@@ -577,14 +597,14 @@ function cancel() {
         </div>
 
         <div
-            v-else-if="!loading && options.length === 0 && pathErrors.length > 0"
+            v-else-if="!loading && !error && options.length === 0 && pathErrors.length > 0"
             class="album-empty"
             data-test="album-empty"
         >
             No songs matched a known release.
         </div>
 
-        <template v-else-if="!loading">
+        <template v-else-if="!loading && !error">
             <div class="album-pick">
                 <span class="album-pick-label">Album</span>
                 <div class="album-current" data-test="album-current">
@@ -911,6 +931,21 @@ function cancel() {
 }
 .loading-note {
     color: var(--app-text-secondary);
+}
+.album-run-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1rem;
+    padding: 0.75rem;
+    border: 1px solid var(--p-red-300, #fca5a5);
+    border-radius: 6px;
+    background: var(--p-red-50, #fef2f2);
+}
+.album-run-error-text {
+    margin: 0;
+    color: var(--p-red-800, #991b1b);
 }
 .album-empty {
     padding: 1rem 0;

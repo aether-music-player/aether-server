@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"time"
 )
 
@@ -40,11 +41,19 @@ type Client struct {
 	Path string
 	// Timeout per invocation; zero means DefaultTimeout.
 	Timeout time.Duration
+
+	// sem bounds concurrent processes; nil means no limit.
+	sem chan struct{}
 }
 
-// New returns a Client using the given binary path ("" = PATH lookup).
-func New(path string) *Client {
-	return &Client{Path: path}
+// New returns a Client using the given binary path ("" = PATH lookup). At
+// most maxProcs fpcalc processes run at once through it; maxProcs <= 0 means
+// runtime.NumCPU().
+func New(path string, maxProcs int) *Client {
+	if maxProcs <= 0 {
+		maxProcs = runtime.NumCPU()
+	}
+	return &Client{Path: path, sem: make(chan struct{}, maxProcs)}
 }
 
 func (c *Client) binary() string {
@@ -56,6 +65,14 @@ func (c *Client) binary() string {
 
 // Fingerprint computes the acoustic fingerprint of the audio file at absPath.
 func (c *Client) Fingerprint(ctx context.Context, absPath string) (Result, error) {
+	if c.sem != nil {
+		select {
+		case c.sem <- struct{}{}:
+			defer func() { <-c.sem }()
+		case <-ctx.Done():
+			return Result{}, fmt.Errorf("fpcalc: waiting for a free slot: %w", ctx.Err())
+		}
+	}
 	timeout := c.Timeout
 	if timeout == 0 {
 		timeout = DefaultTimeout

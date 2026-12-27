@@ -194,6 +194,7 @@ function mountPanel(
             canIdentify: false,
             isIdentifying: false,
             isIdentifyingAlbum: false,
+            maxAlbumPaths: 1000,
             ...extraProps
         },
         global: { stubs, directives: { tooltip: tooltipRecorder } }
@@ -898,6 +899,26 @@ describe('EditPanel album identify', () => {
         expect(
             wrapper.find('[data-test="identify-album-button"]').attributes('disabled')
         ).toBeDefined()
+    })
+
+    it('disables the album button, with the cap in its tooltip, past the album path cap', () => {
+        const tracks = ['a', 'b', 'c', 'd'].map((n) => mkTrack({ path: `${n}.mp3` }))
+        const { wrapper } = mountPanel(tracks, 'Main', { canIdentify: true, maxAlbumPaths: 3 })
+        const wrap = wrapper.find('.identify-wrap[data-tooltip]')
+        expect(
+            wrapper.find('[data-test="identify-album-button"]').attributes('disabled')
+        ).toBeDefined()
+        expect(wrap.attributes('data-tooltip')).toBe(
+            'Identify album works on up to 3 files at once.'
+        )
+    })
+
+    it('keeps the album button enabled at exactly the cap', () => {
+        const tracks = ['a', 'b', 'c'].map((n) => mkTrack({ path: `${n}.mp3` }))
+        const { wrapper } = mountPanel(tracks, 'Main', { canIdentify: true, maxAlbumPaths: 3 })
+        expect(
+            wrapper.find('[data-test="identify-album-button"]').attributes('disabled')
+        ).toBeUndefined()
     })
 
     it('disables the album button when fewer than two tracks are readable', () => {

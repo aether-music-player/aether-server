@@ -61,7 +61,7 @@ export async function updateTracks(body: UpdateTracksRequest): Promise<UpdateTra
 }
 
 // reindexTracks queues one reindex for paths written with defer_reindex. The
-// server takes at most 50 paths per request; the caller chunks.
+// caller batches by the server's write cap (capabilities limits.write_paths).
 export async function reindexTracks(body: ReindexRequest): Promise<ReindexResponse> {
     const { data } = await apiClient.post<ReindexResponse>('/metadata/reindex', body)
     return data
@@ -95,22 +95,29 @@ export async function getMetadataCapabilities() {
 // signal aborts the request: the server fingerprints the paths in a loop driven
 // by the request context, so cancelling stops it part-way instead of running the
 // remaining files for a response nobody will read.
+//
+// Marked idempotent: it only reads files and fills the server's fingerprint
+// cache, so the transport may repeat it after a network blip.
 export async function identifyTracks(body: IdentifyRequest, signal?: AbortSignal) {
-    const { data } = await apiClient.post<IdentifyResponse>('/metadata/identify', body, { signal })
+    const { data } = await apiClient.post<IdentifyResponse>('/metadata/identify', body, {
+        signal,
+        idempotent: true
+    })
     return data.results
 }
 
-// identifyAlbum maps a multi-file selection onto a single release. Slower than
-// identifyTracks: the server fingerprints every file and then fetches
-// MusicBrainz tracklists for the best candidate releases.
+// identifyAlbum maps a multi-file selection onto a single release. It never
+// fingerprints: the caller fingerprints the files first through identifyTracks,
+// and the paths with no cached fingerprint come back in `missing`. The server
+// then fetches MusicBrainz tracklists for the best candidate releases.
 // signal aborts the request: the server threads the request context through
-// fpcalc and the AcoustID/MusicBrainz lookups, so cancelling really does stop
-// the work rather than just abandoning the response.
+// the MusicBrainz lookups, so cancelling really does stop the work rather than
+// just abandoning the response. Idempotent for the same reason as identifyTracks.
 export async function identifyAlbum(body: IdentifyAlbumRequest, signal?: AbortSignal) {
     const { data } = await apiClient.post<IdentifyAlbumResponse>(
         '/metadata/identify-album',
         body,
-        { signal }
+        { signal, idempotent: true }
     )
     return data
 }
@@ -241,11 +248,16 @@ export async function deletePicture(
     type: string,
     slot: PictureSlot
 ): Promise<DeletePictureResult> {
-    const { data } = await apiClient.post<DeletePictureResult>('/metadata/pictures/removals', {
-        scan_folder: scanFolder,
-        paths,
-        type,
-        slot
-    })
+    const { data } = await apiClient.post<DeletePictureResult>(
+        '/metadata/pictures/removals',
+        {
+            scan_folder: scanFolder,
+            paths,
+            type,
+            slot
+        },
+        // A repeated removal is harmless: the server ignores a missing file.
+        { idempotent: true }
+    )
     return data
 }

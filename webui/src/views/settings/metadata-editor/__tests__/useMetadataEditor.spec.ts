@@ -2,6 +2,20 @@ const updateTracksMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/api/Metadata', () => ({
     updateTracks: (...args: unknown[]) => updateTracksMock(...args)
 }))
+// The picture mutations are inspected through their options: useMutation hands
+// them back so a test can call onError directly.
+const toastAddMock = vi.hoisted(() => vi.fn())
+vi.mock('primevue/usetoast', () => ({
+    useToast: () => ({ add: toastAddMock })
+}))
+vi.mock('@tanstack/vue-query', async (importActual) => {
+    const actual = await importActual<typeof import('@tanstack/vue-query')>()
+    return {
+        ...actual,
+        useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+        useMutation: (opts: unknown) => opts
+    }
+})
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
@@ -9,7 +23,9 @@ import {
     distinctArtistMbids,
     mergeUpdateResults,
     partitionFields,
-    updateTracksPartitioned
+    updateTracksPartitioned,
+    useApplyPicture,
+    useDeletePicture
 } from '@/composables/useMetadataEditor'
 import type { Track } from '@/types/metadata'
 
@@ -314,5 +330,33 @@ describe('updateTracksPartitioned', () => {
             fields: { title: 'T' }
         })
         expect(out.reindexFailed).toBe(false)
+    })
+})
+
+describe('picture mutations onError', () => {
+    beforeEach(() => toastAddMock.mockReset())
+
+    it('a quiet apply mutation shows no error toast', () => {
+        const m = useApplyPicture({ quiet: true }) as unknown as { onError: (e: unknown) => void }
+        m.onError(new Error('disk full'))
+        expect(toastAddMock).not.toHaveBeenCalled()
+    })
+
+    it('a non-quiet apply mutation still toasts the error', () => {
+        const m = useApplyPicture() as unknown as { onError: (e: unknown) => void }
+        m.onError(new Error('disk full'))
+        expect(toastAddMock).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }))
+    })
+
+    it('a quiet delete mutation shows no error toast', () => {
+        const m = useDeletePicture({ quiet: true }) as unknown as { onError: (e: unknown) => void }
+        m.onError(new Error('disk full'))
+        expect(toastAddMock).not.toHaveBeenCalled()
+    })
+
+    it('a non-quiet delete mutation still toasts the error', () => {
+        const m = useDeletePicture() as unknown as { onError: (e: unknown) => void }
+        m.onError(new Error('disk full'))
+        expect(toastAddMock).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }))
     })
 })

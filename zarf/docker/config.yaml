@@ -48,6 +48,9 @@ TaskRunner:
   TagReadWorkers: 0
   LogDir: ""
 
+Identify:
+  FingerprintWorkers: 0
+
 ArtistImages:
   FanartApiKey: ""
   TheAudioDBApiKey: ""

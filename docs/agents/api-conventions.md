@@ -84,8 +84,10 @@ the response shape an ordinary read response, not a mutation result.
   complete, unfiltered tag map of a set of files; same `{scan_folder, paths[]}`
   body, decoded by the shared package-level `decodeSelection`
   (`app/router/handlers/metadata/selection.go`), which also enforces the
-  selection cap (`maxSelectionPaths = 50`,
-  `app/router/handlers/metadata/limits.go`) as defense-in-depth — the body
+  per-endpoint selection cap (`maxReadPaths = 1000`,
+  `maxWritePaths = 100`, `maxIdentifyPaths = 25`,
+  `app/router/handlers/metadata/limits.go`, reported in
+  `/metadata/capabilities` `limits`) as defense-in-depth — the body
   already removes the 431 risk; the cap bounds the work a single request can
   demand.
 - `POST /libraries/preview` (`Handler.preview`,
@@ -279,8 +281,8 @@ a layering rule rather than a formatting one:
 - Everything the *request* needs in order to be processable is checked
   before any row is attempted, and a failure there is an ordinary
   problem+json rejection: malformed JSON or an invalid field combination
-  (`400`), a missing `scan_folder` (`400`), a selection over
-  `maxSelectionPaths` (`422`), a scan folder that is not configured (`404`),
+  (`400`), a missing `scan_folder` (`400`), a selection over the
+  endpoint's cap (`422`), a scan folder that is not configured (`404`),
   and, for `updateTracks`, a path outside the scan folder root (`400`, all
   paths are resolved before any file is written).
   Those are the only non-2xx responses these endpoints produce.
@@ -297,10 +299,9 @@ a layering rule rather than a formatting one:
 - A failure of something *every* row depends on — a dependency outage, not
   a bad file — belongs to the first bullet, not the second: hoist it to a
   pre-row problem+json rejection rather than letting the aggregate row
-  result bend the status. `identifyAlbum` is the worked example:
-  `albumidentify.upstreamFailure` answers `429`/`502` problem+json only when
-  every input failed *and* the failures are typed `*outbound.Error` from
-  AcoustID — positive evidence that the service, not the files, is down.
+  result bend the status. (`identifyAlbum` used to be the worked example; it
+  now resolves from the fingerprint cache only and never calls AcoustID, so
+  an outage shows up as `error_kind: "lookup"` rows of `identifyTracks`.)
 
 Both build the `200` body with the package's own `writeJSON`
 (`Content-Type: application/json`). The SPA (`useUpdateTracks` in

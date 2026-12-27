@@ -16,6 +16,7 @@ import (
 	metaHandler "github.com/aether-music-player/aether-server/app/router/handlers/metadata"
 	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/albumidentify"
+	"github.com/aether-music-player/aether-server/internal/identify"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/go-bumbu/http/outbound"
@@ -26,6 +27,7 @@ import (
 type fakeAlbumIdentifier struct {
 	options    []albumidentify.AlbumOption
 	fileErrors []albumidentify.FileError
+	missing    []string
 	err        error
 	// callHistory records every Resolve call's inputs, so tests can verify what
 	// paths reached (or never reached) the resolver across multiple calls.
@@ -34,9 +36,9 @@ type fakeAlbumIdentifier struct {
 
 func (f *fakeAlbumIdentifier) Resolve(
 	_ context.Context, inputs []albumidentify.Input,
-) ([]albumidentify.AlbumOption, []albumidentify.FileError, error) {
+) ([]albumidentify.AlbumOption, []albumidentify.FileError, []string, error) {
 	f.callHistory = append(f.callHistory, inputs)
-	return f.options, f.fileErrors, f.err
+	return f.options, f.fileErrors, f.missing, f.err
 }
 
 func newAlbumIdentifyHandler(
@@ -114,7 +116,7 @@ func TestIdentifyAlbum_ValidationErrors(t *testing.T) {
 
 	// Over-cap paths[] is likewise a 422 itemising /paths — the same shared
 	// bound (checkPaths) as the floor cases above.
-	tooMany := make([]string, 51)
+	tooMany := make([]string, 1001)
 	for i := range tooMany {
 		tooMany[i] = "a.mp3"
 	}
@@ -200,8 +202,8 @@ func TestIdentifyAlbum_RejectsTraversalPerPath(t *testing.T) {
 	}
 	// A short reason, not the resolution error: that one quotes the rejected path
 	// and the scan folder root back at the client.
-	if body.Errors[0].Error != albumidentify.ReasonOutsideFolder {
-		t.Fatalf("expected %q, got %q", albumidentify.ReasonOutsideFolder, body.Errors[0].Error)
+	if body.Errors[0].Error != identify.ReasonOutsideFolder {
+		t.Fatalf("expected %q, got %q", identify.ReasonOutsideFolder, body.Errors[0].Error)
 	}
 	_, rerr := metadataedit.ResolveInRoot(root, "../outside.mp3")
 	if rerr == nil || !strings.Contains(rerr.Error(), metadataedit.ErrOutsideRoot.Error()) {
@@ -422,5 +424,57 @@ func TestIdentifyAlbum_ResolverErrorIsBadGateway(t *testing.T) {
 	})
 	if w.Code != http.StatusBadGateway {
 		t.Fatalf("expected 502, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestIdentifyAlbum_ReturnsMissing(t *testing.T) {
+	svc := &fakeAlbumIdentifier{missing: []string{"b.mp3"}}
+	r, folder := newAlbumIdentifyHandler(t, t.TempDir(), svc)
+	w := postIdentifyAlbum(t, r, map[string]any{
+		"scan_folder": folder.Name, "paths": []string{"a.mp3", "b.mp3"},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Missing []string `json:"missing"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Missing) != 1 || body.Missing[0] != "b.mp3" {
+		t.Fatalf("expected missing [b.mp3], got %s", w.Body.String())
+	}
+
+	// Always present, an empty array rather than null, even when nothing is missing.
+	r, folder = newAlbumIdentifyHandler(t, t.TempDir(), &fakeAlbumIdentifier{})
+	w = postIdentifyAlbum(t, r, map[string]any{
+		"scan_folder": folder.Name, "paths": []string{"a.mp3", "b.mp3"},
+	})
+	if !strings.Contains(w.Body.String(), `"missing":[]`) {
+		t.Fatalf("expected an empty missing array, got %s", w.Body.String())
+	}
+	// ...and also on the early return where every path was refused.
+	w = postIdentifyAlbum(t, r, map[string]any{
+		"scan_folder": folder.Name, "paths": []string{"../x.mp3", "../y.mp3"},
+	})
+	if !strings.Contains(w.Body.String(), `"missing":[]`) {
+		t.Fatalf("expected an empty missing array, got %s", w.Body.String())
+	}
+}
+
+func TestIdentifyAlbum_AcceptsReadCap(t *testing.T) {
+	svc := &fakeAlbumIdentifier{}
+	r, folder := newAlbumIdentifyHandler(t, t.TempDir(), svc)
+	paths := make([]string, 1000)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("%04d.mp3", i)
+	}
+	w := postIdentifyAlbum(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 for 1000 paths, got %d: %s", w.Code, w.Body.String())
+	}
+	if len(svc.callHistory) != 1 || len(svc.callHistory[0]) != 1000 {
+		t.Fatalf("expected one resolve call with 1000 inputs, got %d calls", len(svc.callHistory))
 	}
 }

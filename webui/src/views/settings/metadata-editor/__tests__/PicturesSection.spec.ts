@@ -139,6 +139,21 @@ describe('PicturesSection', () => {
         deletePictureSpy.mockReset()
     })
 
+    it('shows the read error, and a later successful refresh hides it', async () => {
+        getPicturesSpy.mockRejectedValueOnce({
+            response: { status: 422, data: { detail: 'too many paths in one request' } }
+        })
+        const { wrapper, session } = mountSection([mkTrack()])
+        await flushPromises()
+        expect(wrapper.find('[data-test="pictures-error"]').text()).toContain(
+            'too many paths in one request'
+        )
+        getPicturesSpy.mockResolvedValue([])
+        session.picturesSavedAt.value = 5
+        await flushPromises()
+        expect(wrapper.find('[data-test="pictures-error"]').exists()).toBe(false)
+    })
+
     it('requests the inventory for the selection paths, in a POST body', async () => {
         mountSection([mkTrack({ path: 'Artist/Album/01.flac' })])
         await flushPromises()

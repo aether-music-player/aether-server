@@ -6,6 +6,7 @@ import PicturePickerDialog from '@/components/library/PicturePickerDialog.vue'
 import CollapsibleSection from './CollapsibleSection.vue'
 import PictureCell from './PictureCell.vue'
 import { getPictures } from '@/lib/api/Metadata'
+import { apiErrorMessage } from '@/lib/apiError'
 import { apiClient } from '@/lib/api/client'
 import { formatImageMeta } from '@/lib/imageMeta'
 import { selectionAlbumKey, selectionDirs } from '@/lib/albumIdentity'
@@ -67,17 +68,26 @@ watch(
 const serverPictures = ref<PictureInfo[]>([])
 // Guards against out-of-order responses when the selection changes quickly.
 let refreshSeq = 0
+// The message of the last failed inventory read, shown instead of empty slots.
+const picturesError = ref<string | null>(null)
 async function refreshPictures() {
     const seq = ++refreshSeq
     if (props.scanFolder === null || pictureDir.value === null) {
         serverPictures.value = []
+        picturesError.value = null
         return
     }
     try {
         const pictures = await getPictures(props.scanFolder, selectionPaths.value)
-        if (seq === refreshSeq) serverPictures.value = pictures
-    } catch {
-        if (seq === refreshSeq) serverPictures.value = []
+        if (seq === refreshSeq) {
+            serverPictures.value = pictures
+            picturesError.value = null
+        }
+    } catch (err) {
+        if (seq === refreshSeq) {
+            serverPictures.value = []
+            picturesError.value = apiErrorMessage(err)
+        }
     }
 }
 // The selection paths matter too: embedded presence is counted over the
@@ -333,6 +343,10 @@ function undoCell(type: string, slot: PictureSlot) {
             <Menu ref="addMenu" :model="addMenuItems" :popup="true" />
         </template>
 
+        <small v-if="picturesError" class="pictures-error" data-test="pictures-error">
+            {{ picturesError }}
+        </small>
+
         <template v-if="singleAlbum">
             <div
                 v-for="type in visibleTypes"
@@ -393,6 +407,9 @@ function undoCell(type: string, slot: PictureSlot) {
 </template>
 
 <style scoped>
+.pictures-error {
+    color: var(--p-red-600, #dc2626);
+}
 .picture-type {
     display: flex;
     flex-direction: column;

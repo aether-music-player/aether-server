@@ -1072,3 +1072,45 @@ describe('IdentifyAlbumDialog album picker', () => {
         expect(w.find('[data-test="album-picker-open"]').exists()).toBe(true)
     })
 })
+
+describe('IdentifyAlbumDialog phases', () => {
+    function mountPhase(props: Record<string, unknown>) {
+        return mount(IdentifyAlbumDialog, {
+            props: {
+                visible: true,
+                options: [],
+                tracks,
+                pathErrors: [],
+                loading: false,
+                ...props
+            },
+            global: { stubs }
+        })
+    }
+
+    it('shows the fingerprint progress, then the matching note', async () => {
+        const w = mountPhase({
+            loading: true,
+            phase: 'fingerprinting',
+            progress: { done: 2, total: 5 }
+        })
+        expect(w.find('[data-test="album-loading"]').text()).toContain('Fingerprinting 2 / 5…')
+
+        await w.setProps({ phase: 'matching', progress: null })
+        const text = w.find('[data-test="album-loading"]').text()
+        expect(text).toContain('Matching the album…')
+        expect(text).not.toContain('Fingerprinting')
+    })
+
+    it('renders the error with a Close button that cancels', async () => {
+        const w = mountPhase({ error: 'The lookup broke.' })
+        expect(w.find('[data-test="album-error"]').text()).toContain('The lookup broke.')
+        // The empty-state sentence would contradict the error.
+        expect(w.find('[data-test="album-empty"]').exists()).toBe(false)
+
+        await w.find('[data-test="album-error-close"]').trigger('click')
+
+        expect(w.emitted('cancel')).toBeTruthy()
+        expect(w.emitted('update:visible')?.[0]).toEqual([false])
+    })
+})

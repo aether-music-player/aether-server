@@ -367,6 +367,8 @@ export function useApplyPicture(opts: PictureMutationOptions = {}) {
             toast.add({ severity: 'success', summary: 'Picture saved', life: 3000 })
         },
         onError: (err: any) => {
+            // A quiet caller reports the failure in its own save report.
+            if (opts.quiet) return
             toast.add({
                 severity: 'error',
                 summary: 'Failed to save picture',
@@ -420,6 +422,8 @@ export function useDeletePicture(opts: PictureMutationOptions = {}) {
             toast.add({ severity: 'success', summary: 'Picture removed', life: 3000 })
         },
         onError: (err: any) => {
+            // A quiet caller reports the failure in its own save report.
+            if (opts.quiet) return
             toast.add({
                 severity: 'error',
                 summary: 'Failed to remove picture',

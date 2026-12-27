@@ -4,16 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	metaHandler "github.com/aether-music-player/aether-server/app/router/handlers/metadata"
 	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
+	"github.com/aether-music-player/aether-server/internal/identify"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/libs/acoustid"
+	"github.com/go-bumbu/http/outbound"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/gorilla/mux"
 )
@@ -21,9 +28,14 @@ import (
 type fakeIdentifier struct {
 	recs []acoustid.Recording
 	err  error
+	// panicValue, when set, makes IdentifyFile panic.
+	panicValue any
 }
 
 func (f fakeIdentifier) IdentifyFile(context.Context, string) ([]acoustid.Recording, error) {
+	if f.panicValue != nil {
+		panic(f.panicValue)
+	}
 	return f.recs, f.err
 }
 
@@ -102,6 +114,30 @@ func TestCapabilities_ReportsIdentify(t *testing.T) {
 
 // The UI greys out Identify and shows this reason, so it must reach the client
 // verbatim — and never leak when the feature is actually available.
+func TestCapabilities_ReportsLimits(t *testing.T) {
+	for _, ident := range []metaHandler.IdentifyService{nil, fakeIdentifier{}} {
+		r, _ := newIdentifyHandler(t, t.TempDir(), ident)
+		req := httptest.NewRequest("GET", "/metadata/capabilities", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var body struct {
+			Limits map[string]int `json:"limits"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]int{"read_paths": 1000, "write_paths": 100, "identify_paths": 25}
+		if len(body.Limits) != len(want) {
+			t.Fatalf("limits = %v, want %v", body.Limits, want)
+		}
+		for k, v := range want {
+			if body.Limits[k] != v {
+				t.Fatalf("limits = %v, want %v", body.Limits, want)
+			}
+		}
+	}
+}
+
 func TestCapabilities_ReportsUnavailableReason(t *testing.T) {
 	const reason = "fpcalc not found; install libchromaprint-tools"
 
@@ -206,6 +242,100 @@ func TestIdentify_ReturnsCandidatesPerPath(t *testing.T) {
 	}
 }
 
+type funcIdentifier func(ctx context.Context, path string) ([]acoustid.Recording, error)
+
+func (f funcIdentifier) IdentifyFile(ctx context.Context, path string) ([]acoustid.Recording, error) {
+	return f(ctx, path)
+}
+
+func writeTracks(t *testing.T, root string, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(root, n), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type identifyResultsBody struct {
+	Results []struct {
+		Path  string `json:"path"`
+		Error string `json:"error"`
+	} `json:"results"`
+}
+
+func TestIdentify_RunsPathsConcurrently(t *testing.T) {
+	root := t.TempDir()
+	writeTracks(t, root, "a.mp3", "b.mp3", "c.mp3")
+	var mu sync.Mutex
+	inFlight := 0
+	allIn := make(chan struct{})
+	ident := funcIdentifier(func(context.Context, string) ([]acoustid.Recording, error) {
+		mu.Lock()
+		inFlight++
+		if inFlight == 3 {
+			close(allIn)
+		}
+		mu.Unlock()
+		select {
+		case <-allIn:
+			return nil, nil
+		case <-time.After(time.Second):
+			return nil, errors.New("calls did not overlap")
+		}
+	})
+	r, folder := newIdentifyHandler(t, root, ident)
+
+	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{"a.mp3", "b.mp3", "c.mp3"}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body identifyResultsBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Results) != 3 {
+		t.Fatalf("expected 3 results, got %s", w.Body.String())
+	}
+	for _, res := range body.Results {
+		if res.Error != "" {
+			t.Fatalf("path %s: %s", res.Path, res.Error)
+		}
+	}
+}
+
+func TestIdentify_KeepsRequestOrder(t *testing.T) {
+	root := t.TempDir()
+	writeTracks(t, root, "a.mp3", "b.mp3", "c.mp3")
+	delays := map[string]time.Duration{"a.mp3": 150 * time.Millisecond, "b.mp3": 75 * time.Millisecond}
+	ident := funcIdentifier(func(_ context.Context, p string) ([]acoustid.Recording, error) {
+		time.Sleep(delays[filepath.Base(p)])
+		return nil, nil
+	})
+	r, folder := newIdentifyHandler(t, root, ident)
+	paths := []string{"a.mp3", "b.mp3", "../bad.mp3", "c.mp3"}
+
+	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": paths})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body identifyResultsBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Results) != len(paths) {
+		t.Fatalf("expected %d results, got %s", len(paths), w.Body.String())
+	}
+	for i, p := range paths {
+		if body.Results[i].Path != p {
+			t.Fatalf("results[%d].path = %q, want %q", i, body.Results[i].Path, p)
+		}
+	}
+	if body.Results[2].Error == "" {
+		t.Fatalf("expected the traversal path to carry an error: %s", w.Body.String())
+	}
+}
+
 func TestIdentify_RejectsTraversalPerPath(t *testing.T) {
 	r, folder := newIdentifyHandler(t, t.TempDir(), fakeIdentifier{})
 	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{"../outside.mp3"}})
@@ -242,7 +372,7 @@ func TestIdentify_ValidationErrors(t *testing.T) {
 
 	// Over-cap paths[] is likewise a 422 itemising /paths — the same shared
 	// bound (checkPaths) as the empty case above.
-	tooMany := make([]string, 51)
+	tooMany := make([]string, 26)
 	for i := range tooMany {
 		tooMany[i] = "a.mp3"
 	}
@@ -259,5 +389,89 @@ func TestIdentify_ValidationErrors(t *testing.T) {
 	}
 	if len(validation.Errors) == 0 || validation.Errors[0].Pointer != "/paths" {
 		t.Fatalf("expected a /paths field error, got %+v", validation.Errors)
+	}
+}
+
+type identifyRow struct {
+	Path      string `json:"path"`
+	Error     string `json:"error"`
+	ErrorKind string `json:"error_kind"`
+}
+
+func identifyRows(t *testing.T, w *httptest.ResponseRecorder) []identifyRow {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Results []identifyRow `json:"results"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Results
+}
+
+func TestIdentify_RowErrorsAreFixedSentences(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.mp3"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upstream := fmt.Errorf("acoustid: %w",
+		outbound.WrapError("AcoustID", outbound.KindRateLimited, 429, errors.New("boom /secret")))
+	for _, tc := range []struct {
+		name     string
+		ident    fakeIdentifier
+		path     string
+		wantErr  string
+		wantKind string
+	}{
+		{"fingerprint", fakeIdentifier{err: fmt.Errorf("fingerprint: exec /usr/bin/fpcalc: exit 1")},
+			"a.mp3", identify.ReasonNotFingerprinted, "fingerprint"},
+		{"lookup", fakeIdentifier{err: upstream}, "a.mp3", identify.ReasonLookupFailed, "lookup"},
+		{"path", fakeIdentifier{}, "../outside.mp3", identify.ReasonOutsideFolder, "path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, folder := newIdentifyHandler(t, root, tc.ident)
+			w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{tc.path}})
+			rows := identifyRows(t, w)
+			if len(rows) != 1 || rows[0].Error != tc.wantErr || rows[0].ErrorKind != tc.wantKind {
+				t.Fatalf("unexpected rows: %s", w.Body.String())
+			}
+			for _, leak := range []string{"/usr/bin", "fpcalc", "boom", "/secret", root} {
+				if strings.Contains(w.Body.String(), leak) {
+					t.Fatalf("%q leaked into the body: %s", leak, w.Body.String())
+				}
+			}
+		})
+	}
+}
+
+// A successful row carries neither field.
+func TestIdentify_SuccessRowHasNoError(t *testing.T) {
+	root := t.TempDir()
+	r, folder := newIdentifyHandler(t, root, fakeIdentifier{})
+	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{"a.mp3"}})
+	if strings.Contains(w.Body.String(), "error") {
+		t.Fatalf("expected no error fields, got %s", w.Body.String())
+	}
+}
+
+// The per-path goroutines run outside net/http's recover, so a panicking
+// identifier must become that row's failure, not a crashed server.
+func TestIdentify_PanicBecomesFingerprintRow(t *testing.T) {
+	r, folder := newIdentifyHandler(t, t.TempDir(), fakeIdentifier{panicValue: "kaboom /usr/bin/fpcalc"})
+	w := postIdentify(t, r, map[string]any{"scan_folder": folder.Name, "paths": []string{"a.mp3", "b.mp3"}})
+	rows := identifyRows(t, w)
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows, got %s", w.Body.String())
+	}
+	for i, p := range []string{"a.mp3", "b.mp3"} {
+		if rows[i].Path != p || rows[i].Error != identify.ReasonNotFingerprinted || rows[i].ErrorKind != "fingerprint" {
+			t.Fatalf("unexpected row %d: %s", i, w.Body.String())
+		}
+	}
+	if strings.Contains(w.Body.String(), "kaboom") {
+		t.Fatalf("panic value leaked: %s", w.Body.String())
 	}
 }

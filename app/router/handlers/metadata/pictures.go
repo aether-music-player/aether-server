@@ -195,7 +195,7 @@ func pictureImageRef(scanFolder string, src metadataedit.Source) pictureImageDTO
 // proxy's header buffer). Embedded presence is counted over paths[]; folder
 // art is resolved across the distinct directories paths[] spans.
 func (h *ImagesHandler) inventory(w http.ResponseWriter, r *http.Request) {
-	folder, sel, ok := decodeSelection(h.Folders, w, r, h.Problems)
+	folder, sel, ok := decodeSelection(h.Folders, w, r, h.Problems, maxReadPaths)
 	if !ok {
 		return
 	}
@@ -459,7 +459,7 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 	// but the bound and the folder lookup are the shared ones (checkPaths /
 	// resolveFolder) so they can never drift from the JSON-body endpoints.
 	paths := r.Form["paths"]
-	if !checkPaths(w, r, paths, 1, h.Problems) {
+	if !checkPaths(w, r, paths, 1, maxWritePaths, h.Problems) {
 		return
 	}
 	folder, ok := resolveFolder(h.Folders, w, r, name, h.Problems)
@@ -543,7 +543,7 @@ func (h *ImagesHandler) savePictureToSlot(slot string, pt metadataedit.PictureTy
 // answers {ok:true} — removing a file that is not there, or a picture a
 // track never had, is a no-op, not an error.
 func (h *ImagesHandler) removals(w http.ResponseWriter, r *http.Request) {
-	folder, sel, ok := decodeSelection(h.Folders, w, r, h.Problems)
+	folder, sel, ok := decodeSelection(h.Folders, w, r, h.Problems, maxWritePaths)
 	if !ok {
 		return
 	}

@@ -47,7 +47,7 @@ func TestIdentifyFile(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	recs, err := id.IdentifyFile(context.Background(), "/some/file.mp3")
 	if err != nil {
 		t.Fatalf("IdentifyFile: %v", err)
@@ -67,7 +67,7 @@ func TestIdentifyFileNoMatch(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	recs, err := id.IdentifyFile(context.Background(), "/some/file.mp3")
 	if err != nil {
 		t.Fatalf("IdentifyFile: %v", err)
@@ -78,7 +78,7 @@ func TestIdentifyFileNoMatch(t *testing.T) {
 }
 
 func TestIdentifyFileFingerprintError(t *testing.T) {
-	id := New(fpcalc.New(filepath.Join(t.TempDir(), "does-not-exist")), acoustid.New("k", "ua"))
+	id := New(fpcalc.New(filepath.Join(t.TempDir(), "does-not-exist"), 0), acoustid.New("k", "ua"))
 	_, err := id.IdentifyFile(context.Background(), "/some/file.mp3")
 	if err == nil || !strings.Contains(err.Error(), "fingerprint:") {
 		t.Fatalf("expected fingerprint error, got %v", err)
@@ -92,7 +92,7 @@ func TestIdentifyFileLookupError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	_, err := id.IdentifyFile(context.Background(), "/some/file.mp3")
 	if err == nil || !strings.Contains(err.Error(), "acoustid:") {
 		t.Fatalf("expected acoustid error, got %v", err)
@@ -125,7 +125,7 @@ func TestIdentifyFileClassifiesAcoustIDFailuresAsUpstream(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			id := New(fpcalc.New(bin), newAcoustClient(srv))
+			id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 			_, _, err := id.IdentifyFileWithDuration(context.Background(), "/some/file.mp3")
 			if err == nil {
 				t.Fatal("expected an error")
@@ -158,7 +158,7 @@ func TestIdentifyFileClassifiesAnUnreachableServiceAsUpstream(t *testing.T) {
 	// response, exactly what a down AcoustID looks like.
 	srv.Close()
 
-	id := New(fpcalc.New(bin), client)
+	id := New(fpcalc.New(bin, 0), client)
 	_, _, err := id.IdentifyFileWithDuration(context.Background(), "/some/file.mp3")
 	var uerr *outbound.Error
 	if !errors.As(err, &uerr) {
@@ -172,7 +172,7 @@ func TestIdentifyFileClassifiesAnUnreachableServiceAsUpstream(t *testing.T) {
 // A fingerprint failure is a FILE problem, not an outage: it must not be
 // classified as upstream, or one unreadable file would fail the whole request.
 func TestIdentifyFileDoesNotClassifyFingerprintFailuresAsUpstream(t *testing.T) {
-	id := New(fpcalc.New(filepath.Join(t.TempDir(), "does-not-exist")), acoustid.New("k", "ua"))
+	id := New(fpcalc.New(filepath.Join(t.TempDir(), "does-not-exist"), 0), acoustid.New("k", "ua"))
 	_, _, err := id.IdentifyFileWithDuration(context.Background(), "/some/file.mp3")
 	if err == nil {
 		t.Fatal("expected an error")
@@ -191,7 +191,7 @@ func TestIdentifyFileDoesNotClassifyContextCancellationAsUpstream(t *testing.T) 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	_, _, err := id.IdentifyFileWithDuration(ctx, "/some/file.mp3")
 	if err == nil {
 		t.Fatal("expected an error")
@@ -215,7 +215,7 @@ func TestIdentifyFileWithDurationReturnsFpcalcDuration(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	id := New(fpcalc.New(bin), newAcoustClient(srv))
+	id := New(fpcalc.New(bin, 0), newAcoustClient(srv))
 	recs, dur, err := id.IdentifyFileWithDuration(context.Background(), "/some/file.mp3")
 	if err != nil {
 		t.Fatalf("IdentifyFileWithDuration: %v", err)
@@ -229,7 +229,7 @@ func TestIdentifyFileWithDurationReturnsFpcalcDuration(t *testing.T) {
 }
 
 func TestIdentifyFileWithDurationFingerprintError(t *testing.T) {
-	id := New(fpcalc.New(filepath.Join(t.TempDir(), "does-not-exist")), acoustid.New("k", "ua"))
+	id := New(fpcalc.New(filepath.Join(t.TempDir(), "does-not-exist"), 0), acoustid.New("k", "ua"))
 	_, dur, err := id.IdentifyFileWithDuration(context.Background(), "/some/file.mp3")
 	if err == nil || !strings.Contains(err.Error(), "fingerprint:") {
 		t.Fatalf("expected fingerprint error, got %v", err)

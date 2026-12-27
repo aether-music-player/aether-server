@@ -31,6 +31,11 @@ const props = defineProps<{
     // before any result exists. `tracks` is the whole folder listing here (it is
     // the current-title lookup), so it cannot answer that.
     pending: Track[]
+    // Files fingerprinted out of files asked for, while a batched run is in
+    // flight; absent before the first batch is requested.
+    progress?: { done: number; total: number } | null
+    // Why the run stopped early. Rendered above the results that did arrive.
+    error?: string | null
 }>()
 const emit = defineEmits<{
     (e: 'update:visible', v: boolean): void
@@ -337,7 +342,10 @@ function cancel() {
         <div v-if="loading" class="identify-loading" data-test="identify-loading">
             <i class="icon-spin ms-progress-activity"></i>
             <div class="loading-text">
-                <p class="loading-headline">
+                <p v-if="progress" class="loading-headline">
+                    Identifying {{ progress.done }} / {{ progress.total }}…
+                </p>
+                <p v-else class="loading-headline">
                     Identifying {{ pending.length }} track{{ pending.length === 1 ? '' : 's' }}…
                 </p>
                 <!-- Sets the expectation: one fpcalc run plus a rate-limited
@@ -350,7 +358,14 @@ function cancel() {
             </div>
         </div>
 
-        <IdentifyFieldSelect v-else v-model="selectedFields" testPrefix="identify" />
+        <template v-else>
+            <!-- A run that stopped part-way (a failed batch, an AcoustID outage):
+                 the rows below are what arrived before it, still reviewable. -->
+            <p v-if="error" class="identify-run-error" role="alert" data-test="identify-run-error">
+                {{ error }}
+            </p>
+            <IdentifyFieldSelect v-model="selectedFields" testPrefix="identify" />
+        </template>
 
         <div v-if="!loading" class="track-list">
             <div class="track-list-header">
@@ -568,6 +583,10 @@ function cancel() {
 }
 .loading-note {
     color: var(--app-text-secondary);
+}
+.identify-run-error {
+    margin: 0 0 0.8rem;
+    color: var(--p-red-600, #dc2626);
 }
 /* A fixed-height dialog only pays off if the body actually fills it: make the
    PrimeVue content region a flex column so the row list absorbs the leftover

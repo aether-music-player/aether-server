@@ -6,14 +6,17 @@ import (
 	"net/http"
 
 	"github.com/aether-music-player/aether-server/internal/albumidentify"
+	"github.com/aether-music-player/aether-server/internal/identify"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 )
 
 // AlbumIdentifyService maps a set of files onto a single MusicBrainz release,
-// returning the candidate albums ranked best-first plus per-file errors.
+// returning the candidate albums ranked best-first, per-file errors, and the
+// paths whose fingerprint is not cached yet. It never fingerprints.
 // Satisfied by *albumidentify.Resolver.
 type AlbumIdentifyService interface {
-	Resolve(ctx context.Context, inputs []albumidentify.Input) ([]albumidentify.AlbumOption, []albumidentify.FileError, error)
+	Resolve(ctx context.Context, inputs []albumidentify.Input) (
+		options []albumidentify.AlbumOption, fileErrors []albumidentify.FileError, missing []string, err error)
 }
 
 // minAlbumIdentifyPaths: identifying "the album" of a single file is just
@@ -30,7 +33,7 @@ type identifyAlbumRequest struct {
 // identification (outside the scan folder) and a file that reached the resolver but
 // could not be fingerprinted or looked up.
 //
-// The reason is always one of albumidentify's fixed sentences — never a Go error
+// The reason is always one of identify's fixed sentences — never a Go error
 // — because this body is rendered verbatim in the dialog and a raw error would
 // leak server paths and fpcalc's stderr to the client.
 type pathErrorDTO struct {
@@ -53,7 +56,7 @@ func (h *IdentifyHandler) identifyAlbum(w http.ResponseWriter, r *http.Request) 
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
 		return
 	}
-	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, minAlbumIdentifyPaths, h.Problems)
+	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, minAlbumIdentifyPaths, maxReadPaths, h.Problems)
 	if !ok {
 		return
 	}
@@ -66,7 +69,7 @@ func (h *IdentifyHandler) identifyAlbum(w http.ResponseWriter, r *http.Request) 
 			// The resolution error quotes the rejected path and the scan folder
 			// root; the user only needs to know the file is not eligible.
 			pathErrors = append(pathErrors, pathErrorDTO{
-				Path: p, Error: albumidentify.ReasonOutsideFolder,
+				Path: p, Error: identify.ReasonOutsideFolder,
 			})
 			continue
 		}
@@ -84,11 +87,12 @@ func (h *IdentifyHandler) identifyAlbum(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"options": []albumidentify.AlbumOption{},
 			"errors":  pathErrors,
+			"missing": []string{},
 		})
 		return
 	}
 
-	options, fileErrors, err := h.AlbumIdentifier.Resolve(r.Context(), inputs)
+	options, fileErrors, missing, err := h.AlbumIdentifier.Resolve(r.Context(), inputs)
 	if err != nil {
 		// The resolver only fails when the outbound lookups do; that is an
 		// upstream problem, not a bad request.
@@ -104,7 +108,10 @@ func (h *IdentifyHandler) identifyAlbum(w http.ResponseWriter, r *http.Request) 
 	for _, fe := range fileErrors {
 		pathErrors = append(pathErrors, pathErrorDTO{Path: fe.Path, Error: fe.Error})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"options": options, "errors": pathErrors})
+	if missing == nil {
+		missing = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"options": options, "errors": pathErrors, "missing": missing})
 }
 
 // currentTags reads the tag values albumidentify uses as ranking and gap-fill
