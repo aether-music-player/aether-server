@@ -52,3 +52,6 @@ zarf/locallibrary/*
 # Local dev config + data dir used by `make run`; only the config is tracked
 zarf/localdata/*
 !zarf/localdata/config.yaml
+
+# galdr checkout config (local only)
+.galdr.yaml
