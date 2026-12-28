@@ -305,20 +305,30 @@ func TestSetArtistImage_WritesUploadedFile(t *testing.T) {
 	}
 }
 
-// TestSetArtistImage_UndecodableIs400: bytes that are not an image answer 400
-// and nothing is written.
-func TestSetArtistImage_UndecodableIs400(t *testing.T) {
-	root := t.TempDir()
-	mkAlbumTrack(t, root, "Radiohead", "OK Computer")
-	r, folder := newArtistImageHandler(t, root, nullReader{}, nil, nil)
-
-	body, ct := buildArtistImageForm(t, folder.Name, "Radiohead", "garbage.png", []byte("not an image"))
-	w := postArtistImage(t, r, body, ct)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+// TestSetArtistImage_RefusedConversionIs400: bytes that are not an image, or
+// an image above 64 MP, answer 400 with a plain detail and nothing is written.
+func TestSetArtistImage_RefusedConversionIs400(t *testing.T) {
+	tests := []struct {
+		name       string
+		data       []byte
+		wantDetail string
+	}{
+		{"undecodable", []byte("not an image"), undecodableDetail},
+		{"too large", tooLargePNG(t), tooLargeDetail},
 	}
-	if img := artistimage.BestInDir(filepath.Join(root, "Radiohead")); img != "" {
-		t.Fatalf("artist image written: %s", img)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			mkAlbumTrack(t, root, "Radiohead", "OK Computer")
+			r, folder := newArtistImageHandler(t, root, nullReader{}, nil, nil)
+
+			body, ct := buildArtistImageForm(t, folder.Name, "Radiohead", "garbage.png", tt.data)
+			w := postArtistImage(t, r, body, ct)
+			assertConversionProblem(t, w, tt.wantDetail)
+			if img := artistimage.BestInDir(filepath.Join(root, "Radiohead")); img != "" {
+				t.Fatalf("artist image written: %s", img)
+			}
+		})
 	}
 }
 
@@ -488,7 +498,7 @@ func TestArtistImageCandidateInfo_ReturnsMeta(t *testing.T) {
 }
 
 // TestArtistImageCandidateInfo_UndecodableIs400: a candidate that would be
-// refused on save is refused by the probe too.
+// refused on save is refused by the probe too, with a plain detail.
 func TestArtistImageCandidateInfo_UndecodableIs400(t *testing.T) {
 	const imgURL = "https://provider.example/full.jpg"
 	fetcher := stubArtistFetcher{
@@ -497,9 +507,8 @@ func TestArtistImageCandidateInfo_UndecodableIs400(t *testing.T) {
 		ext:        "jpg",
 	}
 	r, _ := newArtistImageHandler(t, t.TempDir(), nullReader{}, fetcher, nil)
-	if w, _ := fetchArtistImageCandidateInfo(t, r, testMBID, imgURL); w.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400: %s", w.Code, w.Body.String())
-	}
+	w, _ := fetchArtistImageCandidateInfo(t, r, testMBID, imgURL)
+	assertConversionProblem(t, w, undecodableDetail)
 }
 
 // TestArtistImageCandidateInfo_RejectsUrlNotInCandidates: the SSRF guard refuses

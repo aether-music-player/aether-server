@@ -170,8 +170,7 @@ func (h *ImagesHandler) setArtistImage(w http.ResponseWriter, r *http.Request) {
 	// Like album pictures, a portrait is always written as a JPEG.
 	data, cerr := imageconv.ToJPEG(src)
 	if cerr != nil {
-		status := conversionStatus(cerr)
-		h.Problems.Write(w, r, status, codeFor(status), cerr.Error())
+		writeConversionError(w, r, h.Problems, cerr)
 		return
 	}
 

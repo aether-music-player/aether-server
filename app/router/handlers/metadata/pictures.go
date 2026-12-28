@@ -482,8 +482,7 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 	// Every picture the editor saves is a JPEG, whatever it came in as.
 	data, cerr := imageconv.ToJPEG(src)
 	if cerr != nil {
-		status := conversionStatus(cerr)
-		h.Problems.Write(w, r, status, codeFor(status), cerr.Error())
+		writeConversionError(w, r, h.Problems, cerr)
 		return
 	}
 
@@ -677,20 +676,26 @@ func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Requ
 func writeJPEGMeta(w http.ResponseWriter, r *http.Request, p *problemjson.Writer, data []byte) {
 	jpg, err := imageconv.ToJPEG(data)
 	if err != nil {
-		status := conversionStatus(err)
-		p.Write(w, r, status, codeFor(status), err.Error())
+		writeConversionError(w, r, p, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toImageMeta(imageinfo.Describe(jpg)))
 }
 
-// conversionStatus maps an imageconv.ToJPEG failure to an HTTP status: input
-// that is not a readable image, or is too large, is the caller's to fix.
-func conversionStatus(err error) int {
-	if errors.Is(err, imageconv.ErrUndecodable) || errors.Is(err, imageconv.ErrTooLarge) {
-		return http.StatusBadRequest
+// writeConversionError answers an imageconv.ToJPEG failure. Input that is not
+// a readable image, or is too large, is the caller's to fix: a 400 with a plain
+// detail the editor shows as is, not the library's wording. Anything else is
+// a 500.
+func writeConversionError(w http.ResponseWriter, r *http.Request, p *problemjson.Writer, err error) {
+	switch {
+	case errors.Is(err, imageconv.ErrUndecodable):
+		p.Write(w, r, http.StatusBadRequest, "validation_error", "The file is not an image the server can read.")
+	case errors.Is(err, imageconv.ErrTooLarge):
+		p.Write(w, r, http.StatusBadRequest, "validation_error",
+			fmt.Sprintf("The image is too large (over %d megapixels).", imageconv.MaxPixels/1_000_000))
+	default:
+		p.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
 	}
-	return http.StatusInternalServerError
 }
 
 // pictureImageSource returns the image bytes from either an uploaded "image"

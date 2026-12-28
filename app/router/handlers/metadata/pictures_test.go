@@ -344,24 +344,48 @@ func TestPictureCandidateInfo_ReturnsMeta(t *testing.T) {
 	}
 }
 
-// TestPictureCandidateInfo_UndecodableIs400: a candidate that would be refused
-// on save is refused by the probe too.
-func TestPictureCandidateInfo_UndecodableIs400(t *testing.T) {
-	ca := stubCoverArt{downloadData: []byte("not an image"), downloadExt: "png"}
-	r, _ := newPictureHandler(t, t.TempDir(), ca)
-	if w, _ := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.png"); w.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400: %s", w.Code, w.Body.String())
+// The plain details a refused conversion answers with: the editor shows them
+// as they come, so they must not carry the conversion library's own wording.
+const (
+	undecodableDetail = "The file is not an image the server can read."
+	tooLargeDetail    = "The image is too large (over 64 megapixels)."
+)
+
+// assertConversionProblem checks w is the 400 validation_error a refused
+// picture conversion answers with, carrying exactly wantDetail.
+func assertConversionProblem(t *testing.T, w *httptest.ResponseRecorder, wantDetail string) {
+	t.Helper()
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	var body problemjson.Details
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode problem: %v (%s)", err, w.Body.String())
+	}
+	if got := problemjson.Slug(body.Type); got != "validation_error" {
+		t.Errorf("code = %q, want validation_error", got)
+	}
+	if body.Detail != wantDetail {
+		t.Errorf("detail = %q, want %q", body.Detail, wantDetail)
 	}
 }
 
+// TestPictureCandidateInfo_UndecodableIs400: a candidate that would be refused
+// on save is refused by the probe too, with a plain detail.
+func TestPictureCandidateInfo_UndecodableIs400(t *testing.T) {
+	ca := stubCoverArt{downloadData: []byte("not an image"), downloadExt: "png"}
+	r, _ := newPictureHandler(t, t.TempDir(), ca)
+	w, _ := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.png")
+	assertConversionProblem(t, w, undecodableDetail)
+}
+
 // TestPictureCandidateInfo_TooLargeIs400: a candidate above 64 MP, refused on
-// save, is refused by the probe too.
+// save, is refused by the probe too, with a plain detail.
 func TestPictureCandidateInfo_TooLargeIs400(t *testing.T) {
 	ca := stubCoverArt{downloadData: tooLargePNG(t), downloadExt: "png"}
 	r, _ := newPictureHandler(t, t.TempDir(), ca)
-	if w, _ := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.png"); w.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400: %s", w.Code, w.Body.String())
-	}
+	w, _ := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.png")
+	assertConversionProblem(t, w, tooLargeDetail)
 }
 
 // TestPictureCandidateInfo_RequiresURL: the url param is required.
@@ -756,9 +780,7 @@ func TestApplyPicture_UndecodableIs400(t *testing.T) {
 			r, folder := newPictureHandler(t, root, tt.ca)
 			body, ct := tt.form(t, folder.Name)
 			w := postPicture(t, r, body, ct)
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
-			}
+			assertConversionProblem(t, w, undecodableDetail)
 			entries, err := os.ReadDir(albumDir)
 			if err != nil {
 				t.Fatal(err)
@@ -815,9 +837,7 @@ func TestApplyPicture_TooLargeIs400(t *testing.T) {
 			r, folder := newPictureHandler(t, root, tt.ca)
 			body, ct := tt.form(t, folder.Name)
 			w := postPicture(t, r, body, ct)
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
-			}
+			assertConversionProblem(t, w, tooLargeDetail)
 			entries, err := os.ReadDir(albumDir)
 			if err != nil {
 				t.Fatal(err)
