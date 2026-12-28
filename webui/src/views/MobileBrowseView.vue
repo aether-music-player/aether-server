@@ -98,6 +98,23 @@ const showPlaylists = computed(() => playlistShelf.value.length > 0 || playlists
 const showGenres = computed(() => genreShelf.value.length > 0 || genresError.value)
 const showRadio = computed(() => radioShelf.value.length > 0 || stationsError.value)
 
+// With no library and none of the sections above, the page has no music shelf
+// at all, so it says why rather than looking blank — the same hint as bare
+// /library (LibraryRootView). Not before the libraries have loaded, so it does
+// not flash on the way in. The admin-only Wishlist does not count: it is a
+// list of what is missing, not something to browse.
+const showEmptyHint = computed(
+    () =>
+        musicFolders.value !== undefined &&
+        libraryShelves.value.length === 0 &&
+        !showPlaylists.value &&
+        !showGenres.value &&
+        !showRadio.value
+)
+// The library settings are admin-only and live on /api/v0, which a key session
+// does not have.
+const canManageLibraries = computed(() => isAdmin.value && managementApi.value)
+
 // The wishlist rides on the admin-only /api/v0, so its section is an admin's
 // only. Its entries have no cover until a scan finds them, so the section is a
 // heading, a one-line count and "See all" rather than a strip of cards.
@@ -184,6 +201,16 @@ const toggleAccountMenu = (event: Event): void => accountMenu.value?.toggle(even
 
         <div class="browse-body">
             <div class="browse-shelves content-col">
+                <div v-if="showEmptyHint" class="empty-state">
+                    <i class="ms-library-music" style="font-size: 3rem" aria-hidden="true"></i>
+                    <p class="empty-title">No libraries yet</p>
+                    <p v-if="canManageLibraries" class="empty-hint">
+                        A library is a view over your music. Create one in
+                        <RouterLink to="/settings/libraries">the library settings</RouterLink>.
+                    </p>
+                    <p v-else class="empty-hint">Ask an administrator to create a library.</p>
+                </div>
+
                 <BrowseAlbumShelf
                     v-for="folder in libraryShelves"
                     :key="folder.id"
@@ -297,5 +324,28 @@ const toggleAccountMenu = (event: Event): void => accountMenu.value?.toggle(even
 .browse-shelves {
     display: flex;
     flex-direction: column;
+}
+
+/* Same empty state as LibraryRootView's. */
+.empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 4rem 1rem;
+    gap: 1rem;
+    color: var(--app-text-secondary);
+    text-align: center;
+}
+.empty-state p {
+    margin: 0;
+}
+.empty-title {
+    font-weight: 600;
+    color: var(--app-text-primary);
+}
+.empty-hint {
+    max-width: 28rem;
+    line-height: 1.5;
 }
 </style>

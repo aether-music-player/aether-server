@@ -29,7 +29,7 @@ vi.mock('@/composables/useDiscovery', () => ({
     }
 }))
 
-const folders = ref<Array<{ id: number; name: string; icon?: string }>>([])
+const folders = ref<Array<{ id: number; name: string; icon?: string }> | undefined>([])
 const playlists = ref<Array<{ id: string; name: string }>>([])
 const playlistsError = ref(false)
 const genres = ref<Array<{ value: string }>>([])
@@ -115,6 +115,7 @@ const mountView = () =>
                 BrowseShelf: ShelfStub,
                 BrowseAlbumShelf: AlbumShelfStub,
                 Menu: MenuStub,
+                RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
                 Button: {
                     inheritAttrs: false,
                     template: '<button :class="$attrs.class" @click="$emit(\'click\')" />'
@@ -267,6 +268,48 @@ describe('MobileBrowseView empty sections', () => {
         const w = mountView()
         expect(sectionTitles(w)).toEqual(['Playlists'])
         expect(shelfByTitle(w, 'Playlists').props('error')).toBe(true)
+    })
+})
+
+// With no library and nothing in Playlists, Genres or Radio there is no shelf
+// at all, so the page says why instead of looking blank.
+describe('MobileBrowseView empty page', () => {
+    const hint = (w: ReturnType<typeof mountView>) => w.find('.empty-state')
+
+    it('says there is no library yet when nothing has a shelf', () => {
+        const w = mountView()
+        expect(hint(w).exists()).toBe(true)
+        expect(hint(w).find('.empty-title').text()).toBe('No libraries yet')
+        expect(hint(w).text()).toContain('Ask an administrator to create a library.')
+        expect(hint(w).find('a').exists()).toBe(false)
+    })
+
+    it('links an admin with the management API to the library settings', () => {
+        isAdmin.value = true
+        const link = hint(mountView()).find('a')
+        expect(link.exists()).toBe(true)
+        expect(link.attributes('href')).toBe('/settings/libraries')
+    })
+
+    it('sends an admin without the management API to an administrator', () => {
+        isAdmin.value = true
+        managementApi.value = false
+        const w = mountView()
+        expect(hint(w).find('a').exists()).toBe(false)
+        expect(hint(w).text()).toContain('Ask an administrator to create a library.')
+    })
+
+    it('is gone once a library or any other section has something to show', () => {
+        folders.value = [{ id: 1, name: 'Music' }]
+        expect(hint(mountView()).exists()).toBe(false)
+        folders.value = []
+        stations.value = [{ id: 'st-1', name: 'Radio One' }]
+        expect(hint(mountView()).exists()).toBe(false)
+    })
+
+    it('is not shown before the libraries have loaded', () => {
+        folders.value = undefined
+        expect(hint(mountView()).exists()).toBe(false)
     })
 })
 
