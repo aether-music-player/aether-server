@@ -7,6 +7,7 @@ import { useGroupingTable } from '@/composables/useGroupingTable'
 import { useStarredAlbums, useStarredArtists } from '@/composables/useStarred'
 import { useListFilter } from '@/composables/useListFilter'
 import type { MatchFields } from '@/composables/useListFilter'
+import { foldText } from '@/lib/textFilter'
 import type { Album, AlbumLetter, Artist, Grouping } from '@/types/subsonic'
 
 /**
@@ -38,10 +39,14 @@ export interface LibrarySourceOptions {
 /**
  * The filter text as sent to the server: runs of whitespace collapsed and the
  * ends trimmed, as the browser's fold does (`lib/textFilter`), so the two modes
- * read a text alike; undefined when nothing is left, which is no filter.
+ * read a text alike; undefined when nothing is left, which is no filter. A text
+ * whose fold holds no letter or digit is no filter either: the server's fold
+ * (unidecode) leaves nothing of it and so filters nothing, and the summary must
+ * not read "N of N".
  */
 function serverQueryText(text: string | undefined): string | undefined {
-    return (text ?? '').replace(/\s+/g, ' ').trim() || undefined
+    const collapsed = (text ?? '').replace(/\s+/g, ' ').trim()
+    return /[\p{L}\p{N}]/u.test(foldText(collapsed)) ? collapsed : undefined
 }
 
 /**
