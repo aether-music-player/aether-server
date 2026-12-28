@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { computed, ref, toValue } from 'vue'
+import { computed, nextTick, reactive, ref, toValue } from 'vue'
 import type { MaybeRefOrGetter } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
@@ -8,12 +8,13 @@ import type { CatalogView, DiscoveryFeedEntry, MusicFolder, ReleaseTypeCount } f
 import { useUiStore } from '@/store/uiStore'
 
 // The browse mode is a path segment (route.params.mode), not a URL hash:
-// /library (discover), /library/albums, /library/5/artists.
-const route = {
+// /library (discover), /library/albums, /library/5/artists. Reactive, as the
+// real route is, so a test can have `replace` write its query back.
+const route = reactive({
     params: { folderId: '1', mode: 'albums' } as Record<string, string>,
     hash: '',
     query: {} as Record<string, string>
-}
+})
 const replace = vi.fn()
 const push = vi.fn()
 vi.mock('vue-router', () => ({
@@ -981,6 +982,11 @@ describe('LibraryView albums text filter (albumTextFilter)', () => {
 
     it('fetches by the applied text, not on each keystroke', async () => {
         vi.useFakeTimers()
+        // The router writes the replaced query back to the route, as the real
+        // one does, so the applied text reaches the album table.
+        replace.mockImplementation((to: { query: Record<string, string> }) => {
+            route.query = to.query
+        })
         const w = mountView()
         await field(w).setValue('k')
         await field(w).setValue('ki')
@@ -992,6 +998,10 @@ describe('LibraryView albums text filter (albumTextFilter)', () => {
         vi.advanceTimersByTime(150)
         expect(replace).toHaveBeenCalledTimes(1)
         expect(replace).toHaveBeenCalledWith({ query: { q: 'kid' } })
+        await nextTick()
+        expect(albumTableTexts.filter((t) => t)).toEqual(['kid'])
+        expect(w.findComponent(AlbumGridStub).props('filterKey')).toBe('kid')
+        expect(w.find('.scaffold-summary').text()).toBe('7 of 1240 albums')
     })
 
     it('narrows within the release type', () => {
