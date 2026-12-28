@@ -385,6 +385,76 @@ func TestContractLibrariesCreateAndList(t *testing.T) {
 	}
 }
 
+// TestContractLibrariesOrder drives orderLibraries through the real mount: an
+// admin's permutation answers 204 and listLibraries follows it, a malformed or
+// non-permutation body answers the documented 400/422 problems, and a
+// non-admin is refused by the admin default before the handler runs.
+func TestContractLibrariesOrder(t *testing.T) {
+	doc := specDoc(t)
+	h, _ := newNativeAuthRouter(t)
+	_, adminAttach := doLogin(t, h, "alice", "secret")
+	do := func(attach func(*http.Request), method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		attach(req)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	var ids []string
+	for _, name := range []string{"First", "Second"} {
+		w := do(adminAttach, http.MethodPost, "/api/v0/libraries", `{"name":"`+name+`"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST /libraries = %d, want 201: %s", w.Code, w.Body.String())
+		}
+		var lib struct {
+			ID uint `json:"id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &lib); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, fmt.Sprint(lib.ID))
+	}
+
+	w := do(adminAttach, http.MethodPut, "/api/v0/libraries/order", `{"ids":[`+ids[1]+`,`+ids[0]+`]}`)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("PUT /libraries/order = %d, want 204: %s", w.Code, w.Body.String())
+	}
+	w = do(adminAttach, http.MethodGet, "/api/v0/libraries", "")
+	assertJSONResponse(t, doc, "listLibraries", http.StatusOK, w)
+	var list struct {
+		Libraries []struct {
+			Name string `json:"name"`
+		} `json:"libraries"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Libraries) != 2 || list.Libraries[0].Name != "Second" || list.Libraries[1].Name != "First" {
+		t.Fatalf("listLibraries after reorder = %+v, want Second, First", list.Libraries)
+	}
+
+	w = do(adminAttach, http.MethodPut, "/api/v0/libraries/order", `{`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("PUT /libraries/order with malformed JSON = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	assertJSONResponse(t, doc, "orderLibraries", http.StatusBadRequest, w)
+
+	w = do(adminAttach, http.MethodPut, "/api/v0/libraries/order", `{"ids":[`+ids[0]+`]}`)
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("PUT /libraries/order missing a library = %d, want 422: %s", w.Code, w.Body.String())
+	}
+	assertJSONResponse(t, doc, "orderLibraries", http.StatusUnprocessableEntity, w)
+
+	_, bobAttach := doLogin(t, h, "bob", "secret")
+	w = do(bobAttach, http.MethodPut, "/api/v0/libraries/order", `{"ids":[`+ids[0]+`,`+ids[1]+`]}`)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("PUT /libraries/order as non-admin = %d, want 403: %s", w.Code, w.Body.String())
+	}
+	assertJSONResponse(t, doc, "orderLibraries", http.StatusForbidden, w)
+}
+
 // TestContractLibraryFilterOptionsPreviewAndBrowse asserts BY CONTENT, not
 // just schema, that Folders and Store both reach getLibraryFilterOptions,
 // previewLibrary and browseLibraryPath through router.New/attachApiV0:

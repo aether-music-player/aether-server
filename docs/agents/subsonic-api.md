@@ -192,8 +192,7 @@ seasons). Handlers in `subsonic/groupings.go`; model, store and scan rules in
 - **`getCoverArt` accepts `gr-`**: a grouping has no art of its own and wears its
   first album's cover (`Store.GroupingCoverAlbum`, `groupingCoverMeta`).
 - **`musicFolderViews`**: `views` may include `groupings`. A library offers it only
-  when its admin ticked it; the root's descriptor adds it only when
-  `CatalogSettings.ShowGroupings` is on (`rootViews`).
+  when its admin ticked it.
 - Advertised as `albumGroupings` v1. Tests: `groupings_test.go`.
 
 ## Album lists (`getAlbumList2` / `getAlbumList2Index`, the `releaseTypeFilter` and `albumTextFilter` extensions)
@@ -328,18 +327,20 @@ table anyway, rather than hiding every artist in the unscoped index (see
 
 `getMusicFolders` answers `id`, `name`, `views`, `defaultView`, `splitViews`
 and `icon` per library — exactly those (`TestGetMusicFoldersShapeIsUnchanged`): a library's
-filters and its `HideFromArtistIndex` are purely internal, server-side
-details. `views` (always an array; `discover`/`artists`/`albums` in that
-order) and `defaultView` (one of them) are the `musicFolderViews` extension —
-which of Aether's browsing views the library offers and which it opens on;
-`splitViews` (v2 of the same extension) tells a client to list each of those
-views as its own navigation entry rather than one entry for the folder. v2
-also puts a `catalog` descriptor on `musicFolders` itself, beside the
-`musicFolder` list: the root — the whole catalog, browsed without a
-`musicFolderId` — described like a folder minus `id`/`name`/`icon`. Its
-`views` and `defaultView` are fixed (every view, opening on Discover); its
-`splitViews` comes from the single-row `model.CatalogSettings` (default
-`true`), which admins edit through `GET`/`PUT /api/v0/libraries/catalog`.
+filters, its `HideFromArtistIndex` and its `Position` are purely internal,
+server-side details. The list comes in the admin's order (`Library.Position`,
+then id; set through `PUT /api/v0/libraries/order`). `views` (always an array;
+`discover`/`artists`/`albums` in that order) and `defaultView` (one of them)
+are the `musicFolderViews` extension — which of Aether's browsing views the
+library offers and which it opens on. v3 of the same extension adds
+`splitViews`, which tells a client to list each of those views as its own
+navigation entry rather than one entry for the folder, and makes the folder
+order meaningful: a client should list the folders as given. `musicFolders`
+carries nothing but the `musicFolder` list — there is no root (whole-catalog)
+descriptor and no root library; the extension is advertised as versions
+`[1, 3]` (`extensions.go`). v2, which also put a `catalog` descriptor for the
+root beside the list, is withdrawn. Calls without `musicFolderId` still span
+every library, as the Subsonic spec defines them.
 `icon` is `musicFolderIcon`: a Material Symbols icon name in Google's canonical
 snake_case (`queue_music`, `nightlife`) — renderable by any client that ships the
 Material Symbols font or SVGs. Validated by `libraries.ValidateIcon`; default

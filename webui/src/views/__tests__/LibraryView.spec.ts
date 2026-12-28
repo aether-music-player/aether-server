@@ -4,11 +4,12 @@ import type { MaybeRefOrGetter } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
 import PrimeVue from 'primevue/config'
-import type { CatalogView, DiscoveryFeedEntry, MusicFolder, ReleaseTypeCount } from '@/types/subsonic'
+import type { DiscoveryFeedEntry, MusicFolder, ReleaseTypeCount } from '@/types/subsonic'
 import { useUiStore } from '@/store/uiStore'
 
 // The browse mode is a path segment (route.params.mode), not a URL hash:
-// /library (discover), /library/albums, /library/5/artists. Reactive, as the
+// /library/5 (the library's default view), /library/5/artists. Bare /library
+// is LibraryRootView's, not this view's. Reactive, as the
 // real route is, so a test can have `replace` write its query back.
 const route = reactive({
     params: { folderId: '1', mode: 'albums' } as Record<string, string>,
@@ -29,15 +30,20 @@ const mainLibrary = (): MusicFolder => ({
     views: ['artists', 'albums'],
     defaultView: 'albums'
 })
+// A library that offers and opens on Discover, as the seeded Main does.
+const discoverLibrary = (): MusicFolder => ({
+    id: 1,
+    name: 'Main',
+    views: ['discover', 'artists', 'albums'],
+    defaultView: 'discover'
+})
 // undefined = the music folders are still loading.
 const foldersRef = ref<MusicFolder[] | undefined>([mainLibrary()])
-const catalogRef = ref<CatalogView | undefined>(undefined)
 // undefined = not fetched yet (or failed): the view then offers every type.
 const releaseTypesRef = ref<ReleaseTypeCount[] | undefined>(undefined)
 let releaseTypesFolder: MaybeRefOrGetter<number | undefined> = undefined
 vi.mock('@/composables/useSubsonicQueries', () => ({
     useMusicFolders: () => ({ data: foldersRef }),
-    useCatalogView: () => ({ data: catalogRef }),
     useReleaseTypes: (folderId: MaybeRefOrGetter<number | undefined>) => {
         releaseTypesFolder = folderId
         return { data: releaseTypesRef }
@@ -64,8 +70,8 @@ vi.mock('@/composables/useDiscovery', () => ({
         }
     }
 }))
-// The desktop shell has the sidebar to switch the root's views; the mobile one
-// does not.
+// The desktop shell has the sidebar to switch a split library's views; the
+// mobile one does not.
 const shellRef = ref<'desktop' | 'mobile'>('desktop')
 vi.mock('@/composables/useViewport', () => ({
     useViewport: () => ({ shell: shellRef, tier: computed(() => 'desktop'), isTouch: ref(false) })
@@ -271,7 +277,6 @@ beforeEach(() => {
     discoveryFolder = undefined
     discoveryEnabled = undefined
     shellRef.value = 'desktop'
-    catalogRef.value = undefined
     starredAlbumTotal.value = 4
     starredArtistTotal.value = 2
     starredAlbumItems.value = []
@@ -347,7 +352,8 @@ describe('LibraryView', () => {
         route.params = { folderId: '1', mode: 'artists' }
         const artistsView = mountView()
         expect(filterSelects(artistsView).length).toBe(1)
-        route.params = {}
+        route.params = { folderId: '1', mode: 'discover' }
+        foldersRef.value = [discoverLibrary()]
         const discoverView = mountView()
         expect(filterSelects(discoverView).length).toBe(1)
     })
@@ -403,7 +409,8 @@ describe('LibraryView alphabet rail', () => {
     })
 
     it('reserves none on Discover', () => {
-        route.params = {}
+        route.params = { folderId: '1' }
+        foldersRef.value = [discoverLibrary()]
         expect(mountView().findComponent(ContentScaffold).props('rail')).toBe(false)
     })
 })
@@ -465,6 +472,28 @@ describe('LibraryView library views', () => {
         expect(w.findComponent(DiscoveryFeedStub).exists()).toBe(false)
         expect(w.findComponent(AlbumGridStub).exists()).toBe(false)
         expect(toValue(discoveryEnabled)).toBe(false)
+    })
+
+    // A server without musicFolderViews sends no views: the folder offers the
+    // base views and opens on Discover, so the SPA stays a usable standalone
+    // OpenSubsonic client.
+    it('offers the base views, opening on Discover, for a folder without views', () => {
+        route.params = { folderId: '1' }
+        foldersRef.value = [{ id: 1, name: 'Elsewhere' }]
+        const w = mountView()
+        expect(w.findComponent(DiscoveryFeedStub).props('folderId')).toBe(1)
+        expect(viewSwitch(w)).toEqual({
+            views: ['discover', 'artists', 'albums'],
+            selected: 'discover'
+        })
+        expect(replace).not.toHaveBeenCalled()
+    })
+
+    it('shows a base view the path names for a folder without views', () => {
+        route.params = { folderId: '1', mode: 'artists' }
+        foldersRef.value = [{ id: 1, name: 'Elsewhere' }]
+        expect(mountView().findComponent(ArtistGridStub).exists()).toBe(true)
+        expect(replace).not.toHaveBeenCalled()
     })
 
     // An id that names no library answers empty lists on /rest; the view shows
@@ -542,31 +571,6 @@ describe('LibraryView view switcher', () => {
         expect(viewSwitch(mountView())).toBeNull()
     })
 
-    it('leaves the root to the sidebar on the desktop shell', () => {
-        route.params = {}
-        expect(viewSwitch(mountView())).toBeNull()
-    })
-
-    // A root set to one sidebar entry has only its page to switch views with.
-    it('switches the root views itself when the root has one sidebar entry', () => {
-        route.params = { mode: 'artists' }
-        catalogRef.value = { splitViews: false }
-        expect(viewSwitch(mountView())).toEqual({ views: ['discover', 'artists', 'albums'], selected: 'artists' })
-    })
-
-    // Groupings is opt-in at the root: only the descriptor's views are offered.
-    it('offers Groupings at the root only when the catalog descriptor does', () => {
-        route.params = { mode: 'groupings' }
-        catalogRef.value = { splitViews: false }
-        // Not offered: the path falls back to the landing view.
-        expect(viewSwitch(mountView())?.views).toEqual(['discover', 'artists', 'albums'])
-        catalogRef.value = { splitViews: false, views: ['discover', 'artists', 'groupings', 'albums'] }
-        expect(viewSwitch(mountView())).toEqual({
-            views: ['discover', 'artists', 'groupings', 'albums'],
-            selected: 'groupings'
-        })
-    })
-
     // A split library has a sidebar entry per view, so it needs no switcher —
     // except on the phone, which has no sidebar.
     it('leaves a split library to the sidebar on the desktop shell', async () => {
@@ -578,17 +582,18 @@ describe('LibraryView view switcher', () => {
         expect(viewSwitch(mountView())?.views).toEqual(['artists', 'albums'])
     })
 
-    // Phones have no sidebar, so without the switcher the root's Artists and
-    // Albums views could not be reached.
-    it('switches the root views itself on the mobile shell', async () => {
+    // Phones have no sidebar, so without the switcher a split library's other
+    // views could not be reached.
+    it("switches a split library's views itself on the mobile shell", async () => {
         shellRef.value = 'mobile'
-        route.params = { mode: 'albums' }
+        route.params = { folderId: '1', mode: 'albums' }
+        foldersRef.value = [{ ...discoverLibrary(), splitViews: true }]
         const w = mountView()
         expect(viewSwitch(w)).toEqual({ views: ['discover', 'artists', 'albums'], selected: 'albums' })
         await chooseView(w, 'discover')
-        expect(push).toHaveBeenLastCalledWith('/library')
+        expect(push).toHaveBeenLastCalledWith('/library/1')
         await chooseView(w, 'artists')
-        expect(push).toHaveBeenLastCalledWith('/library/artists')
+        expect(push).toHaveBeenLastCalledWith('/library/1/artists')
     })
 })
 
@@ -659,7 +664,7 @@ describe('LibraryView favorites filter', () => {
     })
 
     // "6 favorites", not "6 favorite albums": the active tab names the type, and the
-    // root header has no room for the longer form.
+    // phone header has no room for the longer form.
     it('summarises the favorites count, pluralised', () => {
         route.query = { favorites: '1' }
         const albums = mountView().text()
@@ -688,7 +693,8 @@ describe('LibraryView favorites filter', () => {
     })
 
     it('hides the filter on Discover and ignores a stale ?favorites=1 there', () => {
-        route.params = {}
+        route.params = { folderId: '1' }
+        foldersRef.value = [discoverLibrary()]
         route.query = { favorites: '1' }
         const w = mountView()
         expect(favoritesToggle(w).exists()).toBe(false)
@@ -1028,16 +1034,17 @@ describe('LibraryView albums text filter (albumTextFilter)', () => {
     })
 })
 
-// The root (no folderId) is the whole catalog, and opens on its Discover feed.
-describe('LibraryView Discover at the root', () => {
+// A library that opens on Discover shows its own feed at the bare path.
+describe('LibraryView Discover as the default view', () => {
     beforeEach(() => {
-        route.params = {}
+        route.params = { folderId: '1' }
+        foldersRef.value = [discoverLibrary()]
     })
 
-    it('defaults to the whole catalog\'s Discover feed', () => {
+    it("opens on the library's Discover feed", () => {
         const w = mountView()
         expect(w.findComponent(DiscoveryFeedStub).exists()).toBe(true)
-        expect(w.findComponent(DiscoveryFeedStub).props('folderId')).toBeUndefined()
+        expect(w.findComponent(DiscoveryFeedStub).props('folderId')).toBe(1)
         expect(w.findComponent(AlbumGridStub).exists()).toBe(false)
     })
 
@@ -1062,7 +1069,7 @@ describe('LibraryView Discover at the root', () => {
     })
 
     it('leaves Discover for Albums in the albums mode', () => {
-        route.params = { mode: 'albums' }
+        route.params = { folderId: '1', mode: 'albums' }
         const w = mountView()
         expect(w.findComponent(AlbumGridStub).exists()).toBe(true)
         expect(w.findComponent(DiscoveryFeedStub).exists()).toBe(false)

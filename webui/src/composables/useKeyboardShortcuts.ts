@@ -71,8 +71,8 @@ export function useKeyboardShortcuts(): void {
             case 'now-playing':
                 void router.push({ name: 'home' })
                 return true
-            // No folderId: the cross-collection library root, which opens on the
-            // Discover feed. Passing one would scope it to a single library.
+            // No folderId: bare /library, which LibraryRootView sends on to the
+            // first library in the admin order, at its default view.
             case 'library':
                 void router.push({ name: 'library' })
                 return true

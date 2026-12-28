@@ -42,7 +42,8 @@ func TestGetOpenSubsonicExtensions(t *testing.T) {
 		names[e.Name] = e.Versions
 	}
 	expected := map[string][]int{
-		"musicFolderViews":      {1, 2},
+		// v3, not v2: v2 promised the catalog descriptor, which is gone.
+		"musicFolderViews":      {1, 3},
 		"musicFolderIcon":       {1},
 		"albumList2Index":       {1},
 		"internetRadioCoverArt": {1},

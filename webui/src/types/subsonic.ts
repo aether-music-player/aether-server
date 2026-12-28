@@ -169,28 +169,14 @@ export interface MusicFolder {
     id: number
     name: string
     // Aether's "musicFolderViews" OpenSubsonic extension: the ways the folder can
-    // be browsed, in display order, and the one of them it opens on; v2 adds
-    // splitViews — list each view as its own navigation entry.
+    // be browsed, in display order, and the one of them it opens on; v3 adds
+    // splitViews — list each view as its own navigation entry — and makes the
+    // folders' order the admin's.
     views?: LibraryView[]
     defaultView?: LibraryView
     splitViews?: boolean
     // Aether's "musicFolderIcon" OpenSubsonic extension: Material Symbols snake_case name.
     icon?: string
-}
-
-// The musicFolderViews extension's (v2) description of the root: the whole
-// catalog, browsed without a musicFolderId. A folder's fields, minus id/name/icon.
-export interface CatalogView {
-    views?: LibraryView[]
-    defaultView?: LibraryView
-    splitViews?: boolean
-}
-
-// getMusicFolders: the folders (one per library) and, from servers with
-// musicFolderViews v2, the root's descriptor.
-export interface MusicFolders {
-    catalog?: CatalogView
-    folders: MusicFolder[]
 }
 
 export interface SearchResult3 {

@@ -7,13 +7,15 @@ import type { Library, LibraryInput, LibraryFilterOptions } from '@/types/librar
 const updateLibraryMock = vi.fn()
 const createLibraryMock = vi.fn()
 const getLibraryFilterOptionsMock = vi.fn()
+const reorderLibrariesMock = vi.fn()
 
 vi.mock('@/lib/api/Libraries', () => ({
     updateLibrary: (...args: unknown[]) => updateLibraryMock(...args),
     createLibrary: (...args: unknown[]) => createLibraryMock(...args),
     listLibraries: vi.fn(),
     deleteLibrary: vi.fn(),
-    getLibraryFilterOptions: (...args: unknown[]) => getLibraryFilterOptionsMock(...args)
+    getLibraryFilterOptions: (...args: unknown[]) => getLibraryFilterOptionsMock(...args),
+    reorderLibraries: (...args: unknown[]) => reorderLibrariesMock(...args)
 }))
 
 const toastAdd = vi.hoisted(() => vi.fn())
@@ -21,7 +23,12 @@ vi.mock('primevue/usetoast', () => ({
     useToast: () => ({ add: toastAdd })
 }))
 
-import { useUpdateLibrary, useCreateLibrary, useLibraryFilterOptions } from '@/composables/useLibraries'
+import {
+    useUpdateLibrary,
+    useCreateLibrary,
+    useLibraryFilterOptions,
+    useReorderLibraries
+} from '@/composables/useLibraries'
 
 function sampleLibrary(): Library {
     return {
@@ -50,8 +57,7 @@ const sampleInput: LibraryInput = {
 }
 
 /** Mounts a mutation composable inside a real vue-query context and returns the mutation + the invalidate spy. */
-function mountMutation<T>(composable: () => T) {
-    const queryClient = new QueryClient()
+function mountMutation<T>(composable: () => T, queryClient = new QueryClient()) {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
 
     let mutation!: T
@@ -64,13 +70,14 @@ function mountMutation<T>(composable: () => T) {
     mount(Comp, {
         global: { plugins: [[VueQueryPlugin, { queryClient }]] }
     })
-    return { mutation, invalidateSpy }
+    return { mutation, invalidateSpy, queryClient }
 }
 
 beforeEach(() => {
     updateLibraryMock.mockReset()
     createLibraryMock.mockReset()
     getLibraryFilterOptionsMock.mockReset()
+    reorderLibrariesMock.mockReset()
     toastAdd.mockReset()
 })
 
@@ -164,5 +171,94 @@ describe('useLibraryFilterOptions', () => {
 
         expect(getLibraryFilterOptionsMock).toHaveBeenCalledTimes(1)
         expect(query.data.value).toEqual(sample)
+    })
+})
+
+// D12: a reorder saves on drop. The list moves at once (optimistic), goes back
+// on failure, and is refetched either way; a 422 means the libraries changed
+// under the admin, so the toast says the list was refreshed.
+describe('useReorderLibraries', () => {
+    function lib(id: number, name: string): Library {
+        return { ...sampleLibrary(), id, name }
+    }
+    const listed = [lib(1, 'Main'), lib(2, 'Jazz'), lib(3, 'Rock')]
+
+    function setup() {
+        const queryClient = new QueryClient()
+        queryClient.setQueryData(['libraries'], listed)
+        return mountMutation(useReorderLibraries, queryClient)
+    }
+
+    it('sends the ids in their new order', async () => {
+        reorderLibrariesMock.mockResolvedValue(undefined)
+        const { mutation } = setup()
+        await mutation.mutateAsync([3, 1, 2])
+        expect(reorderLibrariesMock).toHaveBeenCalledWith([3, 1, 2])
+    })
+
+    it('reorders the cached list before the server answers', async () => {
+        let resolve!: () => void
+        reorderLibrariesMock.mockReturnValue(new Promise<void>((r) => { resolve = r }))
+        const { mutation, queryClient } = setup()
+
+        const done = mutation.mutateAsync([3, 1, 2])
+        await flushPromises()
+        expect(queryClient.getQueryData<Library[]>(['libraries'])?.map((l) => l.id)).toEqual([3, 1, 2])
+
+        resolve()
+        await done
+    })
+
+    it('invalidates the libraries and the Subsonic cache once settled', async () => {
+        reorderLibrariesMock.mockResolvedValue(undefined)
+        const { mutation, invalidateSpy } = setup()
+        await mutation.mutateAsync([2, 1, 3])
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['libraries'] })
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['subsonic'] })
+        expect(toastAdd).not.toHaveBeenCalled()
+    })
+
+    it('rolls the list back and toasts an error when the save fails', async () => {
+        reorderLibrariesMock.mockRejectedValue({ response: { status: 500, data: { detail: 'boom' } } })
+        const { mutation, queryClient, invalidateSpy } = setup()
+        const setSpy = vi.spyOn(queryClient, 'setQueryData')
+
+        await mutation.mutateAsync([3, 2, 1]).catch(() => {})
+
+        expect(setSpy).toHaveBeenLastCalledWith(['libraries'], listed)
+        expect(toastAdd).toHaveBeenCalledWith(
+            expect.objectContaining({ severity: 'error', summary: 'Failed to reorder libraries', detail: 'boom' })
+        )
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['libraries'] })
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['subsonic'] })
+    })
+
+    it('rolls back and says the list was refreshed on a 422', async () => {
+        reorderLibrariesMock.mockRejectedValue({
+            response: {
+                status: 422,
+                data: { detail: 'ids must list every library once', errors: [{ pointer: '/ids', detail: 'missing 3' }] }
+            }
+        })
+        const { mutation, queryClient, invalidateSpy } = setup()
+        const setSpy = vi.spyOn(queryClient, 'setQueryData')
+
+        await mutation.mutateAsync([2, 1]).catch(() => {})
+
+        expect(setSpy).toHaveBeenLastCalledWith(['libraries'], listed)
+        expect(toastAdd).toHaveBeenCalledTimes(1)
+        expect(toastAdd).toHaveBeenCalledWith(
+            expect.objectContaining({ summary: 'Libraries changed, list refreshed' })
+        )
+        expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }))
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['libraries'] })
+    })
+
+    it('leaves the cached list alone when the ids do not match it', async () => {
+        reorderLibrariesMock.mockReturnValue(new Promise<void>(() => {}))
+        const { mutation, queryClient } = setup()
+        void mutation.mutateAsync([2, 9, 1])
+        await flushPromises()
+        expect(queryClient.getQueryData<Library[]>(['libraries'])).toEqual(listed)
     })
 })

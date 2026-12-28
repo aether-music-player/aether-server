@@ -32,6 +32,34 @@ describe('subsonicClient.getAlbumIndex', () => {
     })
 })
 
+describe('subsonicClient.getMusicFolders', () => {
+    beforeEach(() => subsonicClient.initWithDefaults())
+    afterEach(() => vi.unstubAllGlobals())
+
+    // musicFolderViews v3: the folders in the server's order are all there is;
+    // there is no whole-catalog descriptor to read any more.
+    it('returns the folders in the order the server lists them', async () => {
+        mockFetchOnce({
+            musicFolders: {
+                musicFolder: [
+                    { id: 2, name: 'Zulu' },
+                    { id: 1, name: 'Alpha' }
+                ]
+            }
+        })
+        const folders = await subsonicClient.getMusicFolders()
+        expect(folders).toEqual([
+            { id: 2, name: 'Zulu' },
+            { id: 1, name: 'Alpha' }
+        ])
+    })
+
+    it('returns an empty list when the response omits the folders', async () => {
+        mockFetchOnce({})
+        expect(await subsonicClient.getMusicFolders()).toEqual([])
+    })
+})
+
 describe('subsonicClient album text filter (albumTextFilter)', () => {
     beforeEach(() => subsonicClient.initWithDefaults())
     afterEach(() => vi.unstubAllGlobals())

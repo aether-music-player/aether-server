@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import Sortable from 'sortablejs'
 import Button from 'primevue/button'
 import Tag from 'primevue/tag'
 import DataTable from 'primevue/datatable'
@@ -10,7 +11,8 @@ import {
     useLibraries,
     useCreateLibrary,
     useUpdateLibrary,
-    useDeleteLibrary
+    useDeleteLibrary,
+    useReorderLibraries
 } from '@/composables/useLibraries'
 import type { Library, LibraryInput } from '@/types/libraries'
 import { summarize } from '@/lib/libraryFilters'
@@ -22,6 +24,7 @@ const { data: libraries, isLoading, isError } = useLibraries()
 const createMutation = useCreateLibrary()
 const updateMutation = useUpdateLibrary()
 const deleteMutation = useDeleteLibrary()
+const reorderMutation = useReorderLibraries()
 const confirm = useConfirm()
 
 const dialogVisible = ref(false)
@@ -79,6 +82,52 @@ const { tier } = useViewport()
 // ones a phone admin can live without (the row's dialog still shows all).
 const phoneCols = computed(() => tier.value === 'phone')
 
+// The order is the admin's (sidebar, /browse, getMusicFolders all follow it).
+// Every control sends the whole new id list; useReorderLibraries moves the
+// cached list at once and puts it back if the server refuses.
+function move(from: number, to: number) {
+    const ids = (libraries.value ?? []).map((lib) => lib.id)
+    if (from === to || to < 0 || to >= ids.length) return
+    const [id] = ids.splice(from, 1)
+    ids.splice(to, 0, id)
+    reorderMutation.mutate(ids)
+}
+
+// Drag by the handle (desktop and tablet; phones get only the buttons).
+// SortableJS moves the row in the DOM itself; that move is undone on drop so
+// the rows stay rendered from the query cache, which the mutation updates.
+const tableWrap = ref<HTMLElement | null>(null)
+let sortable: Sortable | null = null
+
+function onSortEnd(evt: Sortable.SortableEvent) {
+    const { item, from, oldIndex, newIndex } = evt
+    if (oldIndex === undefined || newIndex === undefined) return
+    // The row that followed the dragged one before the move: after a move
+    // down it slid up into oldIndex, after a move up it sits one further on.
+    const reference = from.children[oldIndex < newIndex ? oldIndex : oldIndex + 1] ?? null
+    from.insertBefore(item, reference)
+    move(oldIndex, newIndex)
+}
+
+// The table only exists once the libraries loaded non-empty, so Sortable is
+// (re)attached whenever its wrapper comes and goes.
+watch(
+    tableWrap,
+    (wrap) => {
+        sortable?.destroy()
+        sortable = null
+        const tbody = wrap?.querySelector('tbody')
+        if (!tbody) return
+        sortable = Sortable.create(tbody, { handle: '.drag-handle', animation: 150, onEnd: onSortEnd })
+    },
+    { flush: 'post' }
+)
+
+onBeforeUnmount(() => {
+    sortable?.destroy()
+    sortable = null
+})
+
 // A library owns no directory — it is a named filter over the catalog — so the
 // table summarizes what it selects rather than a path. No filters at all
 // means the whole catalog, same sentinel LibraryFilterBuilder shows.
@@ -116,8 +165,15 @@ function warningsTooltip(lib: Library): string {
             </p>
         </div>
 
-        <div v-else class="table-fit">
-            <DataTable :value="libraries" responsiveLayout="scroll">
+        <div v-else ref="tableWrap" class="table-fit">
+            <DataTable :value="libraries" dataKey="id" responsiveLayout="scroll">
+                <Column header="" :hidden="phoneCols" style="width: 2.5rem">
+                    <template #body>
+                        <span class="drag-handle" aria-hidden="true" v-tooltip.top="'Drag to reorder'">
+                            <i class="ms-menu"></i>
+                        </span>
+                    </template>
+                </Column>
                 <Column field="name" header="Name">
                     <template #body="{ data }">
                         <span class="library-name">
@@ -161,8 +217,24 @@ function warningsTooltip(lib: Library): string {
                     :hidden="phoneCols"
                     style="width: 7rem; text-align: right"
                 />
-                <Column header="" style="width: 11rem; text-align: right">
-                    <template #body="{ data }">
+                <Column header="" style="width: 13rem; text-align: right">
+                    <template #body="{ data, index }">
+                        <Button
+                            icon="ms-arrow-upward"
+                            text
+                            rounded
+                            :aria-label="`Move library ${data.name} up`"
+                            :disabled="index === 0"
+                            @click="move(index, index - 1)"
+                        />
+                        <Button
+                            icon="ms-arrow-downward"
+                            text
+                            rounded
+                            :aria-label="`Move library ${data.name} down`"
+                            :disabled="index === (libraries?.length ?? 0) - 1"
+                            @click="move(index, index + 1)"
+                        />
                         <Button
                             icon="ms-edit"
                             text
@@ -242,5 +314,13 @@ function warningsTooltip(lib: Library): string {
 }
 .table-fit {
     overflow-x: auto;
+}
+.drag-handle {
+    display: inline-flex;
+    cursor: grab;
+    color: var(--app-text-secondary);
+}
+.drag-handle:active {
+    cursor: grabbing;
 }
 </style>

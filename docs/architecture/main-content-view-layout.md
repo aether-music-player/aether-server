@@ -313,7 +313,7 @@ chrome like the queue sidebar.
 | --- | --- | --- |
 | Now Playing (`QueueView` full — desktop) | `/` | ✅ `ContentScaffold` (origin of the pattern) |
 | Browse (`MobileBrowseView`, mobile only) | `/browse` | ✅ `ContentScaffold` (`navRoot`, Recipe B body of `BrowseShelf` strips) |
-| Library (discover/albums/artist × list/grid) | `/library` | ✅ `ContentScaffold` (Discover view = Recipe B body via `DiscoveryFeed`; Albums/Artists draw the alphabet rail, so the scaffold gets `rail` there; views switched from the sidebar at the desktop root, and by a Discover/Artists/Albums `SelectButton` group in `#actions` inside a library offering more than one and at the phone root; Albums carries a release-type `SelectButton` bound to `?releaseType=`; `#filter` on Artists, Groupings and ★ Albums, bound to `?q=`) |
+| Library (discover/albums/artist × list/grid) | `/library/:folderId` | ✅ `ContentScaffold` (Discover view = Recipe B body via `DiscoveryFeed`; Albums/Artists draw the alphabet rail, so the scaffold gets `rail` there; a split library's views switched from the sidebar on desktop, and by a Discover/Artists/Albums `SelectButton` group in `#actions` on the phone shell and inside a single-entry library offering more than one; bare `/library` is `LibraryRootView`, which redirects to the first library or shows the "No libraries yet" empty state; Albums carries a release-type `SelectButton` bound to `?releaseType=`; `#filter` on Artists, Groupings and ★ Albums, bound to `?q=`) |
 | Search | `/search` | ✅ `ContentScaffold` |
 | Radio | `/radio` | ✅ `ContentScaffold` |
 | Album detail (`AlbumView`) | `/album/:id` | ✅ `ContentScaffold` (cover in body hero) |

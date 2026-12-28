@@ -163,19 +163,3 @@ func TestGroupingCoverArtResolves(t *testing.T) {
 		t.Fatalf("cover status = %d", resp.StatusCode)
 	}
 }
-
-func TestRootViewsOfferGroupingsOnlyWhenEnabled(t *testing.T) {
-	s := testStore(t)
-	srv := newTestServer(t, s)
-	defer srv.Close()
-
-	if err := s.SaveCatalogSettings(model.CatalogSettings{SplitViews: true, ShowGroupings: true}); err != nil {
-		t.Fatal(err)
-	}
-	var body musicFoldersBody
-	decodeJSON(t, srv.URL+"/rest/getMusicFolders.view", &body)
-	got := body.SubsonicResponse.MusicFolders.Catalog.Views
-	if len(got) != 4 || got[2] != "groupings" || got[3] != "albums" {
-		t.Fatalf("root views = %v", got)
-	}
-}

@@ -39,8 +39,8 @@ interface FormState {
     filters: LibraryFilter[]
 }
 
-// A new library browses like the whole catalog: every view but the opt-in
-// Groupings, opening on Discover — the server's defaults too.
+// A new library offers every view but the opt-in Groupings, opening on
+// Discover — the server's defaults too.
 function emptyForm(): FormState {
     return {
         name: '',
@@ -337,9 +337,10 @@ function onCancel() {
             />
 
             <!-- Independent of the Artists view above: this only takes the
-                 artists off the main Artists page; the library's own Artists
-                 view, when ticked, still lists them. -->
-            <label for="library-hide-artists">Main Artists page</label>
+                 artists out of getArtists without a musicFolderId — the index
+                 other Subsonic apps browse when they pick no library. The
+                 library's own Artists view, when ticked, still lists them. -->
+            <label for="library-hide-artists">Artist index</label>
             <div class="check-option">
                 <Checkbox
                     v-model="form.hide_from_artist_index"
@@ -347,7 +348,9 @@ function onCancel() {
                     binary
                     :invalid="!!fieldErrors['/hide_from_artist_index']"
                 />
-                <label for="library-hide-artists">Hide this library's artists</label>
+                <label for="library-hide-artists">
+                    Hide from the artist index other apps see (browsing without a library)
+                </label>
             </div>
             <Message
                 v-if="fieldErrors['/hide_from_artist_index']"

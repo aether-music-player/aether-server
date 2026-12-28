@@ -13,7 +13,7 @@ import ArtistGrid from '@/components/library/ArtistGrid.vue'
 import GroupingListView from '@/components/library/GroupingListView.vue'
 import GroupingGrid from '@/components/library/GroupingGrid.vue'
 import DiscoveryFeed from '@/components/library/DiscoveryFeed.vue'
-import { useCatalogView, useMusicFolders, useReleaseTypes } from '@/composables/useSubsonicQueries'
+import { useMusicFolders, useReleaseTypes } from '@/composables/useSubsonicQueries'
 import { useAlbumSource, useArtistSource, useGroupingSource } from '@/composables/useLibrarySource'
 import { countSummary, useQueryText } from '@/composables/useListFilter'
 import { useOpenSubsonicExtensions } from '@/composables/useOpenSubsonicExtensions'
@@ -21,7 +21,7 @@ import { useDiscoveryFeed } from '@/composables/useDiscovery'
 import { useViewport } from '@/composables/useViewport'
 import { useUiStore } from '@/store/uiStore'
 import { PRIMARY_RELEASE_TYPES } from '@/lib/releaseTypes'
-import { LIBRARY_VIEWS, inDisplayOrder, openingView } from '@/lib/libraryViews'
+import { LIBRARY_VIEWS, folderViews, openingView } from '@/lib/libraryViews'
 import type { LibraryView as ViewMode } from '@/types/libraries'
 
 type Layout = 'grid' | 'list'
@@ -45,35 +45,24 @@ const folderId = computed<number | undefined>(() => {
 })
 
 const { data: folders } = useMusicFolders()
-const { data: catalog } = useCatalogView()
 const folder = computed(() => folders.value?.find((f) => f.id === folderId.value))
-const folderName = computed(() =>
-    folderId.value === undefined ? 'Library' : (folder.value?.name ?? 'Library')
-)
+const folderName = computed(() => folder.value?.name ?? 'Library')
 
-// What the root offers before (or without) a descriptor saying otherwise: the
-// three base views. Groupings is opt-in, so an older server — or one that has
-// not answered yet — never shows it.
-const ROOT_BASE_VIEWS: readonly ViewMode[] = ['discover', 'artists', 'albums']
-
-// The views this page offers: the root's descriptor at the root, which is the
-// whole catalog; the configured ones inside a library. Empty while the library
-// is unknown — its folders still loading, or an id that names no library.
+// The views this library offers, as its admin configured them — the base views,
+// opening on Discover, on a server without musicFolderViews. Empty while the
+// library is unknown — its folders still loading, or an id that names no library.
 const offeredViews = computed<readonly ViewMode[]>(() =>
-    folderId.value === undefined
-        ? inDisplayOrder(catalog.value?.views ?? ROOT_BASE_VIEWS)
-        : (folder.value?.views ?? [])
+    folder.value ? folderViews(folder.value) : []
 )
 
-// Where the bare path lands: Discover at the root, a library's configured
-// default inside one. Albums when the library offers nothing known, so an id
-// that names no library shows the empty release list it always has.
-const landingView = computed<ViewMode>(() => {
-    if (folderId.value === undefined) return 'discover'
-    return openingView(offeredViews.value, folder.value?.defaultView) ?? 'albums'
-})
+// Where the bare path lands: the library's configured default. Albums when the
+// library offers nothing known, so an id that names no library shows the empty
+// release list it always has.
+const landingView = computed<ViewMode>(
+    () => openingView(offeredViews.value, folder.value?.defaultView) ?? 'albums'
+)
 
-// The view named by the path segment (/library/albums, /library/5/artists).
+// The view named by the path segment (/library/5/artists).
 // The router constrains the segment, so anything else reads as absent.
 const modeParam = computed<ViewMode | null>(() => {
     const raw = route.params.mode
@@ -89,7 +78,7 @@ const viewMode = computed<ViewMode>(() => {
 
 // A library's views are unknown until its folder arrives, and rendering a guess
 // would fetch a list only to swap it out; nothing is fetched until then.
-const viewKnown = computed(() => folderId.value === undefined || folders.value !== undefined)
+const viewKnown = computed(() => folders.value !== undefined)
 
 // A view the library does not offer — a stale link, or a view since turned off —
 // is rewritten to the library's bare path, so the URL names what is shown. Only
@@ -110,19 +99,16 @@ watch(
 // A view's canonical path — the shape the sidebar links use too: the landing
 // view is the bare path, every other view a segment.
 function viewPath(view: ViewMode): string {
-    const base = folderId.value === undefined ? '/library' : `/library/${folderId.value}`
+    const base = `/library/${folderId.value}`
     return view === landingView.value ? base : `${base}/${view}`
 }
 
 // The view switcher, wherever the sidebar is not already switching views: on
-// the phone shell, which has no sidebar, and on the desktop wherever the root or
-// the library has a single sidebar entry. A split one (an entry per view)
-// leaves it to the sidebar — the root splits unless its descriptor says not to.
+// the phone shell, which has no sidebar, and on the desktop wherever the
+// library has a single sidebar entry. A split one (an entry per view) leaves it
+// to the sidebar.
 const viewOptions = computed(() => {
-    const sidebarSwitches =
-        folderId.value === undefined
-            ? (catalog.value?.splitViews ?? true)
-            : !!folder.value?.splitViews
+    const sidebarSwitches = !!folder.value?.splitViews
     const show =
         offeredViews.value.length > 1 && (shell.value === 'mobile' || !sidebarSwitches)
     if (!show) return []
@@ -207,8 +193,7 @@ const filterKey = computed(() => (showsFilter.value ? filterApplied.value : ''))
 // favorites turned on and then apply at once. It is dropped instead, as turning
 // favorites off does — once the extension list has answered, so a reload does
 // not lose it to a server that turns out to filter. Albums only: elsewhere a view
-// switch already drops ?q=, and the root does not know whether it offers
-// Groupings before its catalog descriptor arrives.
+// switch already drops ?q=.
 const hiddenAlbumsQuery = computed(
     () =>
         viewKnown.value &&

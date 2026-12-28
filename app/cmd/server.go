@@ -100,6 +100,10 @@ func runServer(configFile string) error {
 
 	dataStore := store.New(db)
 
+	if err := seedDefaultLibrary(l, dataStore); err != nil {
+		return err
+	}
+
 	// Scan folders live only in the config file. getAppCfg already validated
 	// them, so this cannot fail on a config typo; it builds the set every
 	// consumer below shares.
@@ -260,6 +264,21 @@ func runServer(configFile string) error {
 	}
 
 	return serveWithGracefulShutdown(l, cfg.Obs, mainSrv, scheduler, runner)
+}
+
+// seedDefaultLibrary gives a server with no library the unfiltered "Main", so
+// a first start (or one after the last library was deleted) has something to
+// browse. It runs at every start, after migrate; a failure stops startup.
+func seedDefaultLibrary(l *slog.Logger, s *store.Store) error {
+	created, err := s.EnsureDefaultLibrary(context.Background())
+	if err != nil {
+		return fmt.Errorf("seed default library: %w", err)
+	}
+	if created {
+		l.Info("no library found; created the default library \"Main\"",
+			slog.String("component", "startup"))
+	}
+	return nil
 }
 
 // serveWithGracefulShutdown runs the main HTTP server (and the optional

@@ -38,36 +38,10 @@ func (h *Handler) getMusicFolders(w http.ResponseWriter, r *http.Request) {
 			"icon":        icon,
 		})
 	}
-	cs, err := h.store.GetCatalogSettings()
-	if err != nil {
-		writeError(w, 0, "internal error")
-		return
-	}
 	writeResponse(w, map[string]any{
-		"musicFolders": map[string]any{
-			// The root — the whole catalog, browsed without a musicFolderId —
-			// described the way each folder is (musicFolderViews v2). Its views
-			// are fixed: every one, opening on Discover.
-			"catalog": map[string]any{
-				"views":       rootViews(cs),
-				"defaultView": model.ViewDiscover,
-				"splitViews":  cs.SplitViews,
-			},
-			"musicFolder": folders,
-		},
+		// The folders in the admin-set order (musicFolderViews v3).
+		"musicFolders": map[string]any{"musicFolder": folders},
 	})
-}
-
-// rootViews is what the whole catalog offers: the three base views, plus
-// Groupings when the admin turned it on for the root.
-func rootViews(cs model.CatalogSettings) []model.LibraryView {
-	views := make([]model.LibraryView, 0, 4)
-	for _, v := range model.LibraryViews() {
-		if v != model.ViewGroupings || cs.ShowGroupings {
-			views = append(views, v)
-		}
-	}
-	return views
 }
 
 func (h *Handler) getArtists(w http.ResponseWriter, r *http.Request) {

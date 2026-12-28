@@ -19,27 +19,41 @@ vi.mock('@/composables/useViewport', () => ({
     useViewport: () => ({ shell })
 }))
 
-const discoveryItems = ref<Array<Record<string, unknown>>>([])
-const discoveryLoading = ref(false)
-const discoveryError = ref(false)
+// The page no longer samples the whole catalog's Discovery feed (there is no
+// root Library shelf), so it must not even start that request.
+const useDiscoveryFeed = vi.fn()
 vi.mock('@/composables/useDiscovery', () => ({
-    useDiscoveryFeed: () => ({
-        items: discoveryItems,
-        isLoading: discoveryLoading,
-        isError: discoveryError
-    })
+    useDiscoveryFeed: (...args: unknown[]) => {
+        useDiscoveryFeed(...args)
+        return { items: ref([]), isLoading: ref(false), isError: ref(false) }
+    }
 }))
 
-const folders = ref<Array<{ id: number; name: string; icon?: string }>>([])
+const folders = ref<Array<{ id: number; name: string; icon?: string }> | undefined>([])
+const foldersPending = ref(false)
+const foldersError = ref(false)
 const playlists = ref<Array<{ id: string; name: string }>>([])
+const playlistsPending = ref(false)
 const playlistsError = ref(false)
 const genres = ref<Array<{ value: string }>>([])
+const genresPending = ref(false)
 const stations = ref<Array<{ id: string; name: string }>>([])
+const stationsPending = ref(false)
 vi.mock('@/composables/useSubsonicQueries', () => ({
-    useMusicFolders: () => ({ data: folders }),
-    usePlaylists: () => ({ data: playlists, isLoading: ref(false), isError: playlistsError }),
-    useGenres: () => ({ data: genres, isLoading: ref(false), isError: ref(false) }),
-    useRadioStations: () => ({ data: stations, isLoading: ref(false), isError: ref(false) })
+    useMusicFolders: () => ({ data: folders, isPending: foldersPending, isError: foldersError }),
+    usePlaylists: () => ({
+        data: playlists,
+        isPending: playlistsPending,
+        isLoading: ref(false),
+        isError: playlistsError
+    }),
+    useGenres: () => ({ data: genres, isPending: genresPending, isLoading: ref(false), isError: ref(false) }),
+    useRadioStations: () => ({
+        data: stations,
+        isPending: stationsPending,
+        isLoading: ref(false),
+        isError: ref(false)
+    })
 }))
 
 const logoutMutate = vi.fn()
@@ -116,6 +130,7 @@ const mountView = () =>
                 BrowseShelf: ShelfStub,
                 BrowseAlbumShelf: AlbumShelfStub,
                 Menu: MenuStub,
+                RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
                 Button: {
                     inheritAttrs: false,
                     template: '<button :class="$attrs.class" @click="$emit(\'click\')" />'
@@ -152,14 +167,17 @@ beforeEach(() => {
     host.desktopApp = false
     serverUrl.value = 'http://nas.local:8075'
     shell.value = 'mobile'
-    discoveryItems.value = []
-    discoveryLoading.value = false
-    discoveryError.value = false
+    useDiscoveryFeed.mockClear()
     folders.value = []
+    foldersPending.value = false
+    foldersError.value = false
     playlists.value = []
+    playlistsPending.value = false
     playlistsError.value = false
     genres.value = []
+    genresPending.value = false
     stations.value = []
+    stationsPending.value = false
     isAdmin.value = false
     canSignOut.value = true
     managementApi.value = true
@@ -169,14 +187,13 @@ beforeEach(() => {
 })
 
 describe('MobileBrowseView sections', () => {
-    it('renders the sections in the sidebar’s order, libraries after Library', () => {
+    it('renders the sections in the sidebar’s order, libraries first in server order', () => {
         fillSections()
         folders.value = [
             { id: 1, name: 'Music' },
             { id: 2, name: 'Audiobooks' }
         ]
         expect(sectionTitles(mountView())).toEqual([
-            'Library',
             'Music',
             'Audiobooks',
             'Playlists',
@@ -185,13 +202,10 @@ describe('MobileBrowseView sections', () => {
         ])
     })
 
-    // Same rule as the sidebar: a library is a saved filter, so even the only
-    // one is narrower than the catalog the Library shelf samples.
     it('gives the only library its own shelf', () => {
         fillSections()
         folders.value = [{ id: 1, name: 'Music' }]
         expect(sectionTitles(mountView())).toEqual([
-            'Library',
             'Music',
             'Playlists',
             'Genres',
@@ -202,7 +216,18 @@ describe('MobileBrowseView sections', () => {
     it('adds no per-library shelf when there is no library', () => {
         fillSections()
         folders.value = []
-        expect(sectionTitles(mountView())).toEqual(['Library', 'Playlists', 'Genres', 'Radio'])
+        expect(sectionTitles(mountView())).toEqual(['Playlists', 'Genres', 'Radio'])
+    })
+
+    // D5: each library has its own shelf, so the whole-catalog Library shelf
+    // and its Discovery request are gone.
+    it('has no whole-catalog Library shelf and loads no Discovery feed', () => {
+        fillSections()
+        folders.value = [{ id: 1, name: 'Main' }]
+        const w = mountView()
+        expect(sectionTitles(w)).not.toContain('Library')
+        expect(w.findAllComponents(ShelfStub).map((s) => s.props('to'))).not.toContainEqual({ name: 'library' })
+        expect(useDiscoveryFeed).not.toHaveBeenCalled()
     })
 
     it('points every section at the full view it samples', () => {
@@ -212,22 +237,10 @@ describe('MobileBrowseView sections', () => {
             { id: 2, name: 'Audiobooks' }
         ]
         const w = mountView()
-        expect(shelfByTitle(w, 'Library').props('to')).toEqual({ name: 'library' })
         expect(shelfByTitle(w, 'Playlists').props('to')).toEqual({ name: 'playlists' })
         expect(shelfByTitle(w, 'Genres').props('to')).toEqual({ name: 'genres' })
         expect(shelfByTitle(w, 'Radio').props('to')).toEqual({ name: 'radio' })
         expect(w.findComponent(AlbumShelfStub).props('folderId')).toBe(1)
-    })
-
-    it('samples the discovery feed for the Library shelf, capped at the shelf size', () => {
-        discoveryItems.value = Array.from({ length: BROWSE_SHELF_SIZE + 4 }, (_, i) => ({
-            type: 'album',
-            rank: i,
-            album: { id: `al-${i}`, name: `Album ${i}` }
-        }))
-        const items = shelfByTitle(mountView(), 'Library').props('items') as Array<{ key: string }>
-        expect(items).toHaveLength(BROWSE_SHELF_SIZE)
-        expect(items[0].key).toBe('al-0')
     })
 
     it('caps and keys the playlist, genre and radio shelves', () => {
@@ -250,10 +263,8 @@ describe('MobileBrowseView sections', () => {
 
     it('passes each section its own loading and error state', () => {
         fillSections()
-        discoveryLoading.value = true
         playlistsError.value = true
         const w = mountView()
-        expect(shelfByTitle(w, 'Library').props('loading')).toBe(true)
         expect(shelfByTitle(w, 'Playlists').props('error')).toBe(true)
         expect(shelfByTitle(w, 'Genres').props('error')).toBe(false)
     })
@@ -263,26 +274,95 @@ describe('MobileBrowseView sections', () => {
 // these three sections are left out rather than shown empty.
 describe('MobileBrowseView empty sections', () => {
     it('leaves out Playlists, Genres and Radio when they hold nothing', () => {
-        expect(sectionTitles(mountView())).toEqual(['Library'])
+        expect(sectionTitles(mountView())).toEqual([])
     })
 
     it('leaves out only the sections that are empty', () => {
         genres.value = [{ value: 'Jazz' }]
-        expect(sectionTitles(mountView())).toEqual(['Library', 'Genres'])
+        expect(sectionTitles(mountView())).toEqual(['Genres'])
     })
 
     // Hiding this one would report a network failure as "you have no playlists".
     it('keeps an item-less section that failed to load, for its error line', () => {
         playlistsError.value = true
         const w = mountView()
-        expect(sectionTitles(w)).toEqual(['Library', 'Playlists'])
+        expect(sectionTitles(w)).toEqual(['Playlists'])
         expect(shelfByTitle(w, 'Playlists').props('error')).toBe(true)
     })
+})
 
-    // The Library shelf is the page's primary destination: it says the library is
-    // empty rather than leaving the page blank.
-    it('keeps the Library shelf even with nothing in it', () => {
-        expect(sectionTitles(mountView())).toContain('Library')
+// With no library and nothing in Playlists, Genres or Radio there is no shelf
+// at all, so the page says why instead of looking blank.
+describe('MobileBrowseView empty page', () => {
+    const hint = (w: ReturnType<typeof mountView>) => w.find('.empty-state')
+
+    it('says there is no library yet when nothing has a shelf', () => {
+        const w = mountView()
+        expect(hint(w).exists()).toBe(true)
+        expect(hint(w).find('.empty-title').text()).toBe('No libraries yet')
+        expect(hint(w).text()).toContain('Ask an administrator to create a library.')
+        expect(hint(w).find('a').exists()).toBe(false)
+    })
+
+    it('links an admin with the management API to the library settings', () => {
+        isAdmin.value = true
+        const link = hint(mountView()).find('a')
+        expect(link.exists()).toBe(true)
+        expect(link.attributes('href')).toBe('/settings/libraries')
+    })
+
+    it('sends an admin without the management API to an administrator', () => {
+        isAdmin.value = true
+        managementApi.value = false
+        const w = mountView()
+        expect(hint(w).find('a').exists()).toBe(false)
+        expect(hint(w).text()).toContain('Ask an administrator to create a library.')
+    })
+
+    it('is gone once a library or any other section has something to show', () => {
+        folders.value = [{ id: 1, name: 'Music' }]
+        expect(hint(mountView()).exists()).toBe(false)
+        folders.value = []
+        stations.value = [{ id: 'st-1', name: 'Radio One' }]
+        expect(hint(mountView()).exists()).toBe(false)
+    })
+
+    it('is not shown before the libraries have loaded', () => {
+        folders.value = undefined
+        foldersPending.value = true
+        expect(hint(mountView()).exists()).toBe(false)
+    })
+
+    // Any of them may still bring a shelf, so the hint would flash and vanish.
+    it.each([
+        ['Playlists', playlistsPending],
+        ['Genres', genresPending],
+        ['Radio', stationsPending]
+    ])('is not shown while the %s request is still loading', (_, pending) => {
+        pending.value = true
+        expect(hint(mountView()).exists()).toBe(false)
+    })
+
+    // The same message as bare /library (LibraryRootView), not a blank page and
+    // not "No libraries yet" for a request that never answered.
+    it('says it could not load the libraries when that request fails', () => {
+        folders.value = undefined
+        foldersError.value = true
+        const w = mountView()
+        expect(hint(w).exists()).toBe(true)
+        expect(hint(w).find('.empty-title').text()).toBe('Could not load the libraries')
+        expect(hint(w).text()).not.toContain('No libraries yet')
+    })
+
+    // The other shelves still render, but the missing libraries are a failure,
+    // not an absence.
+    it('says it could not load the libraries above the shelves that did load', () => {
+        fillSections()
+        folders.value = undefined
+        foldersError.value = true
+        const w = mountView()
+        expect(hint(w).find('.empty-title').text()).toBe('Could not load the libraries')
+        expect(sectionTitles(w)).toEqual(['Playlists', 'Genres', 'Radio'])
     })
 })
 

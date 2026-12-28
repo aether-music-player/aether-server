@@ -383,15 +383,21 @@ navigation surface** — the phone's stand-in for `AppSidebar`, and where the
 hamburger `ContentScaffold` puts at the head of every top-level view's header
 navigates (detail views show Back in that spot instead; the browse view itself
 passes `navRoot` so it grows no button back to itself). It is a *page*, so each
-destination shows what is in it: one `BrowseShelf` per section — Library (samples
-the ranked `useDiscoveryFeed`, the same query `/library`'s Discover view renders in
-full), one `BrowseAlbumShelf` per dynamic library (its newest albums; a component
-per library because a composable cannot be called in a loop over a reactive list),
-then Playlists, Genres, Radio — each a heading, `BROWSE_SHELF_SIZE`
+destination shows what is in it: one `BrowseShelf` per section — one
+`BrowseAlbumShelf` per library, in the admin's order as the sidebar lists them
+(its newest albums, whatever views the library offers; a component per library
+because a composable cannot be called in a loop over a reactive list), then
+Playlists, Genres, Radio — each a heading, `BROWSE_SHELF_SIZE`
 (`lib/browseShelf.ts`) items in a horizontally snapping strip, and a "See all"
-link to the full view. Per-library shelves appear from the first library on,
-matching the sidebar: a library is a saved filter, so even the only one is
-narrower than the catalog the Library shelf samples.
+link to the full view. There is no whole-catalog Library shelf and no
+Discovery feed on this page: there is no root library to sample, and each
+library already has its shelf. With no library and nothing in Playlists, Genres
+or Radio there is no shelf at all, so the page shows bare `/library`'s empty
+state, "No libraries yet" (the settings link for admins with a management
+session, "Ask an administrator to create a library." for everyone else) — only
+once the four requests have all settled, so it does not flash; a failed
+libraries request shows "Could not load the libraries" instead, above whatever
+shelves did load. The Wishlist shelf does not count.
 Two things have no shelf to fill and sit in the header: Search, and
 the account entries the desktop keeps in `UserMenu` (User settings → Admin →
 About → Change server, in the desktop app only → Log out) behind a `⋮`
@@ -704,7 +710,7 @@ case.
 
 `LibrariesView` (`views/settings/LibrariesView.vue`, `/settings/libraries`)
 renders two independent panels: `ScanFoldersPanel` (read-only) then
-`LibrariesPanel` (create/edit/delete). A library owns no directory — it is a
+`LibrariesPanel` (create/edit/delete/reorder). A library owns no directory — it is a
 named, **filtered view** over the whole catalog (see
 [architecture.md](architecture.md#scan-folders-config-only)) — so neither
 panel shows a path, a last-scan time, or a config-provisioned badge; the
@@ -721,6 +727,21 @@ is touched." — deleting a library never touches `tracks`. On phone
 the filter summary renders a second time under the name instead (the
 "Settings on phones" pattern above); `settingsTables.phone.spec.ts` pins both
 tiers for this table.
+
+**The rows are the libraries' one order** — the order the sidebar, `/browse`,
+bare `/library` and `getMusicFolders` follow; there is no root (whole-catalog)
+library above them, and the server seeds an unfiltered "Main" into an empty
+table at startup. Two ways to change it, both sending the whole new id list
+through `useReorderLibraries` (→ `PUT /api/v0/libraries/order`): a **drag
+handle** column (SortableJS on the table's `tbody`, `handle: '.drag-handle'`;
+hidden on phones) and **Move up / Move down** arrow icon buttons in the actions
+column before Edit and Delete (disabled at the ends, kept on phones, labelled
+"Move library <name> up/down" for screen readers). Sortable moves the row in
+the DOM itself, so `onSortEnd` puts it back and lets the query cache drive the
+order, as `TrackEditList` does. `useReorderLibraries` writes the new order into
+`['libraries']` at once (`setQueryData`), restores the previous list and toasts
+on error ("Libraries changed, list refreshed" on a `422`, when the list changed
+under the admin), and on settle invalidates `['libraries']` and `['subsonic']`.
 
 **`ScanFoldersPanel`** lists the folders read-only — no dialogs, nothing to
 edit — over `useScanFolders()` (`GET /api/v0/scan-folders`): Name, Path,
@@ -774,54 +795,73 @@ header, outside the loading/error/empty/table switch.
 
 **`LibraryDialog`'s view settings** are three separate controls, all over
 `lib/libraryViews.ts` (the single list of views, labels, icons and display
-order — the sidebar's root Library block shows the same three in the same
-order): a **Views** checkbox group (at least one: the last ticked box is
+order — a split library's sidebar section lists its views in the same order):
+a **Views** checkbox group (at least one: the last ticked box is
 disabled), **Opens on** (a `Select` offering only the ticked views; unticking
 the view it opened on moves it to the first view left; disabled with one
-view), and **Main Artists page — Hide this library's artists**
-(`hide_from_artist_index`). The last is deliberately independent of the
-Artists view: it only keeps the artists off the cross-library index, and a
-library can list its artists in its own Artists view while hiding them from
-the main page. A fourth, **Sidebar** (`SidebarLayoutPicker`: two radio
+view), and **Artist index — Hide from the artist index other apps see
+(browsing without a library)** (`hide_from_artist_index`). The last is
+deliberately independent of the Artists view: it only keeps the artists off
+the unscoped index (`getArtists` without `musicFolderId`, which the SPA never
+asks for — it always browses one library — but other clients do), and a
+library still lists its artists in its own Artists view. A fourth, **Sidebar**
+(`SidebarLayoutPicker`: two radio
 cards, One entry / Entry per view, each holding a themed miniature of the app —
 grey bars for text, the view switch drawn in the page header or as sidebar
 lines; `split_views`), picks how the library appears in `AppSidebar`: one
-entry in the Library block whose page switches views, or a section of its
-own below it — a `.nav-section-label` header with the library's name, then an
+entry whose page switches views, or a section of its own — a
+`.nav-section-label` header with the library's name, then an
 entry per offered view in display order (the view it opens on at the bare
 `/library/:id`, the others at `/library/:id/:mode`; each active only on its
 own view). Collapsed, the header drops, the section keeps its spacer and the
-tooltips read "Library · View". The root has the same choice: the **Main
-library** block (`MainLibraryPanel`, between the scan folders and the
-libraries, the same picker, saving on pick through `useUpdateCatalogSettings`
-→ `PUT /api/v0/libraries/catalog`). The sidebar and `LibraryView` read it from
-`getMusicFolders`' `catalog` descriptor via `useCatalogView`, which shares
-`useMusicFolders`' query (one request, each `select`ing its part); a missing
-descriptor means split. Split, the Library block starts with Discover /
-Artists / Albums; not split, with one **All music** entry (`/library`,
-compass icon, the Library shortcut badge, active on any root view). New libraries default to Discover / Artists / Albums, opening on Discover —
-the server's defaults too (`DEFAULT_LIBRARY_VIEWS`). **Groupings is opt-in:** a fourth checkbox in the views group of the library dialog, unticked for a new library, and a "Show Groupings view" checkbox in `MainLibraryPanel` for the root (`show_groupings` on `PUT /api/v0/libraries/catalog`); the root's `catalog.views` carries it, and the sidebar adds a Groupings entry only when it does. `/views…` errors render on the Views row,
+tooltips read "Library · View". New libraries default to Discover / Artists /
+Albums, opening on Discover — the server's defaults too
+(`DEFAULT_LIBRARY_VIEWS`); the seeded "Main" is the same, split. **Groupings
+is opt-in:** a fourth checkbox in the views group of the library dialog,
+unticked for a new library. `/views…` errors render on the Views row,
 `/default_view` under Opens on.
 
-**`LibraryView`'s views** follow the library: `offeredViews` is the root's
-`catalog.views` at the root (the three base views until a descriptor says
-otherwise) and `folder.views` inside a library (the `musicFolderViews`
-extension); the path's `:mode` shows when offered, else the library's
-default (`openingView`). A mode the library does not offer is rewritten to
-the bare `/library/:folderId` path (query kept) once the folders are loaded —
-before that, nothing is rendered or fetched, since every view looks
-unoffered. The view switcher — a `SelectButton` (`.library-view-switch`,
-the header's `as-button-group` look, first in `#actions` before the filters)
-— renders wherever more than one view is offered and the sidebar is not
-already switching them: always on the mobile shell (no sidebar), and on the
-desktop only where the root or the library has a single sidebar entry (a
-split root or `splitViews` library is switched by the sidebar); on phones
-its labels are visually hidden (kept for screen readers) and the header's
-actions may wrap, since the switcher plus the release-type row overflow 390px
-otherwise. Choosing a view pushes its canonical path: the landing view is the
-bare path, every other
-view a segment. A library's Discover passes `folderId` to `DiscoveryFeed` /
-`useDiscoveryFeed`, so it is that library's own feed.
+**The sidebar's libraries** (`AppSidebar`'s `libraryBlocks`) come straight
+from `useMusicFolders`, strictly in the server's (admin) order, between the
+top entries and Playlists / Genres / Radio. There is no whole-catalog root
+block and no generic "Library" label: back-to-back single-entry libraries
+form one run of entries (the library's icon and name, `/library/:id`, active
+on any of its views), and each split library is a labelled section of its
+own, so a split library placed first really shows first. The `library`
+shortcut badge (`data-shortcut="library"`) sits on the first library's
+default-view entry — its bare `/library/<id>` path, where `D` lands — whichever
+kind it is; no other library entry carries one.
+
+**Bare `/library` (`LibraryRootView`)** has no library of its own: once
+`useMusicFolders` answers, it `router.replace`s to the first library's bare
+path (its default view), so the `D` shortcut and the brand link always land on
+a real library. With no library at all it stays put and shows an empty state,
+"No libraries yet" — admins with a management session get a link to
+`/settings/libraries`, everyone else "Ask an administrator to create a
+library." — so there is no redirect loop; a failed request shows "Could not
+load the libraries" instead. The old root view paths (`/library/artists`,
+`/library/albums`, `/library/groupings`) are gone, not forwarded: `:folderId`
+is numeric (`\d+`), so they match no route.
+
+**`LibraryView`'s views** follow the library: `offeredViews` is
+`folder.views` (the `musicFolderViews` extension) through `folderViews`
+(`lib/libraryViews.ts`), which gives a folder without `views` — a server
+without the extension — the base views (`DEFAULT_LIBRARY_VIEWS`), opening on
+Discover; `AppSidebar` reads a folder's views the same way. The path's
+`:mode` shows when offered, else the library's default (`openingView`). A mode
+the library does not offer is rewritten to the bare `/library/:folderId` path
+(query kept) once the folders are loaded — before that, nothing is rendered
+or fetched, since every view looks unoffered. The view switcher — a
+`SelectButton` (`.library-view-switch`, the header's `as-button-group` look,
+first in `#actions` before the filters) — renders wherever more than one view
+is offered and the sidebar is not already switching them: always on the mobile
+shell (no sidebar), and on the desktop only where the library has a single
+sidebar entry (a `splitViews` library is switched by the sidebar); on phones its
+labels are visually hidden (kept for screen readers) and the header's actions
+may wrap, since the switcher plus the release-type row overflow 390px otherwise.
+Choosing a view pushes its canonical path: the landing view is the bare path,
+every other view a segment. A library's Discover passes `folderId` to
+`DiscoveryFeed` / `useDiscoveryFeed`, so it is that library's own feed.
 
 **Groupings** — shown to users as **Collections** (labels only; the tag, API, routes and code keep "grouping") — (the `albumGroupings` extension; `GroupingGrid` / `GroupingListView` /
 `GroupingCard` / `GroupingRow`, fed by `useGroupingTable`; detail in `GroupingView` at
@@ -1077,9 +1117,10 @@ back to Firefox's quick-find. Don't re-add either as an alias.
 Every nav binding pushes a **named route with no params**: `C` → `home` (Now
 Playing is `/`, where `HomeView` renders `QueueView` on desktop and on mobile
 redirects to `/browse` with `NowPlayingSheet` open — there is no separate
-now-playing route), `D` → `library` with no `folderId` (the cross-collection root
-that opens on the Discover feed — a `folderId` would scope it to one library,
-which is not what the sidebar's Library entry does), plus `P` → `playlists`,
+now-playing route), `D` → `library` with no `folderId` (bare `/library`, which
+`LibraryRootView` replaces with the first library in the admin order at its
+default view — so `D` follows the order without knowing it — or an empty state
+when there is none), plus `P` → `playlists`,
 `G` → `genres`, `R` → `radio`, `S` → `search`.
 
 Two registry-wide guards in `shortcuts.spec.ts` matter at this size: no key may be
@@ -1146,15 +1187,16 @@ the style block — same reason `PlayerControls.railStyles.spec.ts` exists.
 Sidebar anchors come from a per-item `shortcut` field on `AppSidebar`'s `NavItem`
 (not a `NAV_SHORTCUT_ANCHORS` routeName map): every nav loop binds the same
 `:data-shortcut="item.shortcut"` attribute, so which entries anchor is entirely
-data-driven — every entry in `topItems` and `bottomItems` sets one, as does the
-Discover entry in `libraryModes`, six in total. The three library modes
-(Discover/Artists/Albums) share `routeName: 'library'`, but only Discover's
-entry sets `shortcut`; Albums/Artists and every `folderItems` entry leave
-it unset, since anchoring more than one of them would let the overlay badge
-whichever it found first instead of the cross-collection root. That is why
+data-driven — every entry in `topItems` and `bottomItems` but Wishlist sets
+one, as does the first library's default-view entry in `libraryBlocks`, six in
+total. Every library entry shares `routeName: 'library'`, but only the first
+library's bare-path entry (its single entry, or in a split section the view it
+opens on) sets `shortcut: 'library'`; every later library and every other view
+entry leaves it unset, since anchoring more than one of them would let the
+overlay badge whichever it found first instead of where `D` lands. That is why
 `AppSidebar.shortcutAnchor.spec.ts` asserts a bare *count* of anchored entries — a
-count is what catches an anchor leaking onto the folder rows or the other three
-modes.
+count is what catches an anchor leaking onto a later library or another view
+entry.
 
 The panel sits **top-right**, not centred: the player bar it badges runs along the
 bottom and the nav entries it badges run down the left edge, both of which a

@@ -40,20 +40,17 @@ const routes: RouteRecordRaw[] = [
         meta: { flush: true }
     },
     {
-        // The cross-collection root. Bare /library is Discover (the default,
-        // cross-collection ranked feed); the other views are real path segments,
-        // /library/albums, /library/artists and /library/groupings. The segment
-        // only names those, so there is deliberately no /library/discover — the root's
-        // Discover is only ever the bare path.
-        path: '/library/:mode(albums|artists|groupings)?',
+        // No library of its own: LibraryRootView sends it on to the first
+        // library in the admin order, or shows an empty state when there is
+        // none. Where the D shortcut and the brand link land. The whole-catalog
+        // root and its view paths (/library/artists, ...) are gone.
+        path: '/library',
         name: 'library',
-        component: () => import('@/views/LibraryView.vue'),
-        props: true,
+        component: () => import('@/views/LibraryRootView.vue'),
         meta: { flush: true }
     },
     {
-        // A single library. folderId is numeric so it never collides with the
-        // mode segment above; bare /library/5 opens the library's default view,
+        // A single library. folderId is numeric; bare /library/5 opens the library's default view,
         // and the optional trailing mode (/library/5/artists) names another of
         // its views. LibraryView rewrites a view the library does not offer back
         // to the bare path.

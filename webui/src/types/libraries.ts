@@ -44,14 +44,6 @@ export interface LibraryInput {
     filters: LibraryFilter[]
 }
 
-/** The root library's settings — the whole catalog, browsed without a library. */
-export interface CatalogSettings {
-    /** Each root view its own sidebar entry, instead of one entry whose page switches them. */
-    split_views: boolean
-    /** The root also offers the Groupings view (the GROUPING tag); off by default. */
-    show_groupings: boolean
-}
-
 export interface LibraryPreview {
     track_count: number
     album_count: number

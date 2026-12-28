@@ -3,7 +3,10 @@ package libraries
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,6 +70,9 @@ type libraryDTO struct {
 	HideFromArtistIndex bool                `json:"hide_from_artist_index"`
 	SplitViews          bool                `json:"split_views"`
 	Icon                string              `json:"icon"`
+	// Position is the library's place in the admin-set order, 0 first;
+	// read-only, changed only through PUT /libraries/order.
+	Position int `json:"position"`
 	// Filters selects the library's tracks; always emitted as an array (see
 	// modelToDTO), never null.
 	Filters []model.LibraryFilter `json:"filters"`
@@ -131,6 +137,7 @@ func (h *Handler) modelToDTO(lib model.Library) (libraryDTO, error) {
 		HideFromArtistIndex: lib.HideFromArtistIndex,
 		SplitViews:          lib.SplitViews,
 		Icon:                icon,
+		Position:            lib.Position,
 		Filters:             filters,
 		Warnings:            warnings,
 		CreatedAt:           lib.CreatedAt,
@@ -143,8 +150,7 @@ func (h *Handler) Routes(r *mux.Router) {
 	r.Path("/libraries/browse").Methods(http.MethodGet).HandlerFunc(h.browse)
 	r.Path("/libraries/filter-options").Methods(http.MethodGet).HandlerFunc(h.filterOptions)
 	r.Path("/libraries/preview").Methods(http.MethodPost).HandlerFunc(h.preview)
-	r.Path("/libraries/catalog").Methods(http.MethodGet).HandlerFunc(h.getCatalog)
-	r.Path("/libraries/catalog").Methods(http.MethodPut).HandlerFunc(h.updateCatalog)
+	r.Path("/libraries/order").Methods(http.MethodPut).HandlerFunc(h.reorder)
 	r.Path("/libraries").Methods(http.MethodGet).HandlerFunc(h.list)
 	r.Path("/libraries").Methods(http.MethodPost).HandlerFunc(h.create)
 	r.Path("/libraries/{id:[0-9]+}").Methods(http.MethodGet).HandlerFunc(h.get)
@@ -439,6 +445,64 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// orderDTO is the body of PUT /libraries/order: every library id, first to last.
+// IDs stays nil when ids is absent or null, and is empty for an explicit [].
+type orderDTO struct {
+	IDs []uint `json:"ids"`
+}
+
+// reorder rewrites the libraries' order. ids is required, and must name every
+// library exactly once; anything else is a 422 itemising each fault, and
+// nothing is written.
+func (h *Handler) reorder(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxLibraryBodyBytes)
+	var in orderDTO
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		return
+	}
+	if in.IDs == nil {
+		h.Problems.WriteValidation(w, r, "the order must name every library exactly once",
+			problemjson.FieldError{Pointer: "/ids", Detail: "ids is required"})
+		return
+	}
+	err := h.Store.ReorderLibraries(r.Context(), in.IDs)
+	var mismatch *store.OrderMismatchError
+	if errors.As(err, &mismatch) {
+		h.Problems.WriteValidation(w, r, "the order must name every library exactly once", orderFieldErrors(in.IDs, mismatch)...)
+		return
+	}
+	if err != nil {
+		h.Problems.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// orderFieldErrors turns a refused order into one field error per fault: each
+// unknown or repeated id at /ids/<i>, in request order, then the libraries the
+// list leaves out at /ids.
+func orderFieldErrors(ids []uint, m *store.OrderMismatchError) []problemjson.FieldError {
+	byIndex := make(map[int]string, len(m.Unknown)+len(m.Duplicate))
+	for _, i := range m.Unknown {
+		byIndex[i] = fmt.Sprintf("no library has id %d", ids[i])
+	}
+	for _, i := range m.Duplicate {
+		byIndex[i] = fmt.Sprintf("library %d is already listed earlier", ids[i])
+	}
+	fields := make([]problemjson.FieldError, 0, len(byIndex)+1)
+	for _, i := range slices.Sorted(maps.Keys(byIndex)) {
+		fields = append(fields, problemjson.FieldError{Pointer: "/ids/" + strconv.Itoa(i), Detail: byIndex[i]})
+	}
+	if len(m.Missing) > 0 {
+		fields = append(fields, problemjson.FieldError{
+			Pointer: "/ids",
+			Detail:  fmt.Sprintf("the order leaves out libraries %v", m.Missing),
+		})
+	}
+	return fields
 }
 
 // Map store errors to API status codes.

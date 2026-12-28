@@ -104,11 +104,6 @@ func TestBrowsingRejectsWrongKindID(t *testing.T) {
 type musicFoldersBody struct {
 	SubsonicResponse struct {
 		MusicFolders struct {
-			Catalog struct {
-				Views       []string `json:"views"`
-				DefaultView string   `json:"defaultView"`
-				SplitViews  bool     `json:"splitViews"`
-			} `json:"catalog"`
 			MusicFolder []struct {
 				ID          uint     `json:"id"`
 				Name        string   `json:"name"`
@@ -139,52 +134,28 @@ func TestGetMusicFoldersFromDB(t *testing.T) {
 	if len(folders) != 2 {
 		t.Fatalf("expected 2 folders, got %d", len(folders))
 	}
-	// Ordered by name ascending (ListLibraries order).
-	if folders[0].Name != "Alpha" || folders[1].Name != "Zulu" {
+	// ListLibraries order: both rows sit at position 0, so the id decides —
+	// insertion order, not the name.
+	zulu, alpha := folders[0], folders[1]
+	if zulu.Name != "Zulu" || alpha.Name != "Alpha" {
 		t.Fatalf("unexpected order: %+v", folders)
 	}
-	if want := []string{"discover", "artists", "albums"}; !slices.Equal(folders[0].Views, want) || folders[0].DefaultView != "discover" {
-		t.Fatalf("Alpha: got views %v opening on %q, want %v opening on discover", folders[0].Views, folders[0].DefaultView, want)
+	if want := []string{"discover", "artists", "albums"}; !slices.Equal(alpha.Views, want) || alpha.DefaultView != "discover" {
+		t.Fatalf("Alpha: got views %v opening on %q, want %v opening on discover", alpha.Views, alpha.DefaultView, want)
 	}
-	if want := []string{"artists", "albums"}; !slices.Equal(folders[1].Views, want) || folders[1].DefaultView != "artists" {
-		t.Fatalf("Zulu: got views %v opening on %q, want %v opening on artists", folders[1].Views, folders[1].DefaultView, want)
+	if want := []string{"artists", "albums"}; !slices.Equal(zulu.Views, want) || zulu.DefaultView != "artists" {
+		t.Fatalf("Zulu: got views %v opening on %q, want %v opening on artists", zulu.Views, zulu.DefaultView, want)
 	}
-	if folders[1].Icon != "heart" {
-		t.Fatalf("Zulu: expected icon=heart, got %q", folders[1].Icon)
+	if zulu.Icon != "heart" {
+		t.Fatalf("Zulu: expected icon=heart, got %q", zulu.Icon)
 	}
-	if folders[0].Icon != "folder" {
-		t.Fatalf("Alpha: expected icon=folder (default), got %q", folders[0].Icon)
+	if alpha.Icon != "folder" {
+		t.Fatalf("Alpha: expected icon=folder (default), got %q", alpha.Icon)
 	}
-	if folders[0].SplitViews || !folders[1].SplitViews {
-		t.Fatalf("got splitViews Alpha=%v Zulu=%v, want false (default) and true", folders[0].SplitViews, folders[1].SplitViews)
-	}
-
-}
-
-// The root is described like a folder, without an id: every view, opening on
-// Discover, split until the catalog settings say otherwise.
-func TestGetMusicFoldersCatalog(t *testing.T) {
-	s := testStore(t)
-	srv := newTestServer(t, s)
-	defer srv.Close()
-
-	var body musicFoldersBody
-	decodeJSON(t, srv.URL+"/rest/getMusicFolders.view", &body)
-	catalog := body.SubsonicResponse.MusicFolders.Catalog
-	if want := []string{"discover", "artists", "albums"}; !slices.Equal(catalog.Views, want) || catalog.DefaultView != "discover" {
-		t.Fatalf("got views %v opening on %q, want %v opening on discover", catalog.Views, catalog.DefaultView, want)
-	}
-	if !catalog.SplitViews {
-		t.Fatal("expected the root to split its views by default")
+	if alpha.SplitViews || !zulu.SplitViews {
+		t.Fatalf("got splitViews Alpha=%v Zulu=%v, want false (default) and true", alpha.SplitViews, zulu.SplitViews)
 	}
 
-	if err := s.SaveCatalogSettings(model.CatalogSettings{SplitViews: false}); err != nil {
-		t.Fatal(err)
-	}
-	decodeJSON(t, srv.URL+"/rest/getMusicFolders.view", &body)
-	if body.SubsonicResponse.MusicFolders.Catalog.SplitViews {
-		t.Fatal("expected splitViews=false once saved")
-	}
 }
 
 func TestGetAlbumDiscTitles(t *testing.T) {
@@ -507,14 +478,23 @@ func TestMusicFolderLookupFailureIsAnError(t *testing.T) {
 // fields OpenSubsonic plus its two advertised extensions (musicFolderViews,
 // musicFolderIcon) define. A library's filters and whether it is hidden from
 // the artist index are purely internal, server-side details and must never
-// leak onto the wire.
+// leak onto the wire. musicFolders carries no catalog descriptor
+// (musicFolderViews v3), and its folders come in the admin-set order.
 func TestGetMusicFoldersShapeIsUnchanged(t *testing.T) {
 	s := testStore(t)
-	db := s.DB()
-	db.Create(&model.Library{
+	filtered := &model.Library{
 		Name: "Filtered", DefaultView: model.ViewArtists, HideFromArtistIndex: true, Icon: "heart",
 		Filters: []model.LibraryFilter{{Field: model.FilterFormat, Values: []string{"flac"}}},
-	})
+	}
+	plain := &model.Library{Name: "Plain"}
+	for _, lib := range []*model.Library{filtered, plain} {
+		if err := s.CreateLibrary(lib); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ReorderLibraries(t.Context(), []uint{plain.ID, filtered.ID}); err != nil {
+		t.Fatal(err)
+	}
 
 	srv := newTestServer(t, s)
 	defer srv.Close()
@@ -527,23 +507,27 @@ func TestGetMusicFoldersShapeIsUnchanged(t *testing.T) {
 
 	var body struct {
 		SubsonicResponse struct {
-			MusicFolders struct {
-				MusicFolder []map[string]json.RawMessage `json:"musicFolder"`
-			} `json:"musicFolders"`
+			MusicFolders map[string]json.RawMessage `json:"musicFolders"`
 		} `json:"subsonic-response"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	folders := body.SubsonicResponse.MusicFolders.MusicFolder
-	if len(folders) != 1 {
-		t.Fatalf("expected 1 folder, got %d", len(folders))
+	keys := slices.Sorted(maps.Keys(body.SubsonicResponse.MusicFolders))
+	if want := []string{"musicFolder"}; !slices.Equal(keys, want) {
+		t.Fatalf("musicFolders keys = %v, want exactly %v — no catalog descriptor", keys, want)
 	}
-	got := make([]string, 0, len(folders[0]))
-	for k := range folders[0] {
-		got = append(got, k)
+	var folders []map[string]json.RawMessage
+	if err := json.Unmarshal(body.SubsonicResponse.MusicFolders["musicFolder"], &folders); err != nil {
+		t.Fatal(err)
 	}
-	slices.Sort(got)
+	if len(folders) != 2 {
+		t.Fatalf("expected 2 folders, got %d", len(folders))
+	}
+	if string(folders[0]["name"]) != `"Plain"` || string(folders[1]["name"]) != `"Filtered"` {
+		t.Fatalf("folder order = %s, %s; want Plain, Filtered (the admin order)", folders[0]["name"], folders[1]["name"])
+	}
+	got := slices.Sorted(maps.Keys(folders[1]))
 	want := []string{"defaultView", "icon", "id", "name", "splitViews", "views"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("musicFolder keys = %v, want exactly %v — no filter may leak into /rest", got, want)

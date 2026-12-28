@@ -1,14 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { useToast } from 'primevue/usetoast'
 import * as LibrariesApi from '@/lib/api/Libraries'
-import type { CatalogSettings, Library, LibraryInput, LibraryFilterOptions } from '@/types/libraries'
+import type { Library, LibraryInput, LibraryFilterOptions } from '@/types/libraries'
 import { apiErrorMessage, apiFieldErrors } from '@/lib/apiError'
 
 export const libraryQueryKeys = {
     all: ['libraries'] as const,
     detail: (id: number) => ['libraries', id] as const,
-    filterOptions: ['libraries', 'filter-options'] as const,
-    catalog: ['libraries', 'catalog'] as const
+    filterOptions: ['libraries', 'filter-options'] as const
 }
 
 export function useLibraries() {
@@ -119,35 +118,47 @@ export function useDeleteLibrary() {
     })
 }
 
-// The root library's settings, as the admin panel edits them. Everyone else
-// reads them from getMusicFolders' catalog descriptor (useCatalogView).
-export function useCatalogSettings() {
-    return useQuery<CatalogSettings>({
-        queryKey: libraryQueryKeys.catalog,
-        queryFn: () => LibrariesApi.getCatalogSettings(),
-        staleTime: 30 * 1000
-    })
-}
-
-export function useUpdateCatalogSettings() {
+// Saves the admin order on drop (or Move up/down). The cached list moves at
+// once and goes back if the save fails; either way the list and the Subsonic
+// music folders (the sidebar's order) are refetched. A 422 means the ids no
+// longer match the libraries — someone added or deleted one — so the refetch
+// is the fix and the toast says so.
+export function useReorderLibraries() {
     const qc = useQueryClient()
     const toast = useToast()
-    return useMutation({
-        // A partial body: the API keeps every field the request omits.
-        mutationFn: (input: Partial<CatalogSettings>) => LibrariesApi.updateCatalogSettings(input),
-        onSuccess: (settings) => {
-            qc.setQueryData(libraryQueryKeys.catalog, settings)
-            // The sidebar reads the setting from the Subsonic music folders.
-            qc.invalidateQueries({ queryKey: ['subsonic'] })
-            toast.add({ severity: 'success', summary: 'Main library updated', life: 3000 })
+    return useMutation<void, unknown, number[], { previous?: Library[] }>({
+        mutationFn: (ids) => LibrariesApi.reorderLibraries(ids),
+        onMutate: async (ids) => {
+            await qc.cancelQueries({ queryKey: libraryQueryKeys.all, exact: true })
+            const previous = qc.getQueryData<Library[]>(libraryQueryKeys.all)
+            if (previous) {
+                const byId = new Map(previous.map((lib) => [lib.id, lib]))
+                const next = ids.flatMap((id) => byId.get(id) ?? [])
+                // Only a full permutation moves the list; anything else is
+                // left for the server to refuse and the refetch to settle.
+                if (next.length === previous.length && new Set(ids).size === ids.length) {
+                    qc.setQueryData(libraryQueryKeys.all, next)
+                }
+            }
+            return { previous }
         },
-        onError: (err: any) => {
+        onError: (err, _ids, context) => {
+            if (context?.previous) qc.setQueryData(libraryQueryKeys.all, context.previous)
+            const status = (err as { response?: { status?: number } } | null)?.response?.status
+            if (status === 422) {
+                toast.add({ severity: 'warn', summary: 'Libraries changed, list refreshed', life: 4000 })
+                return
+            }
             toast.add({
                 severity: 'error',
-                summary: 'Failed to update the main library',
+                summary: 'Failed to reorder libraries',
                 detail: apiErrorMessage(err),
                 life: 5000
             })
+        },
+        onSettled: () => {
+            qc.invalidateQueries({ queryKey: libraryQueryKeys.all })
+            qc.invalidateQueries({ queryKey: ['subsonic'] })
         }
     })
 }

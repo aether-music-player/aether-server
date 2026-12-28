@@ -8,7 +8,7 @@ versus `/rest`. This doc records the conventions the metadata picture/raw-tag
 so they apply to every `/api/v0` endpoint you add or touch, not only
 metadata's. The worked example throughout is
 `app/router/handlers/metadata/{metadata,pictures,raw}.go` plus the
-machine-readable seed spec, `docs/openapi/aether-v0.yaml`.
+machine-readable spec, `docs/openapi/aether-v0.yaml`.
 
 ## Bounded URLs: no list in a `GET`/`DELETE` URL
 
@@ -54,8 +54,8 @@ path-item level (a `parameters` array as a sibling of `get`/`delete`, which
 applies to every operation on that path) — a shared param is just as capable
 of causing a 431 as one declared under the operation. `make spec-lint` only
 catches a violation in an endpoint that's actually described in
-`docs/openapi/aether-v0.yaml` — the spec is a seed (see below), so a new
-`/api/v0` `GET`/`DELETE` isn't linted at all until you add it there.
+`docs/openapi/aether-v0.yaml` — which is every mounted route, since
+`TestOpenAPICoversAllV1Routes` fails on one the spec lacks (see below).
 
 ## A read that needs a list is a `POST` to a read sub-resource
 
@@ -172,6 +172,10 @@ payload does not: `libraries.validateDTO` answers the FIRST of `/name` and
 `/icon` alone, then `resolveViews` the views and `/default_view`, each
 returning before filters are looked at, and `libraryfilter.Validate` answers
 `/filters` alone when a request sends more than `MaxFilters` of them.
+`PUT /libraries/order` (`{ids[]}`, the whole admin order; `204` on success)
+itemizes too: an unknown or repeated id at `/ids/<i>`, and a missing id or a
+wrong count at `/ids` — the store's `*OrderMismatchError` carries both, and
+nothing is written unless `ids` is an exact permutation of the libraries.
 
 **Status convention, confirmed across every handler:** `422` is
 `Writer.WriteValidation` — hard-coded to `http.StatusUnprocessableEntity`,
@@ -338,19 +342,21 @@ that no `paths:` key hard-codes `/api/v0` (only `servers[0].url` and prose
 may). A Spectral rule forbidding a literal `/api/v0` substring inside any
 `paths` key would be a natural follow-up; none exists yet.
 
-## The seed OpenAPI spec — what's specced, what isn't
+## The OpenAPI spec — every route, checked by tests
 
 `docs/openapi/aether-v0.yaml` is the machine-readable contract for
-`/api/v0`, but it is a **seed**: today it covers only the metadata editor's
-picture/raw-tag surface (the endpoints this doc uses as its worked examples)
-plus the shared `Problem`/`ValidationProblem`/`FieldError` components. Not
-yet specced — real, mounted endpoints per `app/router/api_v0.go`, just not
-described here: `artists`, `users`, `tasks`, `tokens`, `radiobrowser`,
-`auth`, `libraries`, `health`/`version`/`me`, and the rest of `/metadata/*`
-(`capabilities`, `identify`, `identify-album`, the structured editor's
-`PUT /metadata/tracks`). Extending the spec to those groups is the standing
-"align v1 with OpenAPI" initiative (`TODO.md`) — when you touch one of them,
-consider adding its spec coverage rather than letting the gap widen.
+`/api/v0`, and it describes **every mounted route** — `metadata`, `artists`,
+`musicbrainz`, `radiobrowser`, `auth` (tokens included), `users`, `tasks`,
+`libraries` (with `PUT /libraries/order`), `scan-folders`, `wishlist`, and
+`health`/`version`/`me` — plus the shared `Problem`/`ValidationProblem`/
+`FieldError` components. `TestOpenAPICoversAllV1Routes`
+(`app/router/openapi_coverage_test.go`) mounts `/api/v0` with every optional
+handler on and fails on a route the spec lacks or a spec path no route
+serves, so a new endpoint lands with its spec entry in the same change. The
+`TestContract*` tests (`app/router/openapi_response_contract_test.go`) check
+real responses of the bootstrap, error, libraries (`TestContractLibrariesOrder`
+among them), scan-folders, users, tokens and tasks endpoints against their
+schemas.
 
 Validate any spec edit with `make spec-lint` (`cd webui && npm run
 spec-lint`, which runs `spectral lint ../docs/openapi/aether-v0.yaml -r

@@ -8,13 +8,11 @@ import BrandMark from '@/components/common/BrandMark.vue'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
 import BrowseAlbumShelf from '@/components/library/BrowseAlbumShelf.vue'
 import BrowseShelf from '@/components/library/BrowseShelf.vue'
-import DiscoveryFeedItem from '@/components/library/DiscoveryFeedItem.vue'
 import GenreCard from '@/components/library/GenreCard.vue'
 import PlaylistCard from '@/components/library/PlaylistCard.vue'
 import RadioStationCard from '@/components/library/RadioStationCard.vue'
 import { useAuth } from '@/composables/useAuth'
 import { useChangeServer } from '@/composables/useChangeServer'
-import { useDiscoveryFeed } from '@/composables/useDiscovery'
 import {
     useGenres,
     useMusicFolders,
@@ -34,8 +32,8 @@ import { isDesktopApp } from '@/lib/host'
  * needs none of an overlay's route-change / system-back bookkeeping, since
  * leaving it is ordinary navigation.
  *
- * Sections follow the sidebar's order — Library, one shelf per dynamic library,
- * Playlists, Genres, Radio — each a heading, a few items, and a "See all" link to
+ * Sections follow the sidebar's order — one shelf per library, in the server's
+ * order, then Playlists, Genres, Radio — each a heading, a few items, and a "See all" link to
  * the full view; the last three drop out of the page entirely when they hold
  * nothing (see the show* computeds). Two things the drawer listed have no shelf
  * to fill and live in
@@ -46,7 +44,7 @@ import { isDesktopApp } from '@/lib/host'
  * here as on any other route.
  *
  * Mobile only: the desktop shell has the sidebar, so arriving at desktop width
- * (bookmark, rotation) replaces the route with /library — the mirror of the guard
+ * (bookmark, rotation) replaces the route with /library (the first library) — the mirror of the guard
  * `HomeView` applies in the other direction.
  */
 const router = useRouter()
@@ -62,42 +60,26 @@ watch(
     { immediate: true }
 )
 
-// The Library shelf samples the whole catalog's ranked Discovery feed — the same
-// query the root `/library`'s Discover view renders in full, so this costs no
-// extra request once either surface has been visited. The per-library shelves
-// below show newest albums instead, whatever views their library offers.
-const {
-    items: discoveryItems,
-    isLoading: discoveryLoading,
-    isError: discoveryError
-} = useDiscoveryFeed()
-const discoveryShelf = computed(() =>
-    discoveryItems.value.slice(0, BROWSE_SHELF_SIZE).map((entry) => ({
-        key: entry.type === 'album' ? entry.album.id : entry.playlist.id,
-        entry
-    }))
-)
-
-// Same rule as the sidebar: shown from the first library on. A library is a
-// saved filter, so even a single one is a narrower view than the whole catalog
-// — which is what the Library shelf above samples.
-const { data: musicFolders } = useMusicFolders()
+// One shelf per library, in the server's (admin) order, as the sidebar lists
+// them: there is no whole-catalog root shelf. Each shows its newest albums,
+// whatever views its library offers.
+const { data: musicFolders, isPending: foldersPending, isError: foldersError } = useMusicFolders()
 const libraryShelves = computed(() => musicFolders.value ?? [])
 
-const { data: playlists, isError: playlistsError } = usePlaylists()
+const { data: playlists, isPending: playlistsPending, isError: playlistsError } = usePlaylists()
 const playlistShelf = computed(() =>
     (playlists.value ?? [])
         .slice(0, BROWSE_SHELF_SIZE)
         .map((playlist) => ({ key: playlist.id, playlist }))
 )
 
-const { data: genres, isError: genresError } = useGenres()
+const { data: genres, isPending: genresPending, isError: genresError } = useGenres()
 // Keyed by `value`: a genre has no id (see BrowseShelf).
 const genreShelf = computed(() =>
     (genres.value ?? []).slice(0, BROWSE_SHELF_SIZE).map((genre) => ({ key: genre.value, genre }))
 )
 
-const { data: stations, isError: stationsError } = useRadioStations()
+const { data: stations, isPending: stationsPending, isError: stationsError } = useRadioStations()
 const radioShelf = computed(() =>
     (stations.value ?? []).slice(0, BROWSE_SHELF_SIZE).map((station) => ({ key: station.id, station }))
 )
@@ -111,11 +93,34 @@ const radioShelf = computed(() =>
 //     failure as "you have no playlists";
 //   - a section in flight stays out and appears with its items rather than
 //     flashing a spinner that turns out to be nothing.
-// The Library shelf is exempt: it is the page's primary destination, so an empty
-// library says so rather than leaving the page blank.
+// A library's shelf is exempt (BrowseAlbumShelf): an empty library says so.
 const showPlaylists = computed(() => playlistShelf.value.length > 0 || playlistsError.value)
 const showGenres = computed(() => genreShelf.value.length > 0 || genresError.value)
 const showRadio = computed(() => radioShelf.value.length > 0 || stationsError.value)
+
+// With no library and none of the sections above, the page has no music shelf
+// at all, so it says why rather than looking blank — the same hint as bare
+// /library (LibraryRootView). Only once the libraries, playlists, genres and
+// radio requests have all settled: any one still in flight may yet bring a
+// shelf, and the hint would flash and vanish. A failed libraries request is not
+// "no library": the page says so instead, with LibraryRootView's message, above
+// whatever shelves did load. The admin-only Wishlist does not count: it is a
+// list of what is missing, not something to browse.
+const showEmptyHint = computed(
+    () =>
+        !foldersError.value &&
+        !foldersPending.value &&
+        !playlistsPending.value &&
+        !genresPending.value &&
+        !stationsPending.value &&
+        libraryShelves.value.length === 0 &&
+        !showPlaylists.value &&
+        !showGenres.value &&
+        !showRadio.value
+)
+// The library settings are admin-only and live on /api/v0, which a key session
+// does not have.
+const canManageLibraries = computed(() => isAdmin.value && managementApi.value)
 
 // The wishlist rides on the admin-only /api/v0, so its section is an admin's
 // only. Its entries have no cover until a scan finds them, so the section is a
@@ -203,19 +208,19 @@ const toggleAccountMenu = (event: Event): void => accountMenu.value?.toggle(even
 
         <div class="browse-body">
             <div class="browse-shelves content-col">
-                <BrowseShelf
-                    title="Library"
-                    icon="ms-explore"
-                    :to="{ name: 'library' }"
-                    :items="discoveryShelf"
-                    :loading="discoveryLoading"
-                    :error="discoveryError"
-                    error-text="Could not load the discovery feed"
-                >
-                    <template #card="{ item }">
-                        <DiscoveryFeedItem :entry="item.entry" layout="grid" />
-                    </template>
-                </BrowseShelf>
+                <div v-if="foldersError" class="empty-state">
+                    <i class="ms-warning" style="font-size: 3rem" aria-hidden="true"></i>
+                    <p class="empty-title">Could not load the libraries</p>
+                </div>
+                <div v-else-if="showEmptyHint" class="empty-state">
+                    <i class="ms-library-music" style="font-size: 3rem" aria-hidden="true"></i>
+                    <p class="empty-title">No libraries yet</p>
+                    <p v-if="canManageLibraries" class="empty-hint">
+                        A library is a view over your music. Create one in
+                        <RouterLink to="/settings/libraries">the library settings</RouterLink>.
+                    </p>
+                    <p v-else class="empty-hint">Ask an administrator to create a library.</p>
+                </div>
 
                 <BrowseAlbumShelf
                     v-for="folder in libraryShelves"
@@ -330,5 +335,28 @@ const toggleAccountMenu = (event: Event): void => accountMenu.value?.toggle(even
 .browse-shelves {
     display: flex;
     flex-direction: column;
+}
+
+/* Same empty state as LibraryRootView's. */
+.empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 4rem 1rem;
+    gap: 1rem;
+    color: var(--app-text-secondary);
+    text-align: center;
+}
+.empty-state p {
+    margin: 0;
+}
+.empty-title {
+    font-weight: 600;
+    color: var(--app-text-primary);
+}
+.empty-hint {
+    max-width: 28rem;
+    line-height: 1.5;
 }
 </style>

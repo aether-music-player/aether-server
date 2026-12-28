@@ -9,6 +9,10 @@ import "time"
 type Library struct {
 	ID   uint   `gorm:"primaryKey"`
 	Name string `gorm:"not null;uniqueIndex"`
+	// Position is the library's place in the one order the admin sets: lists
+	// follow it, then the id. Only store.CreateLibrary (last) and
+	// store.ReorderLibraries write it.
+	Position int `gorm:"not null;default:0;index"`
 	// Views are the ways the library can be browsed, in LibraryViews order;
 	// DefaultView is the one of them it opens on. The column defaults give a
 	// library created with just a name every view, opening on Discover — the
@@ -86,25 +90,4 @@ const (
 type LibraryFilter struct {
 	Field  LibraryFilterField `json:"field"`
 	Values []string           `json:"values"`
-}
-
-// CatalogSettings configures the root library — the whole catalog, browsed
-// without a library. It is a single row (ID 1); store.GetCatalogSettings answers
-// the defaults below until one is saved.
-type CatalogSettings struct {
-	ID uint `gorm:"primaryKey"`
-	// SplitViews lists each of the root's views as its own sidebar entry, as a
-	// library's SplitViews does; false gives the root a single entry whose page
-	// switches views. No gorm default: it would turn a saved false back into
-	// true on insert.
-	SplitViews bool `gorm:"not null"`
-	// ShowGroupings adds the Groupings view to the root's views; off by
-	// default, like a library's.
-	ShowGroupings bool `gorm:"not null"`
-}
-
-// DefaultCatalogSettings is what an install that never saved any gets: every
-// root view its own sidebar entry.
-func DefaultCatalogSettings() CatalogSettings {
-	return CatalogSettings{ID: 1, SplitViews: true}
 }

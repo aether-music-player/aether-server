@@ -210,9 +210,19 @@ describe('LibraryDialog views', () => {
         expect(checkbox(w, 'library-view-discover').props('disabled')).toBe(false)
     })
 
-    // Hiding the artists from the main Artists page is its own setting: it
-    // neither needs nor touches the Artists view.
-    it("round-trips the main Artists page setting independently of the views", async () => {
+    // D6: there is no main Artists page in the SPA any more; the setting only
+    // shapes getArtists without a musicFolderId, which other apps call.
+    it('labels the artist-index setting by what other apps see', async () => {
+        const w = mountDialog(baseLibrary)
+        await flushPromises()
+        const label = w.find('.check-option label[for="library-hide-artists"]')
+        expect(label.text()).toBe('Hide from the artist index other apps see (browsing without a library)')
+        expect(w.text()).not.toContain('Main Artists page')
+    })
+
+    // Hiding the artists from the artist index is its own setting: it neither
+    // needs nor touches the Artists view.
+    it("round-trips the artist-index setting independently of the views", async () => {
         const w = mountDialog({
             ...baseLibrary,
             views: ['albums'],
@@ -518,7 +528,11 @@ describe('LibraryDialog chrome', () => {
         expect(popoverEvents(w)).toEqual({ shown: 1, hidden: 1 })
 
         // and the NEXT Escape still closes the dialog: the fix must not leave it
-        // deaf. Timers run first, so the guard has been released by then.
+        // deaf. Wait on a timer, not flushPromises: that one resolves on
+        // setImmediate, which Node may run before OR after the guard's earlier
+        // setTimeout(0). Timers of the same delay fire in the order they were
+        // set, so this one runs after the guard's has released it.
+        await new Promise((resolve) => setTimeout(resolve, 0))
         await flushPromises()
         document.dispatchEvent(escape())
         await nextTick()

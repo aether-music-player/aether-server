@@ -7,9 +7,8 @@ import { useDiscoveryFeed } from '@/composables/useDiscovery'
 /**
  * The Discovery feed BODY — states, grid/list rendering, and the infinite-scroll
  * sentinel — with no header of its own, so its consumer frames it: the Discover
- * view in `LibraryView`, inside that view's `ContentScaffold`. It is the whole
- * catalog's feed at the root `/library`, and one library's (`folderId`) inside a
- * library that offers Discover.
+ * view in `LibraryView`, inside that view's `ContentScaffold`. It is one
+ * library's feed (`folderId`), inside a library that offers Discover.
  *
  * There is deliberately no standalone `/discover` route: the feed is one of
  * Library's views. The component stays header-free anyway — that separation is

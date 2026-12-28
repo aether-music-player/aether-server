@@ -1,19 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
 import { ref } from 'vue'
+import { mount } from '@vue/test-utils'
 
-// Guards the mode-aware `isActive` in AppSidebar: the root browse modes
-// (Discover/Albums/Artists) share the library section with every per-folder
-// entry, yet each must highlight independently. The mode is now a path segment
-// (route.params.mode), and a folder resolves to the separate 'library-folder'
-// route — isActive must treat both route names as "the library".
+// Guards `isActive` in AppSidebar for the library entries. Every library
+// resolves to the 'library-folder' route; an entry is active only on its own
+// folder. There is no whole-catalog root to highlight any more.
 
 const route: {
     name: string
     path: string
     params: Record<string, string>
     hash: string
-} = { name: 'library', path: '/library', params: {}, hash: '' }
+} = { name: 'library-folder', path: '/library/1', params: { folderId: '1' }, hash: '' }
 
 vi.mock('vue-router', () => ({
     useRoute: () => route,
@@ -22,8 +20,7 @@ vi.mock('vue-router', () => ({
 
 const foldersRef = ref<Array<{ id: number; name: string; icon?: string }>>([])
 vi.mock('@/composables/useSubsonicQueries', () => ({
-    useMusicFolders: () => ({ data: foldersRef }),
-    useCatalogView: () => ({ data: ref(undefined) })
+    useMusicFolders: () => ({ data: foldersRef })
 }))
 vi.mock('@/store/uiStore', () => ({
     useUiStore: () => ({ sidebarCollapsed: false, toggleSidebar: vi.fn() })
@@ -53,51 +50,49 @@ const isActive = (w: ReturnType<typeof mountSidebar>, label: string) =>
     navItem(w, label).classes().includes('active')
 
 beforeEach(() => {
-    route.name = 'library'
-    route.path = '/library'
-    route.params = {}
+    route.name = 'library-folder'
+    route.path = '/library/1'
+    route.params = { folderId: '1' }
     route.hash = ''
-    foldersRef.value = []
+    foldersRef.value = [
+        { id: 1, name: 'Main' },
+        { id: 2, name: 'Archive' }
+    ]
 })
 
 describe('AppSidebar isActive', () => {
-    it('activates Discover at the cross-collection root with no mode segment', () => {
-        const w = mountSidebar()
-        expect(isActive(w, 'Discover')).toBe(true)
-        expect(isActive(w, 'Albums')).toBe(false)
-        expect(isActive(w, 'Artists')).toBe(false)
-    })
-
-    it('activates Albums in albums mode, and not Discover', () => {
-        route.path = '/library/albums'
-        route.params = { mode: 'albums' }
-        const w = mountSidebar()
-        expect(isActive(w, 'Albums')).toBe(true)
-        expect(isActive(w, 'Discover')).toBe(false)
-    })
-
-    it('activates Artists in artists mode', () => {
-        route.path = '/library/artists'
-        route.params = { mode: 'artists' }
-        const w = mountSidebar()
-        expect(isActive(w, 'Artists')).toBe(true)
-        expect(isActive(w, 'Discover')).toBe(false)
-        expect(isActive(w, 'Albums')).toBe(false)
-    })
-
-    it('activates the matching folder entry, and no mode entry, on the folder route', () => {
-        foldersRef.value = [
-            { id: 1, name: 'Main' },
-            { id: 2, name: 'Archive' }
-        ]
-        route.name = 'library-folder'
+    it('activates the matching folder entry only', () => {
         route.path = '/library/2'
         route.params = { folderId: '2' }
         const w = mountSidebar()
         expect(isActive(w, 'Archive')).toBe(true)
         expect(isActive(w, 'Main')).toBe(false)
-        expect(isActive(w, 'Discover')).toBe(false)
-        expect(isActive(w, 'Albums')).toBe(false)
-        expect(isActive(w, 'Artists')).toBe(false)
+    })
+
+    it('keeps a single-entry library active on any of its views', () => {
+        route.path = '/library/1/albums'
+        route.params = { folderId: '1', mode: 'albums' }
+        const w = mountSidebar()
+        expect(isActive(w, 'Main')).toBe(true)
+        expect(isActive(w, 'Archive')).toBe(false)
+    })
+
+    // Bare /library only redirects to the first library; no entry claims it.
+    it('activates no library entry on the bare /library route', () => {
+        route.name = 'library'
+        route.path = '/library'
+        route.params = {}
+        const w = mountSidebar()
+        expect(isActive(w, 'Main')).toBe(false)
+        expect(isActive(w, 'Archive')).toBe(false)
+    })
+
+    it('activates no library entry off the library routes', () => {
+        route.name = 'playlists'
+        route.path = '/playlists'
+        route.params = {}
+        const w = mountSidebar()
+        expect(isActive(w, 'Main')).toBe(false)
+        expect(isActive(w, 'Playlists')).toBe(true)
     })
 })

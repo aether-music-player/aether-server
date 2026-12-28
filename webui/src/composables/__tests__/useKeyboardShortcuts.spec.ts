@@ -201,9 +201,8 @@ describe('useKeyboardShortcuts app actions', () => {
         expect(routerPush).toHaveBeenCalledWith({ name: 'home' })
     })
 
-    // The library root, with no folderId: that is the cross-collection entry
-    // which opens on the Discover feed. A folder-scoped push would land on a
-    // single library instead, which is not what the sidebar's Library entry does.
+    // Bare /library, with no folderId: LibraryRootView sends it on to the first
+    // library in the admin order, so D follows that order without knowing it.
     it('opens the library on D', () => {
         mount(Host)
         press('d')

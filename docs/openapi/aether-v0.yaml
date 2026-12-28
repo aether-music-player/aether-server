@@ -1518,46 +1518,36 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
-  /libraries/catalog:
-    get:
-      operationId: getCatalogSettings
-      summary: Fetch the root library's settings.
-      description: >
-        Admin. The root library is the whole catalog, browsed without a
-        library. Answers the defaults (`split_views: true`) until they are
-        first saved. Clients read the same setting over `/rest` as the
-        `catalog` descriptor of getMusicFolders (the `musicFolderViews`
-        extension, v2).
-      tags: [libraries]
-      responses:
-        '200':
-          description: The root library's settings.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CatalogSettings' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '500': { $ref: '#/components/responses/InternalServerError' }
+  /libraries/order:
     put:
-      operationId: updateCatalogSettings
-      summary: Update the root library's settings.
+      operationId: orderLibraries
+      summary: Set the order of every library.
       description: >
-        Admin. An omitted `split_views` keeps the stored value.
+        Admin. `ids` names every library exactly once, first to last; each
+        library's `position` becomes its index in the list, in one
+        transaction. The order is global (not per user) and is the order
+        listLibraries and `/rest` getMusicFolders answer in.
+
+        Anything but an exact permutation of the stored libraries answers
+        422 and writes nothing, itemising every fault: `/ids/<i>` for each
+        id that names no library or repeats an earlier one, and `/ids` when
+        the list leaves libraries out. A body without `ids`, or with it
+        null, answers 422 at `/ids` even when there are no libraries; an
+        explicit `[]` is the order of an empty set. Malformed JSON answers
+        400.
       tags: [libraries]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/CatalogSettingsWriteRequest' }
+            schema: { $ref: '#/components/schemas/OrderLibrariesRequest' }
       responses:
-        '200':
-          description: The settings as stored.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CatalogSettings' }
+        '204':
+          description: Reordered. No body.
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /radiobrowser/search:
@@ -3873,7 +3863,7 @@ components:
             How the library appears in the SPA sidebar: false is one entry
             whose page switches between its views, true a section of its own
             with one entry per view. Presentation only; `/rest` carries it as
-            `splitViews` (the `musicFolderViews` extension, v2).
+            `splitViews` (the `musicFolderViews` extension, v3).
         icon:
           type: string
           description: >
@@ -3881,6 +3871,14 @@ components:
             "queue_music". A well-formed name that is not a real Material
             Symbols icon renders blank; only malformed names fall back to
             "folder".
+        position:
+          type: integer
+          minimum: 0
+          readOnly: true
+          description: >
+            The library's place in the admin-set order, 0 first; lists come
+            sorted by it. Read-only: createLibrary puts a new library last
+            and updateLibrary keeps it — only orderLibraries changes it.
         filters:
           type: array
           items: { $ref: '#/components/schemas/LibraryFilter' }
@@ -3907,6 +3905,7 @@ components:
         - hide_from_artist_index
         - split_views
         - icon
+        - position
         - filters
         - created_at
         - updated_at
@@ -3918,34 +3917,8 @@ components:
       description: >
         One way of browsing a library: the ranked Discovery feed, the artist
         index, the release list, or the groupings index (the GROUPING tag;
-        off unless a library or the root opts in). `/rest` advertises the same vocabulary as
+        off unless a library opts in). `/rest` advertises the same vocabulary as
         the `musicFolderViews` extension on getMusicFolders.
-
-    CatalogSettings:
-      type: object
-      properties:
-        split_views:
-          type: boolean
-          description: >
-            How the root library appears in the SPA sidebar: true lists each
-            of its views (Discover, Artists, Albums) as its own entry, false
-            gives it one entry whose page switches between them.
-        show_groupings:
-          type: boolean
-          description: >
-            Whether the root also offers the Groupings view (the GROUPING
-            tag). Off by default.
-      required: [split_views, show_groupings]
-
-    CatalogSettingsWriteRequest:
-      type: object
-      properties:
-        split_views:
-          type: boolean
-          description: Omitted (or explicit null) keeps the stored value.
-        show_groupings:
-          type: boolean
-          description: Omitted (or explicit null) keeps the stored value.
 
     LibraryList:
       type: object
@@ -3954,6 +3927,16 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Library' }
       required: [libraries]
+
+    OrderLibrariesRequest:
+      type: object
+      description: The new order of the libraries, first to last.
+      properties:
+        ids:
+          type: array
+          items: { type: integer, format: int64, minimum: 0 }
+          description: Every library id exactly once.
+      required: [ids]
 
     LibraryWriteRequest:
       type: object

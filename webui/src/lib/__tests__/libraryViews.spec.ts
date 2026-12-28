@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { ALL_LIBRARY_VIEWS, DEFAULT_LIBRARY_VIEWS, inDisplayOrder, openingView } from '@/lib/libraryViews'
+import {
+    ALL_LIBRARY_VIEWS,
+    DEFAULT_LIBRARY_VIEWS,
+    folderViews,
+    inDisplayOrder,
+    openingView
+} from '@/lib/libraryViews'
 
 describe('library views', () => {
     it('lists every view in the sidebar order', () => {
@@ -28,5 +34,12 @@ describe('library views', () => {
 
     it('has nothing to open on when no view is offered', () => {
         expect(openingView([], 'discover')).toBeUndefined()
+    })
+
+    it("offers a folder's own views, or the base views opening on Discover when it has none", () => {
+        expect(folderViews({ views: ['albums'] })).toEqual(['albums'])
+        expect(folderViews({ views: [] })).toEqual([])
+        expect(folderViews({})).toEqual(['discover', 'artists', 'albums'])
+        expect(openingView(folderViews({}))).toBe('discover')
     })
 })
