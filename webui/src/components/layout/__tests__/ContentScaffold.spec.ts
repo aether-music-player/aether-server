@@ -156,3 +156,108 @@ describe('nav hamburger', () => {
         expect(scaffold.find('.scaffold-nav-btn').exists()).toBe(false)
     })
 })
+
+// The #filter slot holds the header's filter field: between the title and the
+// actions on desktop/tablet, behind a search icon on phones.
+describe('filter slot', () => {
+    const FIELD = '<input class="filter-probe" />'
+    const mountWithFilter = (props: Record<string, unknown> = {}) =>
+        mount(ContentScaffold, {
+            props: { title: 'Library', ...props },
+            slots: { filter: FIELD, actions: '<button class="act-probe">go</button>' },
+            global: { plugins: [PrimeVue] },
+            attachTo: document.body
+        })
+
+    // The header row's title, filter and actions, in order, by their hook class
+    // (the phone's hamburger leads the row and is left out).
+    const order = (w: ReturnType<typeof mountWithFilter>) =>
+        Array.from(w.find('.scaffold-header-inner').element.children)
+            .map((el) =>
+                ['scaffold-title', 'scaffold-filter', 'scaffold-actions'].find((c) =>
+                    el.classList.contains(c)
+                )
+            )
+            .filter((c) => c !== undefined)
+
+    it('sits between the title and the actions on desktop', () => {
+        tier.value = 'desktop'
+        const w = mountWithFilter()
+        expect(order(w)).toEqual(['scaffold-title', 'scaffold-filter', 'scaffold-actions'])
+        expect(w.find('.scaffold-filter .filter-probe').exists()).toBe(true)
+        expect(w.find('.scaffold-filter-toggle').exists()).toBe(false)
+        w.unmount()
+    })
+
+    it('renders nothing for a view without a filter', () => {
+        tier.value = 'phone'
+        const w = mount(ContentScaffold, { props: { title: 'Album' }, global: { plugins: [PrimeVue] } })
+        expect(w.find('.scaffold-filter').exists()).toBe(false)
+        expect(w.find('.scaffold-filter-toggle').exists()).toBe(false)
+    })
+
+    describe('on a phone', () => {
+        beforeEach(() => {
+            tier.value = 'phone'
+        })
+
+        it('shows a search icon that opens the field on a row of its own, focused', async () => {
+            const w = mountWithFilter()
+            expect(w.find('.filter-probe').exists()).toBe(false)
+            const toggle = w.find('.scaffold-filter-toggle')
+            expect(toggle.attributes('aria-expanded')).toBe('false')
+            expect(toggle.attributes('aria-label')).toBe('Filter')
+
+            await toggle.trigger('click')
+            await w.vm.$nextTick()
+            expect(w.find('.scaffold-filter--row .filter-probe').exists()).toBe(true)
+            // Last in the header: the row below the title and the actions.
+            expect(order(w)).toEqual(['scaffold-title', 'scaffold-actions', 'scaffold-filter'])
+            expect(w.find('.scaffold-filter-toggle').attributes('aria-expanded')).toBe('true')
+            expect(document.activeElement).toBe(w.find('.filter-probe').element)
+            w.unmount()
+        })
+
+        it('starts open while a filter is applied', () => {
+            const w = mountWithFilter({ filterActive: true })
+            expect(w.find('.scaffold-filter--row .filter-probe').exists()).toBe(true)
+            w.unmount()
+        })
+
+        it('opens when a filter gets applied from outside', async () => {
+            const w = mountWithFilter()
+            await w.setProps({ filterActive: true })
+            expect(w.find('.filter-probe').exists()).toBe(true)
+            w.unmount()
+        })
+
+        it('closes from its icon and tells the host to clear the filter', async () => {
+            const w = mountWithFilter({ filterActive: true })
+            const toggle = w.find('.scaffold-filter-toggle')
+            expect(toggle.attributes('aria-label')).toBe('Close filter')
+            await toggle.trigger('click')
+            expect(w.find('.filter-probe').exists()).toBe(false)
+            expect(w.emitted('filter-close')).toHaveLength(1)
+            w.unmount()
+        })
+
+        // The field clears its text on Escape itself; an Escape that reaches
+        // the header comes from an empty field, and closes it.
+        it('closes on an Escape that reaches it', async () => {
+            const w = mountWithFilter({ filterActive: true })
+            await w.find('.filter-probe').trigger('keydown', { key: 'Escape' })
+            expect(w.find('.filter-probe').exists()).toBe(false)
+            expect(w.emitted('filter-close')).toHaveLength(1)
+            w.unmount()
+        })
+    })
+
+    it('keeps the field open on Escape on desktop', async () => {
+        tier.value = 'desktop'
+        const w = mountWithFilter()
+        await w.find('.filter-probe').trigger('keydown', { key: 'Escape' })
+        expect(w.find('.filter-probe').exists()).toBe(true)
+        expect(w.emitted('filter-close')).toBeUndefined()
+        w.unmount()
+    })
+})

@@ -7,19 +7,36 @@ import Button from 'primevue/button'
  * button inside its right edge while there is something to reset. Shared by the
  * library search (`SearchView`, which searches as you type) and the wishlist's
  * MusicBrainz search (`WishlistAddView`, which searches on `submit` — Enter or
- * its own button — to spare the rate-limited API).
+ * its own button — to spare the rate-limited API), and by the header filter
+ * bar of the list views (`size="compact"`, `clearOnEscape`), which sits in
+ * `ContentScaffold`'s `#filter` slot.
  */
-withDefaults(
+const props = withDefaults(
     defineProps<{
         modelValue: string
         placeholder?: string
+        // Names the input for screen readers; the placeholder when absent.
+        ariaLabel?: string
         // Shows the reset button; the host decides what counts as resettable
         // (SearchView: a term OR a narrowed scope).
         resettable?: boolean
         resetLabel?: string
         autofocus?: boolean
+        // 'compact' fits a header row: the height of the header's controls.
+        size?: 'default' | 'compact'
+        // Escape clears the text. On an empty field the key goes on to the host
+        // (the phone header closes the field on it).
+        clearOnEscape?: boolean
     }>(),
-    { placeholder: '', resettable: false, resetLabel: 'Reset search', autofocus: false }
+    {
+        placeholder: '',
+        ariaLabel: undefined,
+        resettable: false,
+        resetLabel: 'Reset search',
+        autofocus: false,
+        size: 'default',
+        clearOnEscape: false
+    }
 )
 
 const emit = defineEmits<{
@@ -27,19 +44,30 @@ const emit = defineEmits<{
     (e: 'reset'): void
     (e: 'submit'): void
 }>()
+
+function onEscape(event: KeyboardEvent): void {
+    if (!props.clearOnEscape || props.modelValue === '') return
+    event.stopPropagation()
+    emit('update:modelValue', '')
+}
 </script>
 
 <template>
-    <span class="search-input-wrapper">
+    <span
+        class="search-input-wrapper"
+        :class="{ 'search-input-wrapper--compact': size === 'compact' }"
+    >
         <i class="ms-search search-icon"></i>
         <InputText
             :model-value="modelValue"
             :placeholder="placeholder"
+            :aria-label="ariaLabel ?? (placeholder || undefined)"
             class="search-input"
             :class="{ 'has-reset': resettable }"
             :autofocus="autofocus"
             @update:model-value="emit('update:modelValue', $event ?? '')"
             @keydown.enter.prevent="emit('submit')"
+            @keydown.esc="onEscape"
         />
         <!-- The positioning lives on this span, not on the Button: PrimeVue's
              ripple directive writes `position: relative` as an INLINE style,
@@ -101,5 +129,35 @@ const emit = defineEmits<{
     width: 2.25rem;
     height: 2.25rem;
     color: var(--app-text-secondary);
+}
+
+/* Compact: the height of the header's 2.125rem controls; the slot it sits in
+   sets the width. */
+.search-input-wrapper--compact {
+    max-width: none;
+}
+
+.search-input-wrapper--compact .search-icon {
+    left: 0.75rem;
+    font-size: 1rem;
+}
+
+.search-input-wrapper--compact .search-input {
+    font-size: 0.9rem;
+    height: 2.125rem;
+    padding: 0 1rem 0 2.25rem;
+}
+
+.search-input-wrapper--compact .search-input.has-reset {
+    padding-right: 2.25rem;
+}
+
+.search-input-wrapper--compact .reset-search-slot {
+    right: 0.25rem;
+}
+
+.search-input-wrapper--compact .reset-search {
+    width: 1.75rem;
+    height: 1.75rem;
 }
 </style>

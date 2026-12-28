@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useSlots } from 'vue'
+import { computed, nextTick, ref, useSlots, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Button from 'primevue/button'
 import Popover from 'primevue/popover'
@@ -15,8 +15,15 @@ const props = defineProps<{
     // Set by a view whose body draws the alphabet rail (Library's Albums and
     // Artists): the header and the body then keep the rail's slot clear.
     rail?: boolean
+    // Whether the #filter slot's filter is applied (?q= set): on a phone the
+    // field then starts, or comes, open.
+    filterActive?: boolean
 }>()
-defineEmits<{ (e: 'back'): void }>()
+const emit = defineEmits<{
+    (e: 'back'): void
+    // The phone's filter field was closed: the host clears its filter.
+    (e: 'filter-close'): void
+}>()
 
 const slots = useSlots()
 const router = useRouter()
@@ -46,6 +53,43 @@ const isNavOnly = computed(() => !props.title && !slots['title-actions'])
 
 const overflowRef = ref<InstanceType<typeof Popover> | null>(null)
 const toggleOverflow = (event: Event) => overflowRef.value?.toggle(event)
+
+// The #filter slot (the list views' filter field): between the title and the
+// actions on desktop/tablet. A phone header has no room for it, so there it
+// hides behind a search icon and opens on a row of its own below the header's
+// first row — already open while a filter is applied. Closing it clears the
+// filter (the host does, on filter-close): a hidden filter would only confuse.
+const hasFilter = computed(() => !!slots.filter)
+const filterCollapses = computed(() => tier.value === 'phone')
+const filterOpen = ref(!!props.filterActive)
+watch(
+    () => props.filterActive,
+    (on) => {
+        if (on) filterOpen.value = true
+    }
+)
+const filterRow = ref<HTMLElement | null>(null)
+
+function closeFilter(): void {
+    filterOpen.value = false
+    emit('filter-close')
+}
+
+async function toggleFilter(): Promise<void> {
+    if (filterOpen.value) {
+        closeFilter()
+        return
+    }
+    filterOpen.value = true
+    await nextTick()
+    filterRow.value?.querySelector<HTMLElement>('input')?.focus()
+}
+
+// The field clears its own text on Escape; one that reaches the header comes
+// from an empty field. On a phone that closes it; desktop keeps it in place.
+function onFilterEscape(): void {
+    if (filterCollapses.value) closeFilter()
+}
 </script>
 
 <template>
@@ -75,7 +119,24 @@ const toggleOverflow = (event: Event) => overflowRef.value?.toggle(event)
                     <slot name="title-actions" />
                     <span v-if="summary" class="scaffold-summary">{{ summary }}</span>
                 </div>
+                <div
+                    v-if="hasFilter && !filterCollapses"
+                    class="scaffold-filter"
+                    @keydown.esc="onFilterEscape"
+                >
+                    <slot name="filter" />
+                </div>
                 <div class="scaffold-actions">
+                    <Button
+                        v-if="hasFilter && filterCollapses"
+                        class="scaffold-filter-toggle"
+                        :icon="filterOpen ? 'ms-close' : 'ms-search'"
+                        text
+                        rounded
+                        :aria-label="filterOpen ? 'Close filter' : 'Filter'"
+                        :aria-expanded="filterOpen"
+                        @click="toggleFilter"
+                    />
                     <slot name="actions" />
                     <template v-if="!collapseSecondary">
                         <slot name="secondary-actions" />
@@ -95,6 +156,14 @@ const toggleOverflow = (event: Event) => overflowRef.value?.toggle(event)
                             </div>
                         </Popover>
                     </template>
+                </div>
+                <div
+                    v-if="hasFilter && filterCollapses && filterOpen"
+                    ref="filterRow"
+                    class="scaffold-filter scaffold-filter--row"
+                    @keydown.esc="onFilterEscape"
+                >
+                    <slot name="filter" />
                 </div>
             </div>
         </header>
@@ -186,6 +255,24 @@ const toggleOverflow = (event: Event) => overflowRef.value?.toggle(event)
     align-items: center;
     gap: 0.5rem;
     flex-shrink: 0;
+}
+
+/* The filter field between the title and the actions: grows with the title up
+   to a field's comfortable width, and wraps below before it gets too narrow
+   to type in. */
+.scaffold-filter {
+    flex: 1 1 14rem;
+    min-width: 10rem;
+    max-width: 24rem;
+    align-self: center;
+    display: flex;
+}
+
+/* The phone's opened field: a full row of its own under the title and the
+   actions. */
+.scaffold-filter--row {
+    flex-basis: 100%;
+    max-width: none;
 }
 
 /* A view's icon-only action button (Playlists/Radio's add) comes in round and
