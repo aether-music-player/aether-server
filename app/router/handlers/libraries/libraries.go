@@ -448,18 +448,24 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 // orderDTO is the body of PUT /libraries/order: every library id, first to last.
+// IDs stays nil when ids is absent or null, and is empty for an explicit [].
 type orderDTO struct {
 	IDs []uint `json:"ids"`
 }
 
-// reorder rewrites the libraries' order. The ids must name every library
-// exactly once; anything else is a 422 itemising each fault, and nothing is
-// written.
+// reorder rewrites the libraries' order. ids is required, and must name every
+// library exactly once; anything else is a 422 itemising each fault, and
+// nothing is written.
 func (h *Handler) reorder(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLibraryBodyBytes)
 	var in orderDTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		return
+	}
+	if in.IDs == nil {
+		h.Problems.WriteValidation(w, r, "the order must name every library exactly once",
+			problemjson.FieldError{Pointer: "/ids", Detail: "ids is required"})
 		return
 	}
 	err := h.Store.ReorderLibraries(r.Context(), in.IDs)

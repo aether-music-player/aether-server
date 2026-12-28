@@ -112,7 +112,6 @@ func TestReorderLibrariesRejectsAnythingButAPermutation(t *testing.T) {
 	}{
 		{"missing", idsBody(c, a), []string{"/ids"}},
 		{"empty", `{"ids":[]}`, []string{"/ids"}},
-		{"absent", `{}`, []string{"/ids"}},
 		{"unknown", idsBody(c, a, b, 999), []string{"/ids/3"}},
 		{"duplicate", idsBody(c, a, b, a), []string{"/ids/3"}},
 		{"every fault", idsBody(999, c, c, 998), []string{"/ids/0", "/ids/2", "/ids/3", "/ids"}},
@@ -120,13 +119,45 @@ func TestReorderLibrariesRejectsAnythingButAPermutation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			w := send(t, r, "PUT", "/libraries/order", tt.body)
-			if got := pointers(t, w);!reflect.DeepEqual(got, tt.want) {
+			if got := pointers(t, w); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("pointers = %v, want %v", got, tt.want)
 			}
 			if names, _ := listed(t, r); !reflect.DeepEqual(names, []string{"A", "B", "C"}) {
 				t.Fatalf("a refused order changed the list: %v", names)
 			}
 		})
+	}
+}
+
+// ids is required: a body without it, or with it null, is a 422 at /ids
+// whether or not any library exists; only an explicit list is an order.
+func TestReorderLibrariesRequiresIDs(t *testing.T) {
+	for _, libs := range [][]string{nil, {"A", "B"}} {
+		for _, body := range []string{`{}`, `{"ids":null}`} {
+			t.Run(strconv.Itoa(len(libs))+" libraries "+body, func(t *testing.T) {
+				_, _, r := newTestHandler(t)
+				createNamed(t, r, libs...)
+				w := send(t, r, "PUT", "/libraries/order", body)
+				if got := pointers(t, w); !reflect.DeepEqual(got, []string{"/ids"}) {
+					t.Fatalf("pointers = %v, want [/ids]", got)
+				}
+				if !strings.Contains(w.Body.String(), "ids is required") {
+					t.Fatalf("expected an 'ids is required' detail: %s", w.Body.String())
+				}
+				if names, _ := listed(t, r); !reflect.DeepEqual(names, libs) {
+					t.Fatalf("a refused order changed the list: %v, want %v", names, libs)
+				}
+			})
+		}
+	}
+}
+
+// An explicit empty list is an order: it names every library when there are
+// none.
+func TestReorderNoLibrariesWithEmptyList(t *testing.T) {
+	_, _, r := newTestHandler(t)
+	if w := send(t, r, "PUT", "/libraries/order", `{"ids":[]}`); w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
 	}
 }
 

@@ -1531,7 +1531,10 @@ paths:
         Anything but an exact permutation of the stored libraries answers
         422 and writes nothing, itemising every fault: `/ids/<i>` for each
         id that names no library or repeats an earlier one, and `/ids` when
-        the list leaves libraries out. Malformed JSON answers 400.
+        the list leaves libraries out. A body without `ids`, or with it
+        null, answers 422 at `/ids` even when there are no libraries; an
+        explicit `[]` is the order of an empty set. Malformed JSON answers
+        400.
       tags: [libraries]
       requestBody:
         required: true
