@@ -3,8 +3,12 @@ package metadata_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
+	"image"
+	"image/jpeg"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -27,6 +31,7 @@ import (
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/internal/store"
 	"github.com/aether-music-player/aether-server/internal/tags"
+	"github.com/aether-music-player/aether-server/libs/imageconv"
 	"github.com/go-bumbu/http/outbound"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/gorilla/mux"
@@ -320,18 +325,67 @@ func fetchPictureCandidateInfo(t *testing.T, r http.Handler, imgURL string) (*ht
 }
 
 // TestPictureCandidateInfo_ReturnsMeta: probing a Cover Art Archive candidate
-// downloads the real image and reports its size, dimensions and format.
+// downloads the real image and reports the size, dimensions and format of the
+// JPEG a save would write.
 func TestPictureCandidateInfo_ReturnsMeta(t *testing.T) {
 	ca := stubCoverArt{downloadData: pngBytes, downloadExt: "png"}
 	r, _ := newPictureHandler(t, t.TempDir(), ca)
+	want, err := imageconv.ToJPEG(pngBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	w, m := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.jpg")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-	if m == nil || m.Width != 1 || m.Height != 1 || m.Format != "png" || m.Bytes != int64(len(pngBytes)) {
-		t.Errorf("meta = %+v, want 1x1 png %d bytes", m, len(pngBytes))
+	if m == nil || m.Width != 1 || m.Height != 1 || m.Format != "jpeg" || m.Bytes != int64(len(want)) {
+		t.Errorf("meta = %+v, want 1x1 jpeg %d bytes", m, len(want))
 	}
+}
+
+// The plain details a refused conversion answers with: the editor shows them
+// as they come, so they must not carry the conversion library's own wording.
+const (
+	undecodableDetail = "The file is not an image the server can read."
+	tooLargeDetail    = "The image is too large (over 64 megapixels)."
+)
+
+// assertConversionProblem checks w is the 400 validation_error a refused
+// picture conversion answers with, carrying exactly wantDetail.
+func assertConversionProblem(t *testing.T, w *httptest.ResponseRecorder, wantDetail string) {
+	t.Helper()
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	var body problemjson.Details
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode problem: %v (%s)", err, w.Body.String())
+	}
+	if got := problemjson.Slug(body.Type); got != "validation_error" {
+		t.Errorf("code = %q, want validation_error", got)
+	}
+	if body.Detail != wantDetail {
+		t.Errorf("detail = %q, want %q", body.Detail, wantDetail)
+	}
+}
+
+// TestPictureCandidateInfo_UndecodableIs400: a candidate that would be refused
+// on save is refused by the probe too, with a plain detail.
+func TestPictureCandidateInfo_UndecodableIs400(t *testing.T) {
+	ca := stubCoverArt{downloadData: []byte("not an image"), downloadExt: "png"}
+	r, _ := newPictureHandler(t, t.TempDir(), ca)
+	w, _ := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.png")
+	assertConversionProblem(t, w, undecodableDetail)
+}
+
+// TestPictureCandidateInfo_TooLargeIs400: a candidate above 64 MP, refused on
+// save, is refused by the probe too, with a plain detail.
+func TestPictureCandidateInfo_TooLargeIs400(t *testing.T) {
+	ca := stubCoverArt{downloadData: tooLargePNG(t), downloadExt: "png"}
+	r, _ := newPictureHandler(t, t.TempDir(), ca)
+	w, _ := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.png")
+	assertConversionProblem(t, w, tooLargeDetail)
 }
 
 // TestPictureCandidateInfo_RequiresURL: the url param is required.
@@ -644,18 +698,154 @@ func TestApplyPicture_FolderByType(t *testing.T) {
 	if err := os.Mkdir(albumDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A PNG from an earlier save must not linger beside the new JPEG.
+	if err := os.WriteFile(filepath.Join(albumDir, "back.png"), pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	r, folder := newPictureHandler(t, root, nil)
 
 	body, ct := buildPictureForm(t, folder.Name, "folder", "Back Cover", []string{"album/01.flac"}, "art.png", pngBytes)
 	if w := postPicture(t, r, body, ct); w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-	got, err := os.ReadFile(filepath.Join(albumDir, "back.png"))
+	got, err := os.ReadFile(filepath.Join(albumDir, "back.jpg"))
 	if err != nil {
-		t.Fatalf("back.png not written: %v", err)
+		t.Fatalf("back.jpg not written: %v", err)
 	}
-	if !bytes.Equal(got, pngBytes) {
-		t.Fatal("written picture differs")
+	if !imageconv.IsJPEG(got) {
+		t.Fatal("back.jpg does not hold JPEG bytes")
+	}
+	if _, err := os.Stat(filepath.Join(albumDir, "back.png")); !os.IsNotExist(err) {
+		t.Fatalf("stale back.png still present: %v", err)
+	}
+}
+
+// jpegBytes encodes a small opaque JPEG.
+func jpegBytes(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3, 2)), &jpeg.Options{Quality: 40}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// A JPEG is written as it came: re-encoding it would only lose quality.
+func TestApplyPicture_JPEGPassthrough(t *testing.T) {
+	root := t.TempDir()
+	albumDir := filepath.Join(root, "album")
+	if err := os.Mkdir(albumDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r, folder := newPictureHandler(t, root, nil)
+	in := jpegBytes(t)
+
+	// The upload's filename does not decide the written extension.
+	body, ct := buildPictureForm(t, folder.Name, "folder", "Front Cover", []string{"album/01.flac"}, "art.png", in)
+	if w := postPicture(t, r, body, ct); w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	got, err := os.ReadFile(filepath.Join(albumDir, "cover.jpg"))
+	if err != nil {
+		t.Fatalf("cover.jpg not written: %v", err)
+	}
+	if !bytes.Equal(got, in) {
+		t.Fatal("JPEG input was not written byte-identical")
+	}
+}
+
+// Bytes that are not an image answer 400, from an upload or a download, and
+// nothing is written.
+func TestApplyPicture_UndecodableIs400(t *testing.T) {
+	garbage := []byte("definitely not an image")
+	tests := []struct {
+		name string
+		ca   metaHandler.CoverArtClient
+		form func(t *testing.T, scanFolder string) (*bytes.Buffer, string)
+	}{
+		{"upload", nil, func(t *testing.T, sf string) (*bytes.Buffer, string) {
+			return buildPictureForm(t, sf, "folder", "Front Cover", []string{"album/01.flac"}, "garbage.png", garbage)
+		}},
+		{"download", stubCoverArt{downloadData: garbage, downloadExt: "png"}, func(t *testing.T, sf string) (*bytes.Buffer, string) {
+			return buildPictureImageURLForm(t, sf, "folder", "Front Cover", []string{"album/01.flac"}, "https://coverart.example/x.png")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			albumDir := filepath.Join(root, "album")
+			if err := os.Mkdir(albumDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r, folder := newPictureHandler(t, root, tt.ca)
+			body, ct := tt.form(t, folder.Name)
+			w := postPicture(t, r, body, ct)
+			assertConversionProblem(t, w, undecodableDetail)
+			entries, err := os.ReadDir(albumDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("files written: %v", entries)
+			}
+		})
+	}
+}
+
+// tooLargePNG is pngBytes with its IHDR rewritten to declare 10000×6401
+// (64,010,000 pixels, just over the 64 MP limit) and the chunk CRC recomputed,
+// so the header decodes and only the size check can refuse it. It fails the
+// test unless imageconv reports ErrTooLarge and not ErrUndecodable for it, so
+// a broken fixture cannot pass as undecodable input.
+func tooLargePNG(t *testing.T) []byte {
+	t.Helper()
+	// IHDR follows the 8-byte signature: length(4) "IHDR"(4) width(4)
+	// height(4) ... and the CRC over type+data at offset 29.
+	out := bytes.Clone(pngBytes)
+	binary.BigEndian.PutUint32(out[16:], 10000)
+	binary.BigEndian.PutUint32(out[20:], 6401)
+	binary.BigEndian.PutUint32(out[29:], crc32.ChecksumIEEE(out[12:29]))
+	if _, err := imageconv.ToJPEG(out); !errors.Is(err, imageconv.ErrTooLarge) || errors.Is(err, imageconv.ErrUndecodable) {
+		t.Fatalf("fixture: ToJPEG err = %v, want ErrTooLarge only", err)
+	}
+	return out
+}
+
+// A picture above 64 MP answers 400, from an upload or a download, and
+// nothing is written.
+func TestApplyPicture_TooLargeIs400(t *testing.T) {
+	big := tooLargePNG(t)
+	tests := []struct {
+		name string
+		ca   metaHandler.CoverArtClient
+		form func(t *testing.T, scanFolder string) (*bytes.Buffer, string)
+	}{
+		{"upload", nil, func(t *testing.T, sf string) (*bytes.Buffer, string) {
+			return buildPictureForm(t, sf, "folder", "Front Cover", []string{"album/01.flac"}, "big.png", big)
+		}},
+		{"download", stubCoverArt{downloadData: big, downloadExt: "png"}, func(t *testing.T, sf string) (*bytes.Buffer, string) {
+			return buildPictureImageURLForm(t, sf, "folder", "Front Cover", []string{"album/01.flac"}, "https://coverart.example/x.png")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			albumDir := filepath.Join(root, "album")
+			if err := os.Mkdir(albumDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r, folder := newPictureHandler(t, root, tt.ca)
+			body, ct := tt.form(t, folder.Name)
+			w := postPicture(t, r, body, ct)
+			assertConversionProblem(t, w, tooLargeDetail)
+			entries, err := os.ReadDir(albumDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("files written: %v", entries)
+			}
+		})
 	}
 }
 
@@ -672,12 +862,18 @@ func TestApplyPicture_FolderWritesEverySelectionDirectory(t *testing.T) {
 	if w := postPicture(t, r, body, ct); w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
+	var first []byte
 	for _, dir := range []string{one, two} {
-		got, err := os.ReadFile(filepath.Join(dir, "back.png"))
+		got, err := os.ReadFile(filepath.Join(dir, "back.jpg"))
 		if err != nil {
-			t.Fatalf("back.png not written in %s: %v", dir, err)
+			t.Fatalf("back.jpg not written in %s: %v", dir, err)
 		}
-		if !bytes.Equal(got, pngBytes) {
+		if !imageconv.IsJPEG(got) {
+			t.Errorf("back.jpg in %s does not hold JPEG bytes", dir)
+		}
+		if first == nil {
+			first = got
+		} else if !bytes.Equal(got, first) {
 			t.Errorf("written picture differs in %s", dir)
 		}
 	}
@@ -695,8 +891,8 @@ func TestApplyPicture_DefaultTypeIsFrontCover(t *testing.T) {
 	if w := postPicture(t, r, body, ct); w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-	if _, err := os.Stat(filepath.Join(albumDir, "cover.png")); err != nil {
-		t.Fatalf("cover.png not written: %v", err)
+	if _, err := os.Stat(filepath.Join(albumDir, "cover.jpg")); err != nil {
+		t.Fatalf("cover.jpg not written: %v", err)
 	}
 }
 
@@ -721,6 +917,13 @@ func TestApplyPicture_EmbeddedByType(t *testing.T) {
 	img, ok, err := metadataedit.ReadEmbeddedPicture(dst, "Back Cover")
 	if err != nil || !ok || len(img) == 0 {
 		t.Fatalf("embedded back cover not written: ok=%v err=%v", ok, err)
+	}
+	if !imageconv.IsJPEG(img) {
+		t.Error("embedded back cover is not JPEG bytes")
+	}
+	descs, err := metadataedit.ListEmbeddedPictures(dst)
+	if err != nil || len(descs) != 1 || descs[0].MIMEType != "image/jpeg" {
+		t.Errorf("embedded pictures = %+v (err %v), want one image/jpeg", descs, err)
 	}
 	if _, ok, _ := metadataedit.ReadEmbeddedPicture(dst, "Front Cover"); ok {
 		t.Fatal("no front cover should exist")

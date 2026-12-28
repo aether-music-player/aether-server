@@ -10,33 +10,33 @@ import (
 
 // discard calls GetOrLoad and drops the result; the tests below assert via the
 // load counters and side effects, not the returned bytes.
-func discard(c *Cache, key string, load func() ([]byte, string, error)) {
-	_, _, _ = c.GetOrLoad(key, load)
+func discard(c *Cache, key string, load func() ([]byte, error)) {
+	_, _ = c.GetOrLoad(key, load)
 }
 
 func TestGetOrLoad_MissLoadsAndCaches(t *testing.T) {
 	c := New(time.Minute, 1<<20)
 	calls := 0
-	load := func() ([]byte, string, error) {
+	load := func() ([]byte, error) {
 		calls++
-		return []byte("image"), "png", nil
+		return []byte("image"), nil
 	}
 
-	data, ext, err := c.GetOrLoad("http://x/a.png", load)
+	data, err := c.GetOrLoad("http://x/a.png", load)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if string(data) != "image" || ext != "png" {
-		t.Fatalf("got %q/%q, want image/png", data, ext)
+	if string(data) != "image" {
+		t.Fatalf("got %q, want image", data)
 	}
 
 	// A second call for the same key must serve from cache, not re-load.
-	data2, ext2, err := c.GetOrLoad("http://x/a.png", load)
+	data2, err := c.GetOrLoad("http://x/a.png", load)
 	if err != nil {
 		t.Fatalf("unexpected error on cached call: %v", err)
 	}
-	if string(data2) != "image" || ext2 != "png" {
-		t.Fatalf("cached got %q/%q, want image/png", data2, ext2)
+	if string(data2) != "image" {
+		t.Fatalf("cached got %q, want image", data2)
 	}
 	if calls != 1 {
 		t.Fatalf("load called %d times, want 1 (second call should hit cache)", calls)
@@ -47,18 +47,18 @@ func TestGetOrLoad_ErrorNotCached(t *testing.T) {
 	c := New(time.Minute, 1<<20)
 	calls := 0
 	boom := errors.New("boom")
-	load := func() ([]byte, string, error) {
+	load := func() ([]byte, error) {
 		calls++
 		if calls == 1 {
-			return nil, "", boom
+			return nil, boom
 		}
-		return []byte("ok"), "jpg", nil
+		return []byte("ok"), nil
 	}
 
-	if _, _, err := c.GetOrLoad("k", load); !errors.Is(err, boom) {
+	if _, err := c.GetOrLoad("k", load); !errors.Is(err, boom) {
 		t.Fatalf("first call err = %v, want boom", err)
 	}
-	data, _, err := c.GetOrLoad("k", load)
+	data, err := c.GetOrLoad("k", load)
 	if err != nil {
 		t.Fatalf("second call err: %v", err)
 	}
@@ -76,9 +76,9 @@ func TestGetOrLoad_ExpiredEntryReloads(t *testing.T) {
 	cur := base
 	c.now = func() time.Time { return cur }
 	calls := 0
-	load := func() ([]byte, string, error) {
+	load := func() ([]byte, error) {
 		calls++
-		return []byte("v"), "png", nil
+		return []byte("v"), nil
 	}
 
 	discard(c, "k", load)            // stored at base
@@ -93,10 +93,10 @@ func TestGetOrLoad_ExpiredEntryReloads(t *testing.T) {
 func TestGetOrLoad_EvictsLeastRecentlyUsedOverByteCap(t *testing.T) {
 	// A 9-byte cap holds two of these 4-byte payloads but not three.
 	c := New(time.Hour, 9)
-	loader := func(payload string, n *int) func() ([]byte, string, error) {
-		return func() ([]byte, string, error) {
+	loader := func(payload string, n *int) func() ([]byte, error) {
+		return func() ([]byte, error) {
 			*n++
-			return []byte(payload), "png", nil
+			return []byte(payload), nil
 		}
 	}
 	var na, nb, nc int
@@ -123,10 +123,10 @@ func TestGetOrLoad_ConcurrentCallsLoadOnce(t *testing.T) {
 	release := make(chan struct{})
 	// load blocks until released, so the flight stays open while every
 	// goroutine arrives — without dedup each would run its own load.
-	load := func() ([]byte, string, error) {
+	load := func() ([]byte, error) {
 		atomic.AddInt64(&calls, 1)
 		<-release
-		return []byte("v"), "png", nil
+		return []byte("v"), nil
 	}
 
 	const n = 8
@@ -153,15 +153,15 @@ func TestGetOrLoad_ConcurrentCallsLoadOnce(t *testing.T) {
 func TestGetOrLoad_NilCacheLoadsDirectly(t *testing.T) {
 	var c *Cache // nil: caching disabled
 	calls := 0
-	data, ext, err := c.GetOrLoad("k", func() ([]byte, string, error) {
+	data, err := c.GetOrLoad("k", func() ([]byte, error) {
 		calls++
-		return []byte("x"), "png", nil
+		return []byte("x"), nil
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if string(data) != "x" || ext != "png" {
-		t.Fatalf("got %q/%q, want x/png", data, ext)
+	if string(data) != "x" {
+		t.Fatalf("got %q, want x", data)
 	}
 	if calls != 1 {
 		t.Fatalf("load called %d times, want 1", calls)
@@ -171,18 +171,18 @@ func TestGetOrLoad_NilCacheLoadsDirectly(t *testing.T) {
 func TestGetOrLoad_EmptyResultNotCached(t *testing.T) {
 	c := New(time.Minute, 1<<20)
 	calls := 0
-	load := func() ([]byte, string, error) {
+	load := func() ([]byte, error) {
 		calls++
 		if calls == 1 {
-			return nil, "", nil // empty, but no error
+			return nil, nil // empty, but no error
 		}
-		return []byte("later"), "png", nil
+		return []byte("later"), nil
 	}
 
-	if data, _, _ := c.GetOrLoad("k", load); len(data) != 0 {
+	if data, _ := c.GetOrLoad("k", load); len(data) != 0 {
 		t.Fatalf("first call data = %q, want empty", data)
 	}
-	data, _, _ := c.GetOrLoad("k", load)
+	data, _ := c.GetOrLoad("k", load)
 	if string(data) != "later" {
 		t.Fatalf("got %q, want later", data)
 	}

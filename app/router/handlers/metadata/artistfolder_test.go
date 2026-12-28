@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gen2brain/webp"
+
 	"github.com/aether-music-player/aether-server/internal/artistimage"
+	"github.com/aether-music-player/aether-server/libs/imageconv"
 )
 
 // mkAlbumTrack creates <root>/<artist>/<album>/a.flac so <artist> is an artist
@@ -256,24 +260,75 @@ func reqArtistImage(t *testing.T, r http.Handler, method, scanFolder, path strin
 const testMBID = "11111111-1111-1111-1111-111111111111"
 
 // TestSetArtistImage_WritesUploadedFile: an uploaded file lands in the selected
-// folder as artist.<ext>.
+// folder as artist.jpg, converted to JPEG whatever format it came in, and a
+// portrait from an earlier save in another format is gone.
 func TestSetArtistImage_WritesUploadedFile(t *testing.T) {
-	root := t.TempDir()
-	mkAlbumTrack(t, root, "Radiohead", "OK Computer")
-
-	r, folder := newArtistImageHandler(t, root, nullReader{}, nil, nil)
-
-	body, ct := buildArtistImageForm(t, folder.Name, "Radiohead", "x.png", pngBytes)
-	w := postArtistImage(t, r, body, ct)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	var webpBuf bytes.Buffer
+	if err := webp.Encode(&webpBuf, image.NewRGBA(image.Rect(0, 0, 2, 2)), webp.Options{Quality: 80}); err != nil {
+		t.Fatal(err)
 	}
-	got, err := os.ReadFile(filepath.Join(root, "Radiohead", "artist.png"))
-	if err != nil {
-		t.Fatalf("artist.png not written: %v", err)
+	tests := []struct {
+		name     string
+		filename string
+		data     []byte
+	}{
+		{"png", "x.png", pngBytes},
+		{"webp", "x.webp", webpBuf.Bytes()},
 	}
-	if !bytes.Equal(got, pngBytes) {
-		t.Errorf("artist.png content mismatch")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			mkAlbumTrack(t, root, "Radiohead", "OK Computer")
+			stale := filepath.Join(root, "Radiohead", "artist.png")
+			if err := os.WriteFile(stale, pngBytes, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			r, folder := newArtistImageHandler(t, root, nullReader{}, nil, nil)
+
+			body, ct := buildArtistImageForm(t, folder.Name, "Radiohead", tt.filename, tt.data)
+			w := postArtistImage(t, r, body, ct)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			got, err := os.ReadFile(filepath.Join(root, "Radiohead", "artist.jpg"))
+			if err != nil {
+				t.Fatalf("artist.jpg not written: %v", err)
+			}
+			if !imageconv.IsJPEG(got) {
+				t.Errorf("artist.jpg does not hold JPEG bytes")
+			}
+			if _, err := os.Stat(stale); !os.IsNotExist(err) {
+				t.Errorf("stale artist.png still present: %v", err)
+			}
+		})
+	}
+}
+
+// TestSetArtistImage_RefusedConversionIs400: bytes that are not an image, or
+// an image above 64 MP, answer 400 with a plain detail and nothing is written.
+func TestSetArtistImage_RefusedConversionIs400(t *testing.T) {
+	tests := []struct {
+		name       string
+		data       []byte
+		wantDetail string
+	}{
+		{"undecodable", []byte("not an image"), undecodableDetail},
+		{"too large", tooLargePNG(t), tooLargeDetail},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			mkAlbumTrack(t, root, "Radiohead", "OK Computer")
+			r, folder := newArtistImageHandler(t, root, nullReader{}, nil, nil)
+
+			body, ct := buildArtistImageForm(t, folder.Name, "Radiohead", "garbage.png", tt.data)
+			w := postArtistImage(t, r, body, ct)
+			assertConversionProblem(t, w, tt.wantDetail)
+			if img := artistimage.BestInDir(filepath.Join(root, "Radiohead")); img != "" {
+				t.Fatalf("artist image written: %s", img)
+			}
+		})
 	}
 }
 
@@ -311,8 +366,8 @@ func TestSetArtistImage_DownloadsOnlinePick(t *testing.T) {
 	if err != nil {
 		t.Fatalf("artist.jpg not written: %v", err)
 	}
-	if !bytes.Equal(got, pngBytes) {
-		t.Errorf("artist.jpg content mismatch")
+	if !imageconv.IsJPEG(got) {
+		t.Errorf("artist.jpg does not hold JPEG bytes")
 	}
 }
 
@@ -419,7 +474,7 @@ func fetchArtistImageCandidateInfo(t *testing.T, r http.Handler, mbid, imgURL st
 
 // TestArtistImageCandidateInfo_ReturnsMeta: probing a candidate downloads the
 // real image (via the same SSRF-guarded path as the write) and reports its
-// size, dimensions and format.
+// size, dimensions and format of the JPEG a save would write.
 func TestArtistImageCandidateInfo_ReturnsMeta(t *testing.T) {
 	const imgURL = "https://provider.example/full.jpg"
 	fetcher := stubArtistFetcher{
@@ -428,14 +483,46 @@ func TestArtistImageCandidateInfo_ReturnsMeta(t *testing.T) {
 		ext:        "jpg",
 	}
 	r, _ := newArtistImageHandler(t, t.TempDir(), nullReader{}, fetcher, nil)
+	want, err := imageconv.ToJPEG(pngBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	w, m := fetchArtistImageCandidateInfo(t, r, testMBID, imgURL)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
-	if m == nil || m.Width != 1 || m.Height != 1 || m.Format != "png" || m.Bytes != int64(len(pngBytes)) {
-		t.Errorf("meta = %+v, want 1x1 png %d bytes", m, len(pngBytes))
+	if m == nil || m.Width != 1 || m.Height != 1 || m.Format != "jpeg" || m.Bytes != int64(len(want)) {
+		t.Errorf("meta = %+v, want 1x1 jpeg %d bytes", m, len(want))
 	}
+}
+
+// TestArtistImageCandidateInfo_UndecodableIs400: a candidate that would be
+// refused on save is refused by the probe too, with a plain detail.
+func TestArtistImageCandidateInfo_UndecodableIs400(t *testing.T) {
+	const imgURL = "https://provider.example/full.jpg"
+	fetcher := stubArtistFetcher{
+		candidates: []artistimage.ImageCandidate{{FullURL: imgURL, Provider: "fanart"}},
+		data:       []byte("not an image"),
+		ext:        "jpg",
+	}
+	r, _ := newArtistImageHandler(t, t.TempDir(), nullReader{}, fetcher, nil)
+	w, _ := fetchArtistImageCandidateInfo(t, r, testMBID, imgURL)
+	assertConversionProblem(t, w, undecodableDetail)
+}
+
+// TestArtistImageCandidateInfo_TooLargeIs400: a candidate above 64 MP, refused
+// on save, is refused by the probe too, with a plain detail.
+func TestArtistImageCandidateInfo_TooLargeIs400(t *testing.T) {
+	const imgURL = "https://provider.example/full.png"
+	fetcher := stubArtistFetcher{
+		candidates: []artistimage.ImageCandidate{{FullURL: imgURL, Provider: "fanart"}},
+		data:       tooLargePNG(t),
+		ext:        "png",
+	}
+	r, _ := newArtistImageHandler(t, t.TempDir(), nullReader{}, fetcher, nil)
+	w, _ := fetchArtistImageCandidateInfo(t, r, testMBID, imgURL)
+	assertConversionProblem(t, w, tooLargeDetail)
 }
 
 // TestArtistImageCandidateInfo_RejectsUrlNotInCandidates: the SSRF guard refuses

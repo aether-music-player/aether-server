@@ -223,6 +223,14 @@ paths:
       description: >
         Saves an image to one slot: an art file in the album folder
         ("folder") or embedded in the tags of the given tracks ("embedded").
+        Every picture is written as a JPEG: a JPEG source is written
+        byte-identical, any other format the server decodes (PNG, WebP, GIF —
+        first frame — or BMP) is flattened onto white and re-encoded at
+        quality 85. A folder write is always `<base>.jpg` and removes a
+        `<base>` file in any other format (an old `cover.png` goes away); an
+        embedded write is stored as `image/jpeg`. A source that does not
+        decode as an image, or is above 64 megapixels, answers 400 and
+        nothing is written.
         Already multipart, already 431-safe before this redesign — only the
         field names changed. Effectively idempotent: re-applying the same
         bytes overwrites with identical content, so a retry is safe.
@@ -659,11 +667,11 @@ paths:
           description: >
             The image's bytes, exactly as stored on disk (no re-encoding).
             Content-Type is derived from the file's extension: normally
-            image/jpeg or image/png (the only formats this API's own writes
-            ever produce), but any pre-existing artist/artistthumb/folder
-            file the editor did not write itself may also be image/gif,
-            image/bmp or image/webp — the full set `artistimage`'s folder
-            detection recognises.
+            image/jpeg (the only format this API's own writes produce), but
+            any pre-existing artist/artistthumb/folder file the editor did
+            not write itself may also be image/png, image/gif, image/bmp or
+            image/webp — the full set `artistimage`'s folder detection
+            recognises.
           headers:
             Cache-Control:
               schema: { type: string, example: "no-cache" }
@@ -689,10 +697,13 @@ paths:
       operationId: setArtistImage
       summary: Write an artist portrait into the selected folder, from an upload or an online pick.
       description: >
-        Writes `artist.<ext>` (jpg or png) into the SELECTED folder —
-        removing any other-format `artist.*` sibling — from either an
-        uploaded file or an online pick downloaded through the
-        SSRF-guarded provider chain (see `getArtistImageCandidateInfo`).
+        Writes `artist.jpg` into the SELECTED folder — removing any
+        other-format `artist.*` sibling — from either an uploaded file or an
+        online pick downloaded through the SSRF-guarded provider chain (see
+        `getArtistImageCandidateInfo`). The image is converted to JPEG the
+        same way as `applyPicture` (a JPEG is written byte-identical); a
+        source that does not decode, or is above 64 megapixels, answers 400
+        and nothing is written.
         Nothing is written to the index directly: a re-index of one
         representative track under the folder is enqueued so the scanner's
         reconcile re-detects the artist's image asynchronously (`reindex`
@@ -760,10 +771,13 @@ paths:
       description: >
         Downloads the candidate through the same SSRF-guarded path as
         `setArtistImage`'s online pick — re-listing `mbid`'s candidates and
-        refusing any `url` not among them — then reports the bytes'
-        dimensions/format/size without persisting anything. Shares the
-        server-side download cache with the save, so a probe immediately
-        followed by a save does not re-download.
+        refusing any `url` not among them — then converts it to JPEG the way
+        the save does and reports the converted image's
+        dimensions/format/size (`format` is always "jpeg") without
+        persisting anything. A candidate the save would refuse (not
+        decodable, above 64 megapixels) answers 400. Shares the server-side
+        download cache with the save, so a probe immediately followed by a
+        save does not re-download.
       tags: [metadata-artist-image]
       parameters:
         - name: mbid
@@ -786,7 +800,7 @@ paths:
           schema: { type: string, format: uri }
       responses:
         '200':
-          description: The candidate image's dimensions, format and size.
+          description: The dimensions, format and size of the JPEG a save would write.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ImageMeta' }
@@ -795,6 +809,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -805,9 +820,11 @@ paths:
       summary: Probe a Cover Art Archive candidate's size, dimensions and format before saving.
       description: >
         Downloads the candidate through the same cache as `applyPicture`'s
-        `image_url` save, then reports the bytes' dimensions/format/size
-        without persisting anything — mirrors `getArtistImageCandidateInfo`
-        for the album-cover picker.
+        `image_url` save, converts it to JPEG the way the save does, then
+        reports the converted image's dimensions/format/size (`format` is
+        always "jpeg") without persisting anything. A candidate the save
+        would refuse (not decodable, above 64 megapixels) answers 400 —
+        mirrors `getArtistImageCandidateInfo` for the album-cover picker.
       tags: [metadata-pictures]
       parameters:
         - name: url
@@ -822,7 +839,7 @@ paths:
           schema: { type: string, format: uri }
       responses:
         '200':
-          description: The candidate image's dimensions, format and size.
+          description: The dimensions, format and size of the JPEG a save would write.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ImageMeta' }
@@ -831,6 +848,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -2693,9 +2711,9 @@ components:
           type: string
           format: binary
           description: >
-            An uploaded image file part. The server accepts whatever bytes
-            are uploaded (no content-type enforcement); it only sniffs the
-            filename/bytes to pick a jpg/png extension for the stored file.
+            An uploaded image file part. The filename and content-type are
+            ignored: the bytes must decode as an image (JPEG, PNG, WebP, GIF
+            or BMP), and are stored as a JPEG.
         image_url:
           type: string
           format: uri
@@ -3311,7 +3329,7 @@ components:
         the same SSRF-guarded provider chain as
         `getArtistImageCandidateInfo`) — if both are present the uploaded
         file wins and `mbid`/`url` are never consulted. Writes
-        `artist.<ext>` (jpg or png) into the folder named by `path`.
+        `artist.jpg`, converted to JPEG, into the folder named by `path`.
       properties:
         scan_folder: { type: string, minLength: 1 }
         path:

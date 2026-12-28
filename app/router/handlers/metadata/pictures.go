@@ -21,6 +21,7 @@ import (
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/internal/tags"
+	"github.com/aether-music-player/aether-server/libs/imageconv"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/gorilla/mux"
 )
@@ -467,7 +468,7 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, ext, status, err := h.pictureImageSource(r)
+	src, status, err := h.pictureImageSource(r)
 	if err != nil {
 		// status 0 marks an upstream download failure: let the upstream mapping
 		// pick the status and the human message.
@@ -476,6 +477,12 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.Problems.Write(w, r, status, codeFor(status), err.Error())
+		return
+	}
+	// Every picture the editor saves is a JPEG, whatever it came in as.
+	data, cerr := imageconv.ToJPEG(src)
+	if cerr != nil {
+		writeConversionError(w, r, h.Problems, cerr)
 		return
 	}
 
@@ -495,7 +502,7 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 	// on an empty selection — cannot fail here.
 	al, _ := metadataedit.ResolveAlbum(folder.Path, paths)
 
-	if status, serr := h.savePictureToSlot(slot, pt, al, ext, data); serr != nil {
+	if status, serr := h.savePictureToSlot(slot, pt, al, data); serr != nil {
 		h.Problems.Write(w, r, status, codeFor(status), serr.Error())
 		return
 	}
@@ -509,24 +516,25 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, applyPictureResult{OK: true, Slot: slot, Type: pt.ID, Reindex: rx, ReindexFailed: failed})
 }
 
-// savePictureToSlot writes the image bytes to the requested slot, returning
+// savePictureToSlot writes the JPEG bytes to the requested slot, returning
 // an HTTP status + error on failure (0, nil on success). Both slots are on
 // disk; the DB catches up through the caller's re-index, which re-reads the
 // tags and re-detects the album's cover file.
-func (h *ImagesHandler) savePictureToSlot(slot string, pt metadataedit.PictureType, al metadataedit.Album, ext string, data []byte) (int, error) {
+func (h *ImagesHandler) savePictureToSlot(slot string, pt metadataedit.PictureType, al metadataedit.Album, jpg []byte) (int, error) {
 	switch slot {
 	case "folder":
 		// An album can span several directories (a multi-disc release laid out
 		// as CD 1/, CD 2/): write the same art file into each of them, so every
-		// disc folder carries the album's picture.
+		// disc folder carries the album's picture. The write removes a
+		// <base> file in any other format, so an old cover.png goes away.
 		for _, dir := range al.Dirs() {
-			if _, err := metadataedit.WriteFolderPicture(dir, pt.FileBase, ext, data); err != nil {
+			if _, err := metadataedit.WriteFolderPicture(dir, pt.FileBase, "jpg", jpg); err != nil {
 				return http.StatusInternalServerError, err
 			}
 		}
 	case "embedded":
 		for _, abs := range al.Tracks() {
-			if err := metadataedit.WriteEmbeddedPicture(abs, pt.ID, data, ""); err != nil {
+			if err := metadataedit.WriteEmbeddedPicture(abs, pt.ID, jpg, "image/jpeg"); err != nil {
 				return http.StatusInternalServerError, err
 			}
 		}
@@ -635,10 +643,10 @@ func (h *ImagesHandler) pictureCandidates(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, out)
 }
 
-// pictureCandidateInfo downloads a Cover Art Archive candidate and reports its
-// size, dimensions and format, so the editor can show what an online pick will
-// write before the user saves. It mirrors the write's image_url download;
-// nothing is persisted.
+// pictureCandidateInfo downloads a Cover Art Archive candidate and reports the
+// size, dimensions and format of the JPEG a save would write, so the editor can
+// show what an online pick will write before the user saves. It mirrors the
+// write's image_url download and conversion; nothing is persisted.
 func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Request) {
 	imgURL := strings.TrimSpace(r.URL.Query().Get("url"))
 	if imgURL == "" {
@@ -649,8 +657,9 @@ func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Requ
 		h.Problems.Write(w, r, http.StatusServiceUnavailable, "not_configured", "cover art search is not configured")
 		return
 	}
-	data, _, derr := h.Downloads.GetOrLoad(imgURL, func() ([]byte, string, error) {
-		return h.CoverArt.DownloadImage(r.Context(), imgURL)
+	data, derr := h.Downloads.GetOrLoad(imgURL, func() ([]byte, error) {
+		b, _, err := h.CoverArt.DownloadImage(r.Context(), imgURL)
+		return b, err
 	})
 	if derr != nil {
 		h.Problems.WriteUpstream(w, r, derr, "Cover art could not be loaded right now. Try again in a moment.")
@@ -660,50 +669,63 @@ func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Requ
 		h.Problems.Write(w, r, http.StatusNotFound, "not_found", "no image found")
 		return
 	}
-	writeJSON(w, http.StatusOK, toImageMeta(imageinfo.Describe(data)))
+	writeJPEGMeta(w, r, h.Problems, data)
 }
 
-// pictureImageSource returns the image bytes and normalized extension from
-// either an uploaded "image" file part or a downloaded "image_url".
+// writeJPEGMeta answers a candidate-info probe: the meta of data once
+// converted to JPEG, or the status a save of data would answer with.
+func writeJPEGMeta(w http.ResponseWriter, r *http.Request, p *problemjson.Writer, data []byte) {
+	jpg, err := imageconv.ToJPEG(data)
+	if err != nil {
+		writeConversionError(w, r, p, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toImageMeta(imageinfo.Describe(jpg)))
+}
+
+// writeConversionError answers an imageconv.ToJPEG failure. Input that is not
+// a readable image, or is too large, is the caller's to fix: a 400 with a plain
+// detail the editor shows as is, not the library's wording. Anything else is
+// a 500.
+func writeConversionError(w http.ResponseWriter, r *http.Request, p *problemjson.Writer, err error) {
+	switch {
+	case errors.Is(err, imageconv.ErrUndecodable):
+		p.Write(w, r, http.StatusBadRequest, codeFor(http.StatusBadRequest), "The file is not an image the server can read.")
+	case errors.Is(err, imageconv.ErrTooLarge):
+		p.Write(w, r, http.StatusBadRequest, codeFor(http.StatusBadRequest),
+			fmt.Sprintf("The image is too large (over %d megapixels).", imageconv.MaxPixels/1_000_000))
+	default:
+		p.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
+// pictureImageSource returns the image bytes from either an uploaded "image"
+// file part or a downloaded "image_url", as they came: the caller converts.
 //
 // status is the HTTP status to answer with on failure; a zero status alongside
 // a non-nil err means the failure came from the external image host, which the
 // caller maps through problemjson.Writer.WriteUpstream.
-func (h *ImagesHandler) pictureImageSource(r *http.Request) (data []byte, ext string, status int, err error) {
-	if file, header, ferr := r.FormFile("image"); ferr == nil {
+func (h *ImagesHandler) pictureImageSource(r *http.Request) (data []byte, status int, err error) {
+	if file, _, ferr := r.FormFile("image"); ferr == nil {
 		defer func() { _ = file.Close() }()
 		data, rerr := io.ReadAll(io.LimitReader(file, maxPictureRequestBytes))
 		if rerr != nil {
-			return nil, "", http.StatusBadRequest, rerr
+			return nil, http.StatusBadRequest, rerr
 		}
-		return data, pictureExt(header.Filename, data), 0, nil
+		return data, 0, nil
 	}
 	if url := r.FormValue("image_url"); url != "" {
 		if h.CoverArt == nil {
-			return nil, "", http.StatusBadRequest, errPictureSource
+			return nil, http.StatusBadRequest, errPictureSource
 		}
-		data, ext, derr := h.Downloads.GetOrLoad(url, func() ([]byte, string, error) {
-			return h.CoverArt.DownloadImage(r.Context(), url)
+		data, derr := h.Downloads.GetOrLoad(url, func() ([]byte, error) {
+			b, _, err := h.CoverArt.DownloadImage(r.Context(), url)
+			return b, err
 		})
 		if derr != nil {
-			return nil, "", 0, derr
+			return nil, 0, derr
 		}
-		return data, ext, 0, nil
+		return data, 0, nil
 	}
-	return nil, "", http.StatusBadRequest, errPictureSource
-}
-
-// pictureExt derives a jpg/png extension from the upload filename, falling
-// back to sniffing the image bytes.
-func pictureExt(filename string, data []byte) string {
-	switch filepath.Ext(filename) {
-	case ".png", ".PNG":
-		return "png"
-	case ".jpg", ".jpeg", ".JPG", ".JPEG":
-		return "jpg"
-	}
-	if http.DetectContentType(data) == "image/png" {
-		return "png"
-	}
-	return "jpg"
+	return nil, http.StatusBadRequest, errPictureSource
 }

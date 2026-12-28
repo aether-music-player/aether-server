@@ -16,14 +16,17 @@ import (
 	"strings"
 	"time"
 
+	// gen2brain/webp encodes the WebP derivatives, and its init registers the
+	// binary's one "webp" decoder, which libs/imageconv relies on too.
 	"github.com/gen2brain/webp"
 	"golang.org/x/image/draw"
 
-	"image/jpeg"
+	"github.com/aether-music-player/aether-server/libs/imageconv"
 
 	// Source images are whatever the catalog and the providers hold; GIF and
 	// BMP show up as folder art (see scanner.coverExts).
 	_ "image/gif"
+	_ "image/jpeg"
 	_ "image/png"
 
 	_ "golang.org/x/image/bmp"
@@ -34,11 +37,14 @@ type Format string
 
 const (
 	FormatWebP Format = "webp"
+	// FormatJPEG, the fallback for clients that cannot decode WebP, is encoded
+	// by libs/imageconv at its quality (85), visually comparable at roughly 5x
+	// the WebP size; transparency is flattened onto white.
 	FormatJPEG Format = "jpg"
 )
 
 const (
-	// Quality settings are a visual-quality/size compromise tuned for cover
+	// The WebP settings are a visual-quality/size compromise tuned for cover
 	// art: WebP at 82 is visually indistinguishable from the source at display
 	// sizes while landing well under a tenth of the original's bytes. Method 4
 	// is libwebp's default speed/size balance — higher values buy a few percent
@@ -46,9 +52,6 @@ const (
 	// built inline on the first request for a size.
 	webpQuality = 82
 	webpMethod  = 4
-	// JPEG is the fallback for clients that cannot decode WebP; 85 keeps it
-	// visually comparable, at roughly 5x the WebP size.
-	jpegQuality = 85
 )
 
 // Request identifies one derivative: the (kind, key, name) entry the source
@@ -304,7 +307,7 @@ func encode(src []byte, size int, format Format) ([]byte, error) {
 	var buf bytes.Buffer
 	switch format {
 	case FormatJPEG:
-		err = jpeg.Encode(&buf, dst, &jpeg.Options{Quality: jpegQuality})
+		err = imageconv.EncodeJPEG(&buf, dst)
 	case FormatWebP:
 		err = webp.Encode(&buf, dst, webp.Options{Quality: webpQuality, Method: webpMethod})
 	default:

@@ -143,6 +143,32 @@ func TestPathEncodesJPEGVariant(t *testing.T) {
 	}
 }
 
+// JPEG has no alpha: a transparent source is flattened onto white, not black.
+func TestPathJPEGFlattensTransparencyOntoWhite(t *testing.T) {
+	c := imagecache.New(t.TempDir())
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatalf("encode source png: %v", err)
+	}
+	src := buf.Bytes()
+
+	p, err := c.Path(imagecache.Request{
+		Kind: "album", Key: "9", Name: "cover", Size: 32, Format: imagecache.FormatJPEG,
+		Load: func() ([]byte, error) { return src, nil },
+	})
+	if err != nil {
+		t.Fatalf("Path: %v", err)
+	}
+	img, _, err := image.Decode(mustOpen(t, p))
+	if err != nil {
+		t.Fatalf("decode derivative: %v", err)
+	}
+	r, g, b, _ := img.At(0, 0).RGBA()
+	if r>>8 < 250 || g>>8 < 250 || b>>8 < 250 {
+		t.Errorf("corner pixel = (%d,%d,%d), want white", r>>8, g>>8, b>>8)
+	}
+}
+
 // A cached derivative is reused: the second call must not re-read the source.
 func TestPathReusesCachedDerivative(t *testing.T) {
 	c := imagecache.New(t.TempDir())

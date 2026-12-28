@@ -32,7 +32,7 @@ in `go.mod`.
                   taskrunner · assetstore · artistimage · coverart ·
                   covergen · identify · albumidentify · metadataedit ·
                   radiobrowser · unidecode
-    libs/ ── acoustid, fpcalc (standalone clients, no aether imports)
+    libs/ ── acoustid, fpcalc, imageconv (standalone, no aether imports)
 
 - **`app/cmd` is the only composition root.** `server.go` builds everything —
   DB (SQLite WAL, `busy_timeout=5000`, max 10 conns), the scan-folder set
@@ -64,8 +64,15 @@ in `go.mod`.
   (AutoMigrate + the composite unique index `idx_album_identity` on
   `albums(name_norm, album_artist_norm, mb_release_id)` — album identity is
   name+albumartist+MB release, all three normalized/optional).
-- **`libs/` holds packages with zero aether imports** (acoustid, fpcalc) —
-  deliberate extraction candidates. Don't import `internal/` from `libs/`.
+- **`libs/` holds packages with zero aether imports** (acoustid, fpcalc,
+  imageconv) — deliberate extraction candidates. Don't import `internal/` from
+  `libs/`.
+- **`libs/imageconv`** turns any decodable image into a JPEG (JPEG passes
+  through byte-identical; others are flattened onto white and encoded at
+  quality 85; above 64 MP is refused). It registers no WebP decoder: the
+  binary's one comes from `gen2brain/webp`, imported by `internal/imagecache`,
+  so `image.Decode` never picks between two. Used by the metadata editor's
+  picture writes and by `internal/imagecache`'s JPEG encode.
 - **`libs/covergen`** (the deterministic generated-cover fallback; ten styles
   under `libs/covergen/<style>`, bundled by `libs/covergen/allstyles`) now has a
   `Font`/`FontProvider` contract (root package) with an embedded OFL provider in

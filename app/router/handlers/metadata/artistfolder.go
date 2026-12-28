@@ -12,6 +12,7 @@ import (
 	"github.com/aether-music-player/aether-server/internal/artistimage"
 	"github.com/aether-music-player/aether-server/internal/imageinfo"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
+	"github.com/aether-music-player/aether-server/libs/imageconv"
 )
 
 // ArtistImageFetcher lists and downloads artist portraits from the online image
@@ -125,12 +126,12 @@ type artistImageResult struct {
 	ReindexFailed bool `json:"reindex_failed,omitempty"`
 }
 
-// setArtistImage writes an artist portrait as artist.<ext> into the SELECTED
-// folder. The image is either an uploaded file ("image") or an online pick
-// ("mbid" + "url") downloaded from the providers. Nothing is written to the
-// index: the DB catches up through a targeted re-index of one track
-// under the folder, whose reconcile pass detects the file as the artist's
-// image (a soft fallback — a managed/DB image still wins).
+// setArtistImage writes an artist portrait as artist.jpg, converted to JPEG,
+// into the SELECTED folder. The image is either an uploaded file ("image") or
+// an online pick ("mbid" + "url") downloaded from the providers. Nothing is
+// written to the index: the DB catches up through a targeted re-index of one
+// track under the folder, whose reconcile pass detects the file as the
+// artist's image (a soft fallback — a managed/DB image still wins).
 func (h *ImagesHandler) setArtistImage(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPictureRequestBytes)
 	if err := r.ParseMultipartForm(pictureMultipartMemory); err != nil { //nolint:gosec // G120: body is bounded by http.MaxBytesReader on the previous line
@@ -151,7 +152,7 @@ func (h *ImagesHandler) setArtistImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, ext, status, serr := h.artistImageSource(r)
+	src, status, serr := h.artistImageSource(r)
 	if serr != nil {
 		// status 0 marks an upstream download failure: let the upstream mapping
 		// pick the status and the human message.
@@ -166,8 +167,14 @@ func (h *ImagesHandler) setArtistImage(w http.ResponseWriter, r *http.Request) {
 		h.Problems.Write(w, r, status, code, serr.Error())
 		return
 	}
+	// Like album pictures, a portrait is always written as a JPEG.
+	data, cerr := imageconv.ToJPEG(src)
+	if cerr != nil {
+		writeConversionError(w, r, h.Problems, cerr)
+		return
+	}
 
-	written, werr := metadataedit.WriteFolderPicture(abs, artistImageBase, ext, data)
+	written, werr := metadataedit.WriteFolderPicture(abs, artistImageBase, "jpg", data)
 	if werr != nil {
 		h.Problems.Write(w, r, http.StatusInternalServerError, "internal", werr.Error())
 		return
@@ -220,24 +227,24 @@ func (h *ImagesHandler) reindexArtistFolder(r *http.Request, scanFolder string, 
 	return enqueueReindex(r.Context(), h.Reindex, scanFolder, []string{p})
 }
 
-// artistImageSource returns the image bytes and normalized extension from either
-// an uploaded "image" file part or an online pick ("mbid" + "url") downloaded
-// from the providers. status is the HTTP status to answer with on failure; a zero
+// artistImageSource returns the image bytes, as they came, from either an
+// uploaded "image" file part or an online pick ("mbid" + "url") downloaded from
+// the providers. status is the HTTP status to answer with on failure; a zero
 // status with a non-nil err means the failure came from an external host, mapped
 // through writeUpstreamErr.
-func (h *ImagesHandler) artistImageSource(r *http.Request) (data []byte, ext string, status int, err error) {
-	if file, header, ferr := r.FormFile("image"); ferr == nil {
+func (h *ImagesHandler) artistImageSource(r *http.Request) (data []byte, status int, err error) {
+	if file, _, ferr := r.FormFile("image"); ferr == nil {
 		defer func() { _ = file.Close() }()
 		b, rerr := io.ReadAll(io.LimitReader(file, maxPictureRequestBytes))
 		if rerr != nil {
-			return nil, "", http.StatusBadRequest, rerr
+			return nil, http.StatusBadRequest, rerr
 		}
-		return b, pictureExt(header.Filename, b), 0, nil
+		return b, 0, nil
 	}
 	mbid := strings.TrimSpace(r.FormValue("mbid"))
 	imgURL := strings.TrimSpace(r.FormValue("url"))
 	if mbid == "" || imgURL == "" {
-		return nil, "", http.StatusBadRequest, errArtistImageSource
+		return nil, http.StatusBadRequest, errArtistImageSource
 	}
 	return h.downloadArtistPick(r.Context(), mbid, imgURL)
 }
@@ -248,43 +255,45 @@ func (h *ImagesHandler) artistImageSource(r *http.Request) (data []byte, ext str
 // image is ever fetched from an arbitrary host. Shared by the write and the
 // pre-save metadata probe. A zero status with a non-nil err marks an upstream
 // download failure for writeUpstreamErr.
-func (h *ImagesHandler) downloadArtistPick(ctx context.Context, mbid, imgURL string) (data []byte, ext string, status int, err error) {
+func (h *ImagesHandler) downloadArtistPick(ctx context.Context, mbid, imgURL string) (data []byte, status int, err error) {
 	if h.ArtistImages == nil {
-		return nil, "", http.StatusServiceUnavailable, errArtistImageNotConfigured
+		return nil, http.StatusServiceUnavailable, errArtistImageNotConfigured
 	}
 	// The list + SSRF validation + download run inside the cache's load closure,
 	// so a repeat pick (probe then save) served from cache skips the re-list too.
 	// The key includes the MBID, not just the URL: a URL is only ever cached
 	// after it was validated as a candidate for THIS artist, so a cache hit can
 	// never serve it for a different artist that never offered it.
-	b, dext, derr := h.Downloads.GetOrLoad(mbid+"\x00"+imgURL, func() ([]byte, string, error) {
+	b, derr := h.Downloads.GetOrLoad(mbid+"\x00"+imgURL, func() ([]byte, error) {
 		cands, lerr := h.ArtistImages.List(ctx, mbid)
 		if lerr != nil {
-			return nil, "", lerr
+			return nil, lerr
 		}
 		for _, c := range cands {
 			if c.FullURL == imgURL {
-				return h.ArtistImages.Download(ctx, c.Provider, imgURL)
+				data, _, err := h.ArtistImages.Download(ctx, c.Provider, imgURL)
+				return data, err
 			}
 		}
-		return nil, "", errURLNotCandidate
+		return nil, errURLNotCandidate
 	})
 	if derr != nil {
 		if errors.Is(derr, errURLNotCandidate) {
-			return nil, "", http.StatusBadRequest, derr
+			return nil, http.StatusBadRequest, derr
 		}
-		return nil, "", 0, derr
+		return nil, 0, derr
 	}
 	if len(b) == 0 {
-		return nil, "", http.StatusNotFound, errNoArtistImage
+		return nil, http.StatusNotFound, errNoArtistImage
 	}
-	return b, dext, 0, nil
+	return b, 0, nil
 }
 
 // artistImageCandidateInfo downloads a candidate artist portrait — an MBID plus
-// a provider-offered URL — and reports its size, dimensions and format, so the
-// editor can show what an online pick will write before the user saves. It uses
-// the same SSRF-guarded download as the write; nothing is persisted.
+// a provider-offered URL — and reports the size, dimensions and format of the
+// JPEG a save would write, so the editor can show what an online pick will
+// write before the user saves. It uses the same SSRF-guarded download and
+// conversion as the write; nothing is persisted.
 func (h *ImagesHandler) artistImageCandidateInfo(w http.ResponseWriter, r *http.Request) {
 	mbid := strings.TrimSpace(r.URL.Query().Get("mbid"))
 	imgURL := strings.TrimSpace(r.URL.Query().Get("url"))
@@ -292,7 +301,7 @@ func (h *ImagesHandler) artistImageCandidateInfo(w http.ResponseWriter, r *http.
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "mbid and url are required")
 		return
 	}
-	data, _, status, err := h.downloadArtistPick(r.Context(), mbid, imgURL)
+	data, status, err := h.downloadArtistPick(r.Context(), mbid, imgURL)
 	if err != nil {
 		if status == 0 {
 			h.Problems.WriteUpstream(w, r, err, "The image could not be downloaded. Try again in a moment.")
@@ -305,5 +314,5 @@ func (h *ImagesHandler) artistImageCandidateInfo(w http.ResponseWriter, r *http.
 		h.Problems.Write(w, r, status, code, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, toImageMeta(imageinfo.Describe(data)))
+	writeJPEGMeta(w, r, h.Problems, data)
 }

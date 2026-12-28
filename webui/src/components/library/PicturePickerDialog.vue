@@ -601,7 +601,7 @@ function cancel() {
                         />
                         <i class="ms-image dropzone-icon"></i>
                         <span class="dropzone-title">Drop an image here, or click to choose</span>
-                        <small class="dropzone-note">PNG or JPEG</small>
+                        <small class="dropzone-note" data-test="picture-upload-note">PNG or JPEG — saved as JPEG</small>
                     </label>
                     <div v-if="uploadPreview" class="upload-preview" data-test="picture-upload-preview">
                         <img :src="uploadPreview" alt="Upload preview" />
