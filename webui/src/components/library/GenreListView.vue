@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import VirtualScroller from 'primevue/virtualscroller'
 import GenreRow from '@/components/library/GenreRow.vue'
-import { useGenres } from '@/composables/useSubsonicQueries'
+import { useGenreTable } from '@/composables/useGenreTable'
 import { useListCardMetrics } from '@/composables/useListCardMetrics'
 
-const { data: genres, isLoading, error } = useGenres()
+// q / filterKey: the header filter text, live and applied (see GenreGrid).
+const props = defineProps<{ q?: string; filterKey?: string }>()
+
+const { total, unfilteredTotal, items, isLoading, error } = useGenreTable(() => props.q)
 const { itemSize } = useListCardMetrics()
 </script>
 
@@ -17,12 +20,22 @@ const { itemSize } = useListCardMetrics()
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load genres</p>
         </div>
-        <div v-else-if="!genres?.length" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i class="ms-genres" style="font-size: 3rem"></i>
             <p>No genres found</p>
         </div>
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ q?.trim() }}”</p>
+        </div>
         <div v-else class="list-body">
-            <VirtualScroller :items="genres" :itemSize="itemSize" class="list-scroller">
+            <!-- Keyed on the applied filter: a new filter starts at the top. -->
+            <VirtualScroller
+                :key="filterKey ?? ''"
+                :items="items"
+                :itemSize="itemSize"
+                class="list-scroller"
+            >
                 <template #item="{ item }">
                     <GenreRow :genre="item" />
                 </template>

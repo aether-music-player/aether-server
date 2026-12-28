@@ -4,9 +4,11 @@ import { useRoute, useRouter } from 'vue-router'
 import SelectButton from 'primevue/selectbutton'
 import Button from 'primevue/button'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
+import SearchField from '@/components/common/SearchField.vue'
 import RadioStationListView from '@/components/library/RadioStationListView.vue'
 import RadioStationGrid from '@/components/library/RadioStationGrid.vue'
-import { useRadioStations } from '@/composables/useSubsonicQueries'
+import { useRadioTable } from '@/composables/useRadioTable'
+import { countSummary, useQueryText } from '@/composables/useListFilter'
 import { useAuth } from '@/composables/useAuth'
 
 type Layout = 'grid' | 'list'
@@ -29,16 +31,26 @@ const layout = computed<Layout>({
     }
 })
 
-const { data: stations } = useRadioStations()
+// The header filter bar: its text lives in ?q=. The live text narrows the list
+// (every keystroke), the applied one keys the bodies' scrollers (once per pause).
+const { text: filterModel, applied: filterApplied, clear: clearFilter } = useQueryText()
+
+// The same source the bodies read, with the same text, so the header's
+// "N of M" and the list cannot drift.
+const stations = useRadioTable(filterModel)
 // Station CRUD is admin-only on the server (Subsonic spec), so the add
 // entry point is hidden for regular users rather than offering a doomed form.
 const { isAdmin } = useAuth()
 
-const summary = computed(() => {
-    const count = stations.value?.length ?? 0
-    if (count === 0) return ''
-    return `${count} ${count === 1 ? 'station' : 'stations'}`
-})
+const summary = computed(() =>
+    countSummary(
+        stations.total.value,
+        stations.unfilteredTotal.value,
+        stations.filtering.value,
+        'station',
+        'stations'
+    )
+)
 
 function openAdd() {
     router.push({ name: 'radio-station-new' })
@@ -46,7 +58,23 @@ function openAdd() {
 </script>
 
 <template>
-    <ContentScaffold title="Radio" :summary="summary">
+    <ContentScaffold
+        title="Radio"
+        :summary="summary"
+        :filter-active="filterApplied !== ''"
+        @filter-close="clearFilter"
+    >
+        <template #filter>
+            <SearchField
+                v-model="filterModel"
+                size="compact"
+                placeholder="Filter stations"
+                :resettable="filterModel !== ''"
+                reset-label="Clear filter"
+                clear-on-escape
+                @reset="clearFilter"
+            />
+        </template>
         <template #actions>
             <SelectButton
                 v-model="layout"
@@ -74,7 +102,7 @@ function openAdd() {
             />
         </template>
 
-        <RadioStationListView v-if="layout === 'list'" />
-        <RadioStationGrid v-else />
+        <RadioStationListView v-if="layout === 'list'" :q="filterModel" :filterKey="filterApplied" />
+        <RadioStationGrid v-else :q="filterModel" :filterKey="filterApplied" />
     </ContentScaffold>
 </template>

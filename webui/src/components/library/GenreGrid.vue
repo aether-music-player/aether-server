@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import VirtualCardGrid from '@/components/library/VirtualCardGrid.vue'
 import GenreCard from '@/components/library/GenreCard.vue'
-import { useGenres } from '@/composables/useSubsonicQueries'
+import { useGenreTable } from '@/composables/useGenreTable'
 
-const { data: genres, isLoading, error } = useGenres()
+// q: the header filter text, applied on every keystroke. filterKey: the same
+// text once typing pauses (?q=), which keys the grid so it scrolls back to the
+// top once per pause rather than per keystroke.
+const props = defineProps<{ q?: string; filterKey?: string }>()
 
-// VirtualCardGrid requires items with an `id`; genres are keyed by name.
-const items = computed(() => (genres.value ?? []).map((g) => ({ ...g, id: g.value })))
+// Items carry an `id` (the genre's name), as VirtualCardGrid keys them by id.
+const { total, unfilteredTotal, items, isLoading, error } = useGenreTable(() => props.q)
 </script>
 
 <template>
@@ -19,15 +21,20 @@ const items = computed(() => (genres.value ?? []).map((g) => ({ ...g, id: g.valu
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load genres</p>
         </div>
-        <div v-else-if="!genres?.length" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i class="ms-genres" style="font-size: 3rem"></i>
             <p>No genres found</p>
         </div>
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ q?.trim() }}”</p>
+        </div>
         <VirtualCardGrid
             v-else
+            :key="filterKey ?? ''"
             :items="items"
             :letters="[]"
-            :total="items.length"
+            :total="total"
             :showRail="false"
         >
             <template #card="{ item }">

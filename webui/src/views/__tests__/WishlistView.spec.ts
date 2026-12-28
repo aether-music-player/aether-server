@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import PrimeVue from 'primevue/config'
@@ -21,8 +21,9 @@ vi.mock('@/composables/useWishlist', () => ({
 
 const ScaffoldStub = {
     name: 'ContentScaffold',
-    props: ['title', 'summary'],
-    template: '<div><slot name="actions" /><slot /></div>'
+    props: ['title', 'summary', 'filterActive'],
+    emits: ['filter-close'],
+    template: '<div><slot name="filter" /><slot name="actions" /><slot /></div>'
 }
 const RowStub = { name: 'WishlistRow', props: ['item'], template: '<div class="row-stub">{{ item.title }}</div>' }
 // The real VirtualScroller measures a viewport jsdom does not have; render every item.
@@ -138,5 +139,68 @@ describe('WishlistView', () => {
         const w = mountView()
         expect(w.text()).toContain('Could not load the wishlist')
         expect(w.text()).not.toContain('Your wishlist is empty')
+    })
+})
+
+// The header filter bar narrows the entries by title or artist (what a row
+// shows), after the kind filter, by the text in ?q=.
+describe('WishlistView filter bar', () => {
+    const withArtists = (): WishlistItem[] => [
+        { ...entry(1, 'album', true), title: 'Homogenic', artist: 'Björk' },
+        { ...entry(2, 'song'), title: 'Karma Police', artist: 'Radiohead' },
+        { ...entry(3, 'album'), title: 'Kid A', artist: 'Radiohead' }
+    ]
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('reads ?q= on load and narrows by title or artist, "N of M" in the summary', () => {
+        items.value = withArtists()
+        route.query = { q: 'bjork' }
+        const w = mountView()
+        expect((w.find('input').element as HTMLInputElement).value).toBe('bjork')
+        expect(w.findAll('.row-stub').map((r) => r.text())).toEqual(['Homogenic'])
+        const scaffold = w.findComponent(ScaffoldStub)
+        expect(scaffold.props('summary')).toBe('1 of 3 items · 1 in library')
+        expect(scaffold.props('filterActive')).toBe(true)
+
+        route.query = { q: 'kid' }
+        expect(mountView().findAll('.row-stub').map((r) => r.text())).toEqual(['Kid A'])
+    })
+
+    it('narrows after the kind filter', () => {
+        items.value = withArtists()
+        route.query = { kind: 'album', q: 'radiohead' }
+        const w = mountView()
+        expect(w.findAll('.row-stub').map((r) => r.text())).toEqual(['Kid A'])
+        expect(w.findComponent(ScaffoldStub).props('summary')).toBe('1 of 2 items')
+    })
+
+    it('narrows on each keystroke and writes ?q= once typing pauses', async () => {
+        vi.useFakeTimers()
+        items.value = withArtists()
+        const w = mountView()
+        await w.find('input').setValue('police')
+        expect(w.findAll('.row-stub').map((r) => r.text())).toEqual(['Karma Police'])
+        expect(replace).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(150)
+        expect(replace).toHaveBeenCalledWith({ query: { q: 'police' } })
+    })
+
+    it('names the filter text when nothing matches, still counting', () => {
+        items.value = withArtists()
+        route.query = { q: 'zzz' }
+        const w = mountView()
+        expect(w.text()).toContain('No matches for “zzz”')
+        expect(w.text()).not.toContain('Your wishlist is empty')
+        expect(w.findComponent(ScaffoldStub).props('summary')).toBe('0 of 3 items')
+    })
+
+    it("clears ?q= when the phone's field is closed", () => {
+        items.value = withArtists()
+        route.query = { q: 'kid' }
+        mountView().findComponent(ScaffoldStub).vm.$emit('filter-close')
+        expect(replace).toHaveBeenCalledWith({ query: {} })
     })
 })

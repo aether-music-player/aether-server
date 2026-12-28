@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
+import type { Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SelectButton from 'primevue/selectbutton'
 import ToggleButton from 'primevue/togglebutton'
@@ -14,7 +15,7 @@ import GroupingGrid from '@/components/library/GroupingGrid.vue'
 import DiscoveryFeed from '@/components/library/DiscoveryFeed.vue'
 import { useCatalogView, useMusicFolders, useReleaseTypes } from '@/composables/useSubsonicQueries'
 import { useAlbumSource, useArtistSource, useGroupingSource } from '@/composables/useLibrarySource'
-import { useQueryText } from '@/composables/useListFilter'
+import { countSummary, useQueryText } from '@/composables/useListFilter'
 import { useDiscoveryFeed } from '@/composables/useDiscovery'
 import { useViewport } from '@/composables/useViewport'
 import { useUiStore } from '@/store/uiStore'
@@ -267,18 +268,19 @@ const groupingSource = useGroupingSource(folderId, { q: filterText, enabled: sho
 // so reading the count here costs no extra request.
 const { items: discoveryItems } = useDiscoveryFeed(folderId, { enabled: showingDiscover })
 
-// "12 artists", or "3 of 12 artists" while the filter narrows the list — shown
-// even at "0 of 12", so a filter that matches nothing still says what it
-// narrowed. Nothing when there is nothing to count.
-function countSummary(
-    source: { total: { value: number }; unfilteredTotal: { value: number }; filtering: { value: boolean } },
+// "12 artists", or "3 of 12 artists" while the filter narrows the list.
+function sourceSummary(
+    source: { total: Ref<number>; unfilteredTotal: Ref<number>; filtering: Ref<boolean> },
     one: string,
     many: string
 ): string {
-    const of = source.unfilteredTotal.value
-    if (of === 0) return ''
-    const unit = of === 1 ? one : many
-    return source.filtering.value ? `${source.total.value} of ${of} ${unit}` : `${of} ${unit}`
+    return countSummary(
+        source.total.value,
+        source.unfilteredTotal.value,
+        source.filtering.value,
+        one,
+        many
+    )
 }
 
 const summary = computed(() => {
@@ -292,13 +294,13 @@ const summary = computed(() => {
     // form.
     if (favoritesOnly.value) {
         const source = viewMode.value === 'albums' ? albumSource : artistSource
-        return countSummary(source, 'favorite', 'favorites')
+        return sourceSummary(source, 'favorite', 'favorites')
     }
-    if (viewMode.value === 'albums') return countSummary(albumSource, 'release', 'albums')
+    if (viewMode.value === 'albums') return sourceSummary(albumSource, 'release', 'albums')
     if (viewMode.value === 'groupings') {
-        return countSummary(groupingSource, 'collection', 'collections')
+        return sourceSummary(groupingSource, 'collection', 'collections')
     }
-    return countSummary(artistSource, 'artist', 'artists')
+    return sourceSummary(artistSource, 'artist', 'artists')
 })
 </script>
 

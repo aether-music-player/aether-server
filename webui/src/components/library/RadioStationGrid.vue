@@ -3,7 +3,12 @@ import VirtualCardGrid from '@/components/library/VirtualCardGrid.vue'
 import RadioStationCard from '@/components/library/RadioStationCard.vue'
 import { useRadioTable } from '@/composables/useRadioTable'
 
-const { total, items, isLoading, error } = useRadioTable()
+// q: the header filter text, applied on every keystroke. filterKey: the same
+// text once typing pauses (?q=), which keys the grid so it scrolls back to the
+// top once per pause rather than per keystroke.
+const props = defineProps<{ q?: string; filterKey?: string }>()
+
+const { total, unfilteredTotal, items, isLoading, error } = useRadioTable(() => props.q)
 </script>
 
 <template>
@@ -15,11 +20,22 @@ const { total, items, isLoading, error } = useRadioTable()
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load stations</p>
         </div>
-        <div v-else-if="total === 0" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i class="ms-radio" style="font-size: 3rem"></i>
             <p>No radio stations</p>
         </div>
-        <VirtualCardGrid v-else :items="items" :letters="[]" :total="total" :showRail="false">
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ q?.trim() }}”</p>
+        </div>
+        <VirtualCardGrid
+            v-else
+            :key="filterKey ?? ''"
+            :items="items"
+            :letters="[]"
+            :total="total"
+            :showRail="false"
+        >
             <template #card="{ item }">
                 <RadioStationCard v-if="item" :station="item" />
             </template>

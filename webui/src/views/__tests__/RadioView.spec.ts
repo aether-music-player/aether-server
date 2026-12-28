@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import PrimeVue from 'primevue/config'
@@ -24,11 +24,20 @@ vi.mock('@/composables/useAuth', () => ({ useAuth: () => ({ isAdmin }) }))
 // its own spec. Slots are rendered so header actions stay clickable.
 const ScaffoldStub = {
     name: 'ContentScaffold',
-    props: ['title', 'summary'],
-    template: '<div><slot name="actions" /><slot /></div>'
+    props: ['title', 'summary', 'filterActive'],
+    emits: ['filter-close'],
+    template: '<div><slot name="filter" /><slot name="actions" /><slot /></div>'
 }
-const GridStub = { name: 'RadioStationGrid', template: '<div class="radio-grid-stub" />' }
-const ListStub = { name: 'RadioStationListView', template: '<div class="radio-list-stub" />' }
+const GridStub = {
+    name: 'RadioStationGrid',
+    props: ['q', 'filterKey'],
+    template: '<div class="radio-grid-stub" />'
+}
+const ListStub = {
+    name: 'RadioStationListView',
+    props: ['q', 'filterKey'],
+    template: '<div class="radio-list-stub" />'
+}
 import RadioView from '@/views/RadioView.vue'
 import SelectButton from 'primevue/selectbutton'
 
@@ -114,5 +123,52 @@ describe('RadioView', () => {
     it('hides the add button for non-admins (station CRUD is admin-only)', () => {
         isAdmin.value = false
         expect(mountView().find('.add-station').exists()).toBe(false)
+    })
+})
+
+// The header filter bar narrows the stations by the text in ?q=.
+describe('RadioView filter bar', () => {
+    beforeEach(() => {
+        stations.value = [
+            { id: '1', name: 'Blues FM', streamUrl: 'http://a' },
+            { id: '2', name: 'Radio Élan', streamUrl: 'http://b' }
+        ]
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('reads ?q= on load, narrows the body and summarises "N of M"', () => {
+        route.query = { q: 'elan' }
+        const w = mountView()
+        expect((w.find('input').element as HTMLInputElement).value).toBe('elan')
+        expect(w.findComponent(GridStub).props('q')).toBe('elan')
+        expect(w.findComponent(GridStub).props('filterKey')).toBe('elan')
+        const scaffold = w.findComponent(ScaffoldStub)
+        expect(scaffold.props('summary')).toBe('1 of 2 stations')
+        expect(scaffold.props('filterActive')).toBe(true)
+    })
+
+    it('narrows on each keystroke and writes ?q= once typing pauses', async () => {
+        vi.useFakeTimers()
+        const w = mountView()
+        await w.find('input').setValue('zzz')
+        expect(w.findComponent(ScaffoldStub).props('summary')).toBe('0 of 2 stations')
+        expect(replace).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(150)
+        expect(replace).toHaveBeenCalledWith({ query: { q: 'zzz' } })
+    })
+
+    it('hands the text to the list layout too', () => {
+        route.query = { view: 'list', q: 'blues' }
+        expect(mountView().findComponent(ListStub).props('q')).toBe('blues')
+    })
+
+    it("clears ?q= when the phone's field is closed", () => {
+        route.query = { q: 'elan' }
+        const w = mountView()
+        w.findComponent(ScaffoldStub).vm.$emit('filter-close')
+        expect(replace).toHaveBeenCalledWith({ query: {} })
     })
 })

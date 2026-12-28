@@ -4,7 +4,10 @@ import RadioStationRow from '@/components/library/RadioStationRow.vue'
 import { useRadioTable } from '@/composables/useRadioTable'
 import { useListCardMetrics } from '@/composables/useListCardMetrics'
 
-const { total, items, isLoading, error } = useRadioTable()
+// q / filterKey: the header filter text, live and applied (see RadioStationGrid).
+const props = defineProps<{ q?: string; filterKey?: string }>()
+
+const { total, unfilteredTotal, items, isLoading, error } = useRadioTable(() => props.q)
 const { itemSize } = useListCardMetrics()
 </script>
 
@@ -17,12 +20,22 @@ const { itemSize } = useListCardMetrics()
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load stations</p>
         </div>
-        <div v-else-if="total === 0" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i class="ms-radio" style="font-size: 3rem"></i>
             <p>No radio stations</p>
         </div>
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ q?.trim() }}”</p>
+        </div>
         <div v-else class="list-body">
-            <VirtualScroller :items="items" :itemSize="itemSize" class="list-scroller">
+            <!-- Keyed on the applied filter: a new filter starts at the top. -->
+            <VirtualScroller
+                :key="filterKey ?? ''"
+                :items="items"
+                :itemSize="itemSize"
+                class="list-scroller"
+            >
                 <template #item="{ item }">
                     <RadioStationRow :station="item" />
                 </template>

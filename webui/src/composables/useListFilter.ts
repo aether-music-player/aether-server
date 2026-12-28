@@ -110,6 +110,24 @@ export function useListFilter<T extends object>(
     }
 }
 
+/**
+ * A list view's count summary: "12 artists", or "3 of 12 artists" while a filter
+ * narrows the list — shown even at "0 of 12", so a filter that matches nothing
+ * still says what it narrowed. The unit is pluralised by the whole list's size.
+ * Empty when there is nothing to count, so the scaffold omits it.
+ */
+export function countSummary(
+    shown: number,
+    of: number,
+    filtering: boolean,
+    one: string,
+    many: string
+): string {
+    if (of === 0) return ''
+    const unit = of === 1 ? one : many
+    return filtering ? `${shown} of ${of} ${unit}` : `${of} ${unit}`
+}
+
 /** How long typing must pause before the filter text is written to `?q=`. */
 export const QUERY_TEXT_DEBOUNCE_MS = 150
 

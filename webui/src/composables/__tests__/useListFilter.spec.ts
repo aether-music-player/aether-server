@@ -3,7 +3,12 @@ import { defineComponent, h, nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import type { Router } from 'vue-router'
-import { useListFilter, useQueryText, QUERY_TEXT_DEBOUNCE_MS } from '@/composables/useListFilter'
+import {
+    countSummary,
+    useListFilter,
+    useQueryText,
+    QUERY_TEXT_DEBOUNCE_MS
+} from '@/composables/useListFilter'
 import type { AlbumLetter } from '@/types/subsonic'
 
 type Item = { id: string; name: string; artist?: string }
@@ -111,6 +116,24 @@ describe('useListFilter', () => {
         // A second consumer of the same items and fields shares the cache.
         void useListFilter(list, 'bl', fields).items.value
         expect(fields).toHaveBeenCalledTimes(list.length)
+    })
+})
+
+describe('countSummary', () => {
+    it('counts the whole list, pluralised by its size', () => {
+        expect(countSummary(12, 12, false, 'artist', 'artists')).toBe('12 artists')
+        expect(countSummary(1, 1, false, 'artist', 'artists')).toBe('1 artist')
+    })
+
+    it('reads "N of M" while a filter narrows the list, even at 0', () => {
+        expect(countSummary(3, 12, true, 'favorite', 'favorites')).toBe('3 of 12 favorites')
+        expect(countSummary(0, 12, true, 'artist', 'artists')).toBe('0 of 12 artists')
+        expect(countSummary(0, 1, true, 'station', 'stations')).toBe('0 of 1 station')
+    })
+
+    it('is empty when there is nothing to count', () => {
+        expect(countSummary(0, 0, false, 'artist', 'artists')).toBe('')
+        expect(countSummary(0, 0, true, 'artist', 'artists')).toBe('')
     })
 })
 

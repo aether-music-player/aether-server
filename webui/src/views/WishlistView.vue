@@ -5,13 +5,20 @@ import SelectButton from 'primevue/selectbutton'
 import Button from 'primevue/button'
 import VirtualScroller from 'primevue/virtualscroller'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
+import SearchField from '@/components/common/SearchField.vue'
 import WishlistRow from '@/components/wishlist/WishlistRow.vue'
 import { useWishlist } from '@/composables/useWishlist'
 import { useListCardMetrics } from '@/composables/useListCardMetrics'
+import { countSummary, useListFilter, useQueryText } from '@/composables/useListFilter'
+import type { MatchFields } from '@/composables/useListFilter'
 import { WISHLIST_KINDS, isWishlistKind } from '@/lib/wishlist'
-import type { WishlistKind } from '@/types/wishlist'
+import type { WishlistItem, WishlistKind } from '@/types/wishlist'
 
 type KindFilter = 'all' | WishlistKind
+
+// What an entry is matched on by the header filter bar: its title and artist,
+// as its row shows them.
+const WISHLIST_MATCH_FIELDS: MatchFields<WishlistItem> = (it) => [it.title, it.artist]
 
 const route = useRoute()
 const router = useRouter()
@@ -36,17 +43,29 @@ const kind = computed<KindFilter>({
     }
 })
 
-const visible = computed(() => {
+const ofKind = computed(() => {
     const all = items.value ?? []
     return kind.value === 'all' ? all : all.filter((it) => it.kind === kind.value)
 })
 
+// The header filter bar narrows what the kind filter leaves, by the text in ?q=
+// (the live text on every keystroke; the URL once typing pauses).
+const { text: filterModel, applied: filterApplied, clear: clearFilter } = useQueryText()
+const filtered = useListFilter(ofKind, filterModel, WISHLIST_MATCH_FIELDS)
+const visible = filtered.items
+
+// "3 items · 1 in library", or "3 of 40 items · 1 in library" while the text
+// filter narrows the list; the found share counts what is shown.
 const summary = computed(() => {
-    const count = visible.value.length
-    if (count === 0) return ''
+    const base = countSummary(
+        filtered.total.value,
+        filtered.unfilteredTotal.value,
+        filtered.active.value,
+        'item',
+        'items'
+    )
     const found = visible.value.filter((it) => it.in_library).length
-    const base = `${count} ${count === 1 ? 'item' : 'items'}`
-    return found > 0 ? `${base} · ${found} in library` : base
+    return base && found > 0 ? `${base} · ${found} in library` : base
 })
 
 const emptyText = computed(() =>
@@ -61,7 +80,23 @@ function openAdd() {
 </script>
 
 <template>
-    <ContentScaffold title="Wishlist" :summary="summary">
+    <ContentScaffold
+        title="Wishlist"
+        :summary="summary"
+        :filter-active="filterApplied !== ''"
+        @filter-close="clearFilter"
+    >
+        <template #filter>
+            <SearchField
+                v-model="filterModel"
+                size="compact"
+                placeholder="Filter wishlist"
+                :resettable="filterModel !== ''"
+                reset-label="Clear filter"
+                clear-on-escape
+                @reset="clearFilter"
+            />
+        </template>
         <template #actions>
             <SelectButton
                 v-model="kind"
@@ -92,6 +127,11 @@ function openAdd() {
                 <i class="ms-warning" style="font-size: 3rem"></i>
                 <p>Could not load the wishlist</p>
             </div>
+            <!-- The text filter matched nothing in a non-empty list. -->
+            <div v-else-if="visible.length === 0 && ofKind.length > 0" class="empty-state no-matches">
+                <i class="ms-search-off" style="font-size: 3rem"></i>
+                <p class="empty-title">No matches for “{{ filterModel.trim() }}”</p>
+            </div>
             <div v-else-if="visible.length === 0" class="empty-state">
                 <i class="ms-bookmark-heart" style="font-size: 3rem"></i>
                 <p class="empty-title">{{ emptyText }}</p>
@@ -102,7 +142,13 @@ function openAdd() {
                 <Button label="Add to wishlist" icon="ms-add" outlined @click="openAdd" />
             </div>
             <div v-else class="list-body">
-                <VirtualScroller :items="visible" :itemSize="itemSize" class="list-scroller">
+                <!-- Keyed on the applied filter: a new filter starts at the top. -->
+                <VirtualScroller
+                    :key="filterApplied"
+                    :items="visible"
+                    :itemSize="itemSize"
+                    class="list-scroller"
+                >
                     <template #item="{ item }">
                         <WishlistRow :item="item" />
                     </template>
