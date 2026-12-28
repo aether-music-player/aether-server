@@ -391,7 +391,13 @@ Playlists, Genres, Radio — each a heading, `BROWSE_SHELF_SIZE`
 (`lib/browseShelf.ts`) items in a horizontally snapping strip, and a "See all"
 link to the full view. There is no whole-catalog Library shelf and no
 Discovery feed on this page: there is no root library to sample, and each
-library already has its shelf.
+library already has its shelf. With no library and nothing in Playlists, Genres
+or Radio there is no shelf at all, so the page shows bare `/library`'s empty
+state, "No libraries yet" (the settings link for admins with a management
+session, "Ask an administrator to create a library." for everyone else) — only
+once the four requests have all settled, so it does not flash; a failed
+libraries request shows "Could not load the libraries" instead, above whatever
+shelves did load. The Wishlist shelf does not count.
 Two things have no shelf to fill and sit in the header: Search, and
 the account entries the desktop keeps in `UserMenu` (User settings → Admin →
 About → Change server, in the desktop app only → Log out) behind a `⋮`
@@ -845,18 +851,17 @@ Discover; `AppSidebar` reads a folder's views the same way. The path's
 `:mode` shows when offered, else the library's default (`openingView`). A mode
 the library does not offer is rewritten to the bare `/library/:folderId` path
 (query kept) once the folders are loaded — before that, nothing is rendered
-or fetched, since every view looks unoffered. The view switcher — a `SelectButton`
-(`.library-view-switch`, the header's `as-button-group` look, first in
-`#actions` before the filters) — renders wherever more than one view is
-offered and the sidebar is not already switching them: always on the mobile
+or fetched, since every view looks unoffered. The view switcher — a
+`SelectButton` (`.library-view-switch`, the header's `as-button-group` look,
+first in `#actions` before the filters) — renders wherever more than one view
+is offered and the sidebar is not already switching them: always on the mobile
 shell (no sidebar), and on the desktop only where the library has a single
-sidebar entry (a `splitViews` library is switched by the sidebar); on phones
-its labels are visually hidden (kept for screen readers) and the header's
-actions may wrap, since the switcher plus the release-type row overflow 390px
-otherwise. Choosing a view pushes its canonical path: the landing view is the
-bare path, every other
-view a segment. A library's Discover passes `folderId` to `DiscoveryFeed` /
-`useDiscoveryFeed`, so it is that library's own feed.
+sidebar entry (a `splitViews` library is switched by the sidebar); on phones its
+labels are visually hidden (kept for screen readers) and the header's actions
+may wrap, since the switcher plus the release-type row overflow 390px otherwise.
+Choosing a view pushes its canonical path: the landing view is the bare path,
+every other view a segment. A library's Discover passes `folderId` to
+`DiscoveryFeed` / `useDiscoveryFeed`, so it is that library's own feed.
 
 **Groupings** — shown to users as **Collections** (labels only; the tag, API, routes and code keep "grouping") — (the `albumGroupings` extension; `GroupingGrid` / `GroupingListView` /
 `GroupingCard` / `GroupingRow`, fed by `useGroupingTable`; detail in `GroupingView` at
