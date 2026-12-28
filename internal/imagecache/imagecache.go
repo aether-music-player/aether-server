@@ -37,19 +37,19 @@ type Format string
 
 const (
 	FormatWebP Format = "webp"
+	// FormatJPEG, the fallback for clients that cannot decode WebP, is encoded
+	// by libs/imageconv at its quality (85), visually comparable at roughly 5x
+	// the WebP size; transparency is flattened onto white.
 	FormatJPEG Format = "jpg"
 )
 
 const (
-	// Quality settings are a visual-quality/size compromise tuned for cover
+	// The WebP settings are a visual-quality/size compromise tuned for cover
 	// art: WebP at 82 is visually indistinguishable from the source at display
 	// sizes while landing well under a tenth of the original's bytes. Method 4
 	// is libwebp's default speed/size balance — higher values buy a few percent
 	// for several times the encode time, which matters because derivatives are
 	// built inline on the first request for a size.
-	// JPEG, the fallback for clients that cannot decode WebP, is encoded by
-	// libs/imageconv at its quality (85), visually comparable at roughly 5x the
-	// WebP size; transparency is flattened onto white.
 	webpQuality = 82
 	webpMethod  = 4
 )
