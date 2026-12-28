@@ -6,6 +6,8 @@ const ensureRange = vi.fn()
 const scrollToIndex = vi.fn()
 const state = {
     total: ref(3),
+    unfilteredTotal: ref(3),
+    filtering: ref(false),
     letters: ref([{ name: 'A', offset: 0, count: 3 }]),
     items: ref([{ id: 'al0', name: 'A0' }, undefined, undefined]),
     isLoading: ref(false),
@@ -36,7 +38,9 @@ import AlbumListView from '@/components/library/AlbumListView.vue'
 import AlphabetRail from '@/components/library/AlphabetRail.vue'
 import { LIST_CARD_METRICS } from '@/composables/useListCardMetrics'
 
-const mountView = (props: { folderId?: number; favoritesOnly?: boolean } = { folderId: 1 }) =>
+const mountView = (
+    props: { folderId?: number; favoritesOnly?: boolean; q?: string; filterKey?: string } = { folderId: 1 }
+) =>
     mount(AlbumListView, {
         props,
         global: { stubs: { VirtualScroller: VirtualScrollerStub } }
@@ -45,6 +49,7 @@ const mountView = (props: { folderId?: number; favoritesOnly?: boolean } = { fol
 describe('AlbumListView', () => {
     afterEach(() => {
         state.total.value = 3
+        state.unfilteredTotal.value = 3
         ensureRange.mockClear()
         scrollToIndex.mockClear()
         favoritesFlags.length = 0
@@ -72,6 +77,7 @@ describe('AlbumListView', () => {
 
     it('shows an empty state when there are no albums', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         const w = mountView()
         expect(w.text()).toContain('No albums found')
     })
@@ -91,9 +97,20 @@ describe('AlbumListView', () => {
 
     it('names the favorites filter in the empty state rather than claiming no albums exist', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         const w = mountView({ folderId: 1, favoritesOnly: true })
         expect(w.text()).toContain('No favorite albums yet')
         expect(w.text()).not.toContain('No albums found')
+    })
+
+    // The count says what the list was narrowed by: the applied text where the
+    // server filters, the live text where the browser filters the favorites.
+    it('names the text the list was narrowed by when nothing matches', () => {
+        state.total.value = 0
+        const server = mountView({ folderId: 1, q: ' kidx ', filterKey: ' kid ' })
+        expect(server.find('.no-matches').text()).toContain('No matches for “kid”')
+        const favorites = mountView({ folderId: 1, favoritesOnly: true, q: ' kidx ', filterKey: ' kid ' })
+        expect(favorites.find('.no-matches').text()).toContain('No matches for “kidx”')
     })
 
     it('passes favoritesOnly through to the source (defaulting to false)', () => {

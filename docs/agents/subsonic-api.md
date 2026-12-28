@@ -12,7 +12,7 @@ to consume it**, so compliance beats convenience.
   OpenSubsonic *extension*: a `/rest` endpoint (or field) advertised in
   `getOpenSubsonicExtensions` (`extensions.go`) so non-supporting clients
   ignore it. Prefer upstreaming the extension to the OpenSubsonic registry.
-  Seventeen extensions exist today — copy their shape. Growing an existing
+  Nineteen extensions exist today — copy their shape. Growing an existing
   capability is a new *version* of its extension, not a new name
   (`releaseTypeFilter` v2 added `getReleaseTypes`).
 - **Never route music features through `/api/v0`** — that surface is admin
@@ -196,7 +196,7 @@ seasons). Handlers in `subsonic/groupings.go`; model, store and scan rules in
   `CatalogSettings.ShowGroupings` is on (`rootViews`).
 - Advertised as `albumGroupings` v1. Tests: `groupings_test.go`.
 
-## Album lists (`getAlbumList2` / `getAlbumList2Index`, the `releaseTypeFilter` extension)
+## Album lists (`getAlbumList2` / `getAlbumList2Index`, the `releaseTypeFilter` and `albumTextFilter` extensions)
 
 **`releaseTypeFilter` (v1).** `getAlbumList2` and `getAlbumList2Index` accept an
 optional `releaseType=<MB primary type>` (`Album`/`Single`/`EP`/`Broadcast`/
@@ -215,6 +215,23 @@ blank types are skipped (`Store.ReleaseTypeCounts`). The Albums view's
 release-type tab row in `LibraryView` offers only the primary types listed here. It is a version, not a
 new extension name, because it grows the same capability: v1's parameter is
 unchanged, so the server advertises `[1, 2]`.
+
+**`albumTextFilter` (v1).** `getAlbumList2` (every `type`) and
+`getAlbumList2Index` accept an optional `q=<text>`: only albums whose
+`name_norm` or `album_artist_norm` contains the text, folded with
+`unidecode.Normalize` like the stored columns (so `bjo` finds "Björk"), with
+LIKE's `%`, `_` and `\` taken literally. The album artist is the ALBUMARTIST
+identity string, not every linked artist. A text that folds to empty is no
+filter, and without `q` both answer as before. It combines with `releaseType`
+and `musicFolderId`; one store helper (`applyAlbumFilter` in
+`internal/store/album.go`) applies every filter to both the list and the index,
+so the index counts only the matching albums and its offsets point into the
+filtered `alphabeticalByName` order. A new name rather than a version of
+`albumList2Index` or `releaseTypeFilter`: it spans the standard
+`getAlbumList2` too, and detection stays one lookup. No index serves the
+leading-`%` LIKE (`search3` runs the same kind of query); measure before adding
+one. The Albums view's header filter field uses it (see
+[frontend.md](frontend.md)).
 
 ## Discovery feed (`getDiscovery`, the `discovery` extension)
 

@@ -225,6 +225,13 @@ export interface ReleaseTypeCount {
     albumCount: number
 }
 
+// One entry of getOpenSubsonicExtensions: an extension the server supports, and
+// the versions of it it speaks.
+export interface OpenSubsonicExtension {
+    name: string
+    versions: number[]
+}
+
 export interface ArtistIndex {
     total: number
     letters: AlbumLetter[]

@@ -32,6 +32,53 @@ describe('subsonicClient.getAlbumIndex', () => {
     })
 })
 
+describe('subsonicClient album text filter (albumTextFilter)', () => {
+    beforeEach(() => subsonicClient.initWithDefaults())
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('sends q on getAlbumList2 and getAlbumList2Index when given', async () => {
+        let fetchMock = mockFetchOnce({ albumList2: { album: [] } })
+        await subsonicClient.getAlbumList('alphabeticalByName', 100, 0, 1, 'EP', 'bjö')
+        let params = new URL(fetchMock.mock.calls[0][0] as string).searchParams
+        expect(params.get('q')).toBe('bjö')
+        expect(params.get('releaseType')).toBe('EP')
+
+        fetchMock = mockFetchOnce({ albumList2Index: { total: 0, index: [] } })
+        await subsonicClient.getAlbumIndex(undefined, undefined, 'bjö')
+        params = new URL(fetchMock.mock.calls[0][0] as string).searchParams
+        expect(params.get('q')).toBe('bjö')
+    })
+
+    it('sends no q without a text', async () => {
+        let fetchMock = mockFetchOnce({ albumList2: { album: [] } })
+        await subsonicClient.getAlbumList('alphabeticalByName', 100, 0, undefined, undefined, '')
+        expect(new URL(fetchMock.mock.calls[0][0] as string).searchParams.has('q')).toBe(false)
+
+        fetchMock = mockFetchOnce({ albumList2Index: { total: 0, index: [] } })
+        await subsonicClient.getAlbumIndex()
+        expect(new URL(fetchMock.mock.calls[0][0] as string).searchParams.has('q')).toBe(false)
+    })
+})
+
+describe('subsonicClient.getOpenSubsonicExtensions', () => {
+    beforeEach(() => subsonicClient.initWithDefaults())
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('requests getOpenSubsonicExtensions and unwraps the list', async () => {
+        const fetchMock = mockFetchOnce({
+            openSubsonicExtensions: [{ name: 'albumTextFilter', versions: [1] }]
+        })
+        const result = await subsonicClient.getOpenSubsonicExtensions()
+        expect(result).toEqual([{ name: 'albumTextFilter', versions: [1] }])
+        expect(fetchMock.mock.calls[0][0] as string).toContain('/rest/getOpenSubsonicExtensions.view')
+    })
+
+    it('returns no extensions when the response omits them', async () => {
+        mockFetchOnce({})
+        expect(await subsonicClient.getOpenSubsonicExtensions()).toEqual([])
+    })
+})
+
 describe('subsonicClient.getArtistIndex', () => {
     beforeEach(() => subsonicClient.initWithDefaults())
     afterEach(() => vi.unstubAllGlobals())

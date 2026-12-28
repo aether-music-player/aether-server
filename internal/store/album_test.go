@@ -3,6 +3,7 @@ package store_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aether-music-player/aether-server/internal/model"
@@ -425,5 +426,143 @@ func TestGetAlbumLetterIndexFilterByReleaseType(t *testing.T) {
 	}
 	if len(letters) != 1 || letters[0].Letter != "A" || letters[0].Count != 2 {
 		t.Fatalf("expected one 'A' bucket count 2, got %+v", letters)
+	}
+}
+
+// albumNames returns the NameNorm of each album, in order.
+func albumNames(albums []model.Album) []string {
+	out := make([]string, len(albums))
+	for i, a := range albums {
+		out[i] = a.NameNorm
+	}
+	return out
+}
+
+// Query folds like the stored *_norm columns (unidecode) and matches a
+// substring of the album name or of the album artist.
+func TestGetAlbumListFilterByQuery(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	db.Create(&model.Album{Name: "Homogenic", NameNorm: "homogenic", AlbumArtistNorm: "bjork"})
+	db.Create(&model.Album{Name: "Björk Live", NameNorm: "bjork live", AlbumArtistNorm: "x"})
+	db.Create(&model.Album{Name: "Kid A", NameNorm: "kid a", AlbumArtistNorm: "radiohead"})
+
+	got, err := s.GetAlbumList("alphabeticalByName", 100, 0, &store.AlbumListFilter{Query: "  BJÖ "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"bjork live", "homogenic"}; !slices.Equal(albumNames(got), want) {
+		t.Fatalf("got %v, want %v", albumNames(got), want)
+	}
+}
+
+// Every list type is narrowed, not only alphabeticalByName.
+func TestGetAlbumListQueryNarrowsEveryType(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	db.Create(&model.Album{Name: "Kid A", NameNorm: "kid a", AlbumArtistNorm: "radiohead", Year: 2000})
+	db.Create(&model.Album{Name: "Amnesiac", NameNorm: "amnesiac", AlbumArtistNorm: "radiohead", Year: 2001})
+	db.Create(&model.Album{Name: "Homogenic", NameNorm: "homogenic", AlbumArtistNorm: "bjork", Year: 1997})
+
+	for _, lt := range []string{"alphabeticalByName", "alphabeticalByArtist", "newest", "byYear", "random"} {
+		got, err := s.GetAlbumList(lt, 100, 0, &store.AlbumListFilter{Query: "kid"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"kid a"}; !slices.Equal(albumNames(got), want) {
+			t.Fatalf("%s: got %v, want %v", lt, albumNames(got), want)
+		}
+	}
+}
+
+// LIKE wildcards in the text are taken literally.
+func TestGetAlbumListQueryEscapesWildcards(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	db.Create(&model.Album{Name: "100% Hits", NameNorm: "100% hits", AlbumArtistNorm: "x"})
+	db.Create(&model.Album{Name: "1000 Hits", NameNorm: "1000 hits", AlbumArtistNorm: "x"})
+	db.Create(&model.Album{Name: "a_b", NameNorm: "a_b", AlbumArtistNorm: "x"})
+	db.Create(&model.Album{Name: "axb", NameNorm: "axb", AlbumArtistNorm: "x"})
+	db.Create(&model.Album{Name: `back\slash`, NameNorm: `back\slash`, AlbumArtistNorm: "x"})
+
+	cases := map[string][]string{
+		"0%":   {"100% hits"},
+		"a_":   {"a_b"},
+		`k\s`:  {`back\slash`},
+		"hits": {"100% hits", "1000 hits"},
+	}
+	for query, want := range cases {
+		got, err := s.GetAlbumList("alphabeticalByName", 100, 0, &store.AlbumListFilter{Query: query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(albumNames(got), want) {
+			t.Fatalf("q=%q: got %v, want %v", query, albumNames(got), want)
+		}
+	}
+}
+
+// A text that normalizes to empty is no filter at all.
+func TestGetAlbumListBlankQueryIsNoFilter(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	db.Create(&model.Album{Name: "A", NameNorm: "a", AlbumArtistNorm: "x"})
+	db.Create(&model.Album{Name: "B", NameNorm: "b", AlbumArtistNorm: "y"})
+
+	got, err := s.GetAlbumList("alphabeticalByName", 100, 0, &store.AlbumListFilter{Query: "   "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("blank query filtered: got %v", albumNames(got))
+	}
+	letters, total, err := s.GetAlbumLetterIndex(&store.AlbumListFilter{Query: "   "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(letters) != 2 {
+		t.Fatalf("blank query filtered the index: total %d letters %+v", total, letters)
+	}
+}
+
+// The index counts only matching albums, combined with the release type, and
+// its offsets point into the filtered GetAlbumList order.
+func TestGetAlbumLetterIndexFilterByQuery(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	db.Create(&model.Album{Name: "Abba Gold", NameNorm: "abba gold", AlbumArtistNorm: "abba", ReleaseTypes: []string{"Album"}})
+	db.Create(&model.Album{Name: "Arrival", NameNorm: "arrival", AlbumArtistNorm: "abba", ReleaseTypes: []string{"Album"}})
+	db.Create(&model.Album{Name: "Gold Dust", NameNorm: "gold dust", AlbumArtistNorm: "x", ReleaseTypes: []string{"EP"}})
+	db.Create(&model.Album{Name: "Voulez-Vous", NameNorm: "voulez-vous", AlbumArtistNorm: "abba", ReleaseTypes: []string{"EP"}})
+	db.Create(&model.Album{Name: "Beta", NameNorm: "beta", AlbumArtistNorm: "x", ReleaseTypes: []string{"Album"}})
+
+	filter := &store.AlbumListFilter{Query: "abba"}
+	letters, total, err := s.GetAlbumLetterIndex(filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.GetAlbumList("alphabeticalByName", 100, 0, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 3 || len(list) != 3 {
+		t.Fatalf("expected 3 matches, got total %d list %v", total, albumNames(list))
+	}
+	for _, l := range letters {
+		first := list[l.Offset].NameNorm
+		if !strings.EqualFold(first[:1], l.Letter) {
+			t.Fatalf("letter %s offset %d points at %q", l.Letter, l.Offset, first)
+		}
+	}
+	if want := []store.AlbumLetter{{Letter: "A", Offset: 0, Count: 2}, {Letter: "V", Offset: 2, Count: 1}}; !slices.Equal(letters, want) {
+		t.Fatalf("letters = %+v, want %+v", letters, want)
+	}
+
+	letters, total, err = s.GetAlbumLetterIndex(&store.AlbumListFilter{Query: "gold", ReleaseType: "EP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []store.AlbumLetter{{Letter: "G", Offset: 0, Count: 1}}; total != 1 || !slices.Equal(letters, want) {
+		t.Fatalf("gold+EP: total %d letters %+v", total, letters)
 	}
 }

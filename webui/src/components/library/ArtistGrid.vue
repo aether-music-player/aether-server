@@ -4,11 +4,20 @@ import VirtualCardGrid from '@/components/library/VirtualCardGrid.vue'
 import ArtistCard from '@/components/library/ArtistCard.vue'
 import { useArtistSource } from '@/composables/useLibrarySource'
 
-const props = defineProps<{ folderId?: number; favoritesOnly?: boolean }>()
+// q: the header filter text, applied on every keystroke. filterKey: the same
+// text once typing pauses (?q=), which keys the grid so it scrolls back to the
+// top once per pause rather than per keystroke.
+const props = defineProps<{
+    folderId?: number
+    favoritesOnly?: boolean
+    q?: string
+    filterKey?: string
+}>()
 
-const { total, letters, items, isLoading, error } = useArtistSource(
+const { total, unfilteredTotal, letters, items, isLoading, error } = useArtistSource(
     toRef(props, 'folderId'),
-    computed(() => props.favoritesOnly === true)
+    computed(() => props.favoritesOnly === true),
+    { q: () => props.q }
 )
 </script>
 
@@ -21,17 +30,22 @@ const { total, letters, items, isLoading, error } = useArtistSource(
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load artists</p>
         </div>
-        <div v-else-if="total === 0" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i :class="favoritesOnly ? 'mso-favorite' : 'ms-artist'" style="font-size: 3rem"></i>
             <p v-if="favoritesOnly">No favorite artists yet</p>
             <p v-else>No artists found</p>
         </div>
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ q?.trim() }}”</p>
+        </div>
         <!-- lazyLoad not handled: both artist sources return a fully-materialized
              Artist[] with no paging. Keyed on the source as well as the folder, so
-             switching to favorites remeasures instead of keeping the old range. -->
+             switching to favorites remeasures instead of keeping the old range,
+             and on the applied filter text, so a new filter starts at the top. -->
         <VirtualCardGrid
             v-else
-            :key="`${folderId ?? 'all'}-${favoritesOnly ? 'fav' : 'all'}`"
+            :key="`${folderId ?? 'all'}-${favoritesOnly ? 'fav' : 'all'}-${filterKey ?? ''}`"
             :items="items"
             :letters="letters"
             :total="total"

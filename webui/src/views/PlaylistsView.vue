@@ -7,9 +7,16 @@ import InputText from 'primevue/inputtext'
 import SelectButton from 'primevue/selectbutton'
 import ToggleButton from 'primevue/togglebutton'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
+import SearchField from '@/components/common/SearchField.vue'
 import PlaylistCard from '@/components/library/PlaylistCard.vue'
 import PlaylistListView from '@/components/library/PlaylistListView.vue'
 import { usePlaylists, useCreatePlaylist } from '@/composables/useSubsonicQueries'
+import { countSummary, useListFilter, useQueryText } from '@/composables/useListFilter'
+import type { MatchFields } from '@/composables/useListFilter'
+import type { Playlist } from '@/types/subsonic'
+
+// What a playlist is matched on by the header filter bar: its name, as its card shows.
+const PLAYLIST_MATCH_FIELDS: MatchFields<Playlist> = (pl) => [pl.name]
 
 type Layout = 'grid' | 'list'
 
@@ -65,21 +72,35 @@ const publicOnly = computed<boolean>({
     }
 })
 
-const visiblePlaylists = computed(() => {
+const filteredPlaylists = computed(() => {
     let list = playlists.value ?? []
     if (favoritesOnly.value) list = list.filter((pl) => !!pl.starred)
     if (publicOnly.value) list = list.filter((pl) => !!pl.public)
     return list
 })
 
+// The header filter bar narrows what the toggles above leave, by the text in
+// ?q= (the live text on every keystroke; the URL once typing pauses).
+const { text: filterModel, applied: filterApplied, clear: clearFilter } = useQueryText()
+const filtered = useListFilter(filteredPlaylists, filterModel, PLAYLIST_MATCH_FIELDS)
+const visiblePlaylists = filtered.items
+
 const summary = computed(() => {
-    const count = visiblePlaylists.value.length
-    if (count === 0) return ''
     // Filtered, the count is of the active filter — a bare "3 playlists" would
-    // read as the whole set. Matches LibraryView's wording.
-    if (favoritesOnly.value) return `${count} favorite${count === 1 ? '' : 's'}`
-    if (publicOnly.value) return `${count} public`
-    return `${count} ${count === 1 ? 'playlist' : 'playlists'}`
+    // read as the whole set. Matches LibraryView's wording; the text filter
+    // makes it "N of M".
+    const [one, many] = favoritesOnly.value
+        ? ['favorite', 'favorites']
+        : publicOnly.value
+          ? ['public', 'public']
+          : ['playlist', 'playlists']
+    return countSummary(
+        filtered.total.value,
+        filtered.unfilteredTotal.value,
+        filtered.active.value,
+        one,
+        many
+    )
 })
 
 const handleCreate = () => {
@@ -97,7 +118,23 @@ const handleCreate = () => {
 </script>
 
 <template>
-    <ContentScaffold title="Playlists" :summary="summary">
+    <ContentScaffold
+        title="Playlists"
+        :summary="summary"
+        :filter-active="filterApplied !== ''"
+        @filter-close="clearFilter"
+    >
+        <template #filter>
+            <SearchField
+                v-model="filterModel"
+                size="compact"
+                placeholder="Filter playlists"
+                :resettable="filterModel !== ''"
+                reset-label="Clear filter"
+                clear-on-escape
+                @reset="clearFilter"
+            />
+        </template>
         <template #actions>
             <!-- Favorites filter, first in the bar because it changes WHAT is
                  listed while the layout toggle only changes how. Same heart pair
@@ -149,7 +186,9 @@ const handleCreate = () => {
             />
         </template>
 
-        <div class="playlists-scroll">
+        <!-- Keyed on the applied (debounced) ?q=, like the other views'
+             scrollers: a new filter starts at the top, once per typing pause. -->
+        <div :key="filterApplied" class="playlists-scroll">
             <div v-if="isLoading" class="loading">
                 <i class="icon-spin ms-progress-activity" style="font-size: 2rem"></i>
             </div>
@@ -160,6 +199,12 @@ const handleCreate = () => {
                     <PlaylistCard v-for="pl in visiblePlaylists" :key="pl.id" :playlist="pl" />
                 </div>
             </template>
+
+            <!-- The text filter matched nothing in a non-empty list. -->
+            <div v-else-if="filtered.unfilteredTotal.value > 0" class="empty-state no-matches">
+                <i class="ms-search-off" style="font-size: 3rem"></i>
+                <p>No matches for “{{ filterModel.trim() }}”</p>
+            </div>
 
             <!-- Name the active filter rather than "No playlists": with a filter
                  on, the latter would claim the user has none at all. -->

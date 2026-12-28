@@ -319,3 +319,82 @@ func TestGetNowPlayingReportsRealUsernames(t *testing.T) {
 		t.Fatalf("expected username demo, got %q", got)
 	}
 }
+
+// albumTextFilter v1: q narrows getAlbumList2 and getAlbumList2Index to the
+// albums whose name or album artist contains it; without q both answer as
+// before.
+func TestAlbumListsFilterByQuery(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	db.Create(&model.Album{Name: "Homogenic", NameNorm: "homogenic", AlbumArtistNorm: "bjork"})
+	db.Create(&model.Album{Name: "Björk Live", NameNorm: "bjork live", AlbumArtistNorm: "x"})
+	db.Create(&model.Album{Name: "Kid A", NameNorm: "kid a", AlbumArtistNorm: "radiohead"})
+
+	srv := newTestServer(t, s)
+	defer srv.Close()
+
+	listNames := func(query string) []string {
+		t.Helper()
+		resp, err := http.Get(srv.URL + "/rest/getAlbumList2.view?type=alphabeticalByName" + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var body struct {
+			SubsonicResponse struct {
+				AlbumList2 struct {
+					Album []struct {
+						Name string `json:"name"`
+					} `json:"album"`
+				} `json:"albumList2"`
+			} `json:"subsonic-response"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, a := range body.SubsonicResponse.AlbumList2.Album {
+			names = append(names, a.Name)
+		}
+		return names
+	}
+	indexTotal := func(query string) (int, []string) {
+		t.Helper()
+		resp, err := http.Get(srv.URL + "/rest/getAlbumList2Index.view" + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var body struct {
+			SubsonicResponse struct {
+				AlbumList2Index struct {
+					Total int `json:"total"`
+					Index []struct {
+						Name string `json:"name"`
+					} `json:"index"`
+				} `json:"albumList2Index"`
+			} `json:"subsonic-response"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		var letters []string
+		for _, l := range body.SubsonicResponse.AlbumList2Index.Index {
+			letters = append(letters, l.Name)
+		}
+		return body.SubsonicResponse.AlbumList2Index.Total, letters
+	}
+
+	if got := fmt.Sprint(listNames("&q=BJ%C3%96")); got != "[Björk Live Homogenic]" {
+		t.Fatalf("q=BJÖ list = %s", got)
+	}
+	if got := fmt.Sprint(listNames("")); got != "[Björk Live Homogenic Kid A]" {
+		t.Fatalf("no q list = %s", got)
+	}
+	if total, letters := indexTotal("?q=bjo"); total != 2 || fmt.Sprint(letters) != "[B H]" {
+		t.Fatalf("q=bjo index: total %d letters %v", total, letters)
+	}
+	if total, letters := indexTotal(""); total != 3 || fmt.Sprint(letters) != "[B H K]" {
+		t.Fatalf("no q index: total %d letters %v", total, letters)
+	}
+}

@@ -3,12 +3,16 @@ import { ref, toRef } from 'vue'
 import VirtualScroller from 'primevue/virtualscroller'
 import AlphabetRail from '@/components/library/AlphabetRail.vue'
 import GroupingRow from '@/components/library/GroupingRow.vue'
-import { useGroupingTable } from '@/composables/useGroupingTable'
+import { useGroupingSource } from '@/composables/useLibrarySource'
 import { useListCardMetrics } from '@/composables/useListCardMetrics'
 
-const props = defineProps<{ folderId?: number }>()
+// q / filterKey: the header filter text, live and applied (see ArtistGrid).
+const props = defineProps<{ folderId?: number; q?: string; filterKey?: string }>()
 
-const { total, letters, items, isLoading, error } = useGroupingTable(toRef(props, 'folderId'))
+const { total, unfilteredTotal, letters, items, isLoading, error } = useGroupingSource(
+    toRef(props, 'folderId'),
+    { q: () => props.q }
+)
 const { itemSize } = useListCardMetrics()
 const scroller = ref<InstanceType<typeof VirtualScroller> | null>(null)
 
@@ -26,16 +30,21 @@ function onSelectLetter(offset: number): void {
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load collections</p>
         </div>
-        <div v-else-if="total === 0" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i class="ms-collections-bookmark" style="font-size: 3rem"></i>
             <p>No collections found</p>
         </div>
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ q?.trim() }}”</p>
+        </div>
         <div v-else class="list-body">
-            <!-- Keyed on the folder: each is a different dataset, and a retained scroll
-                 offset from the previous one lands nowhere. -->
+            <!-- Keyed on the folder and the applied filter: each is a different
+                 dataset, and a retained scroll offset from the previous one lands
+                 nowhere. -->
             <VirtualScroller
                 ref="scroller"
-                :key="folderId ?? 'all'"
+                :key="`${folderId ?? 'all'}-${filterKey ?? ''}`"
                 :items="items"
                 :itemSize="itemSize"
                 class="list-scroller"

@@ -54,7 +54,7 @@ describe('useAlbumTable', () => {
 
         await c.api!.ensureRange(0, 50)
         expect(getAlbumList).toHaveBeenCalledTimes(1)
-        expect(getAlbumList).toHaveBeenCalledWith('alphabeticalByName', 100, 0, 1, undefined)
+        expect(getAlbumList).toHaveBeenCalledWith('alphabeticalByName', 100, 0, 1, undefined, undefined)
         expect(c.api!.items.value[0]).toEqual({ id: 'al0', name: 'A0' })
 
         // Re-requesting the same page does not refetch.
@@ -64,7 +64,7 @@ describe('useAlbumTable', () => {
         // Jumping to offset 200 loads only page 2.
         await c.api!.ensureRange(200, 240)
         expect(getAlbumList).toHaveBeenCalledTimes(2)
-        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 200, 1, undefined)
+        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 200, 1, undefined, undefined)
         expect(c.api!.items.value[200]).toEqual({ id: 'al200', name: 'A200' })
     })
 
@@ -86,12 +86,12 @@ describe('useAlbumTable', () => {
 
         await vi.waitFor(() => expect(captured.api!.total.value).toBe(100))
         await captured.api!.ensureRange(0, 50)
-        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 0, 1, undefined)
+        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 0, 1, undefined, undefined)
 
         releaseType.value = 'Single'
-        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenLastCalledWith(1, 'Single'))
+        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenLastCalledWith(1, 'Single', undefined))
         await captured.api!.ensureRange(0, 50)
-        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 0, 1, 'Single')
+        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 0, 1, 'Single', undefined)
     })
 
     // Regression: a page fetch started before a releaseType change must not land its
@@ -134,7 +134,7 @@ describe('useAlbumTable', () => {
         // (new items array, cleared loadedPages, bumped generation) before the
         // slow fetch above ever gets a chance to write.
         releaseType.value = 'Single'
-        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenLastCalledWith(1, 'Single'))
+        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenLastCalledWith(1, 'Single', undefined))
 
         // The post-change window loads and resolves normally.
         await captured.api!.ensureRange(0, 50)
@@ -167,6 +167,86 @@ describe('useAlbumTable', () => {
         await vi.waitFor(() => expect(c.api!.items.value[0]).toEqual({ id: 'al0', starred: true }))
         // Only the loaded page is refetched, not every page of the library.
         expect(getAlbumList).toHaveBeenCalledTimes(2)
-        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 0, 1, undefined)
+        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 0, 1, undefined, undefined)
+    })
+})
+
+// albumTextFilter: the filter text goes to the server with every page and the
+// index, and a new text is a new dataset.
+describe('useAlbumTable filter text', () => {
+    function withText(q: ReturnType<typeof ref<string | undefined>>) {
+        const captured: { api?: ReturnType<typeof useAlbumTable> } = {}
+        const Host = defineComponent({
+            setup() {
+                captured.api = useAlbumTable(ref(1), undefined, undefined, q)
+                return () => h('div')
+            }
+        })
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient }]] } })
+        return Object.assign(captured, { queryClient })
+    }
+
+    it('sends the text with the index and every page, and keys the pages by it', async () => {
+        getAlbumIndex.mockImplementation((_f: number, _rt: string, q?: string) =>
+            Promise.resolve({ total: q ? 150 : 300, index: [] })
+        )
+        getAlbumList.mockImplementation((_t: string, size: number, offset: number, _f: number, _rt: string, q?: string) =>
+            Promise.resolve(Array.from({ length: size }, (_, i) => ({ id: `${q ?? 'all'}${offset + i}` })))
+        )
+        const q = ref<string | undefined>('bjo')
+        const c = withText(q)
+        await vi.waitFor(() => expect(c.api!.total.value).toBe(150))
+        expect(getAlbumIndex).toHaveBeenLastCalledWith(1, undefined, 'bjo')
+
+        await c.api!.ensureRange(100, 140)
+        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 100, 1, undefined, 'bjo')
+        expect(c.api!.items.value[100]).toEqual({ id: 'bjo100' })
+        expect(
+            c.queryClient.getQueryData(['subsonic', 'albumList', 'alphabeticalByName', 100, 100, 1, undefined, 'bjo'])
+        ).toBeTruthy()
+    })
+
+    it('resets the window when the text changes, even at the same total', async () => {
+        getAlbumIndex.mockResolvedValue({ total: 100, index: [] })
+        getAlbumList.mockImplementation((_t: string, size: number, offset: number, _f: number, _rt: string, q?: string) =>
+            Promise.resolve(Array.from({ length: size }, (_, i) => ({ id: `${q ?? 'all'}${offset + i}` })))
+        )
+        const q = ref<string | undefined>(undefined)
+        const c = withText(q)
+        await vi.waitFor(() => expect(c.api!.total.value).toBe(100))
+        await c.api!.ensureRange(0, 50)
+        expect(c.api!.items.value[0]).toEqual({ id: 'all0' })
+
+        q.value = 'kid'
+        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenLastCalledWith(1, undefined, 'kid'))
+        await vi.waitFor(() => expect(c.api!.items.value[0]).toBeUndefined())
+        await c.api!.ensureRange(0, 50)
+        expect(c.api!.items.value[0]).toEqual({ id: 'kid0' })
+    })
+
+    it('drops a page for the previous text that resolves after the change', async () => {
+        getAlbumIndex.mockResolvedValue({ total: 100, index: [] })
+        let resolveStale!: (albums: Array<{ id: string }>) => void
+        const stale = new Promise<Array<{ id: string }>>((resolve) => {
+            resolveStale = resolve
+        })
+        getAlbumList.mockImplementation((_t: string, size: number, _o: number, _f: number, _rt: string, q?: string) =>
+            q === 'bj' ? stale : Promise.resolve(Array.from({ length: size }, (_, i) => ({ id: `bjo${i}` })))
+        )
+        const q = ref<string | undefined>('bj')
+        const c = withText(q)
+        await vi.waitFor(() => expect(c.api!.total.value).toBe(100))
+        const staleCall = c.api!.ensureRange(0, 50)
+
+        q.value = 'bjo'
+        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenLastCalledWith(1, undefined, 'bjo'))
+        await vi.waitFor(() => expect(c.api!.total.value).toBe(100))
+        await c.api!.ensureRange(0, 50)
+        expect(c.api!.items.value[0]).toEqual({ id: 'bjo0' })
+
+        resolveStale(Array.from({ length: 50 }, (_, i) => ({ id: `stale${i}` })))
+        await staleCall
+        expect(c.api!.items.value[0]).toEqual({ id: 'bjo0' })
     })
 })

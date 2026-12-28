@@ -84,9 +84,24 @@ if a view needs more.
 ```
 
 - **Props:** `title: string`, `summary?: string`, `showBack?: boolean`, `navRoot?: boolean`,
-  `rail?: boolean` (the body draws the alphabet rail: header and body keep its slot clear, §5).
-- **Emits:** `@back` (when the back button is clicked).
-- **Slots:** `#actions` (right-aligned header controls, always visible), `#secondary-actions` (collapsible actions — inline on desktop/tablet tier, behind a ⋮ Popover on the phone tier; use for controls a phone header can't fit), `#title-actions` (inline actions beside the title), default (the body).
+  `rail?: boolean` (the body draws the alphabet rail: header and body keep its slot clear, §5),
+  `filterActive?: boolean` (the `#filter` slot's filter is applied, `?q=` set: on the phone tier
+  the field then starts, or comes, open).
+- **Emits:** `@back` (when the back button is clicked), `@filter-close` (the phone's filter field
+  was closed: the host clears its filter).
+- **Slots:** `#actions` (right-aligned header controls, always visible), `#secondary-actions` (collapsible actions — inline on desktop/tablet tier, behind a ⋮ Popover on the phone tier; use for controls a phone header can't fit), `#title-actions` (inline actions beside the title), `#filter` (the list filter field — see below), default (the body).
+- **The filter slot** (`#filter`) holds a list view's filter field: a compact `SearchField`
+  (`size="compact"`, `clear-on-escape`, its reset button clearing the filter) bound to
+  `useQueryText()` (`?q=`; see `docs/agents/frontend.md`). On desktop/tablet it sits between the
+  title and `#actions` (`.scaffold-filter`: grows up to `24rem`, wraps below at `10rem`). On the
+  phone tier a search icon (`.scaffold-filter-toggle`, first in `#actions`) opens it on a row of
+  its own under the title and actions, focused; the icon turns into a close button. It starts
+  open while `filterActive`, opens when that turns on, and closes when it turns off from outside
+  the field (a back step, a link — not while the field has focus, where it means the text was
+  erased) or when the host drops the slot (a view without the field). Closing it — the icon, or Escape on an empty field (a field with
+  text clears it on Escape first) — emits `filter-close`, on which the host drops `?q=`: a hidden
+  filter would only confuse. Offer it only on a list that arrives whole (the browser filters it);
+  not on a paged or ranked list, nor on detail views.
 - **Structure & exact styling** (match these values if you ever hand-roll the header):
   - Header is `flex-shrink:0`, full-width with
     `padding-right: calc(var(--app-rail-clearance) + var(--sb-w, 0px))` (Recipe A: the body scroller's scrollbar, plus the rail's slot in a view that draws the rail) and a bottom border.
@@ -122,6 +137,12 @@ const summary = computed(() => {
   unit) so `.text()` assertions stay reliable.
 - For large/windowed lists, source the count from the **index total**, not the number of
   rows currently rendered (the album grid shows 50 but reports the full library total).
+- **While the header filter narrows the list** the summary reads **"N of M <items>"** — M the
+  count before the text filter (after any toggle: "3 of 12 favorites"), the unit pluralised by
+  M — and it is shown **even at zero** ("0 of 12 artists"), so a filter that matches nothing
+  still says what it narrowed. Build it with `countSummary` (`composables/useListFilter.ts`),
+  which also returns `''` when M is zero. Count through the same source the body renders
+  (the same `useListFilter` / library source, same text), never a parallel computation.
 
 ---
 
@@ -292,7 +313,7 @@ chrome like the queue sidebar.
 | --- | --- | --- |
 | Now Playing (`QueueView` full — desktop) | `/` | ✅ `ContentScaffold` (origin of the pattern) |
 | Browse (`MobileBrowseView`, mobile only) | `/browse` | ✅ `ContentScaffold` (`navRoot`, Recipe B body of `BrowseShelf` strips) |
-| Library (discover/albums/artist × list/grid) | `/library` | ✅ `ContentScaffold` (Discover view = Recipe B body via `DiscoveryFeed`; Albums/Artists draw the alphabet rail, so the scaffold gets `rail` there; views switched from the sidebar at the desktop root, and by a Discover/Artists/Albums `SelectButton` group in `#actions` inside a library offering more than one and at the phone root; Albums carries a release-type `SelectButton` bound to `?releaseType=`) |
+| Library (discover/albums/artist × list/grid) | `/library` | ✅ `ContentScaffold` (Discover view = Recipe B body via `DiscoveryFeed`; Albums/Artists draw the alphabet rail, so the scaffold gets `rail` there; views switched from the sidebar at the desktop root, and by a Discover/Artists/Albums `SelectButton` group in `#actions` inside a library offering more than one and at the phone root; Albums carries a release-type `SelectButton` bound to `?releaseType=`; `#filter` on Artists, Groupings and ★ Albums, bound to `?q=`) |
 | Search | `/search` | ✅ `ContentScaffold` |
 | Radio | `/radio` | ✅ `ContentScaffold` |
 | Album detail (`AlbumView`) | `/album/:id` | ✅ `ContentScaffold` (cover in body hero) |
@@ -325,6 +346,11 @@ views conform; keep new ones on `ContentScaffold`.
    add the body to `railClearance.spec.ts`'s list of the rail's readers (never re-measure
    `--sb-w`; it's already set by the shells — `DesktopShell` on `.content-area`,
    `MobileShell` on `.mobile-content`).
-6. Test (Vitest): title renders, summary reflects the count (singular + plural) and is
-   absent at zero, actions live in the header, empty/loading states show. See
-   `RadioView.spec.ts` / `LibraryView.spec.ts` for the shape.
+6. A list that arrives whole? Put the filter field in `#filter` (§2), narrow the list with
+   `useListFilter` over the body's own source, pass the live text and the applied `?q=` (the
+   key that sends the scroller back to the top) to the body, give the body a "No matches for
+   …" state distinct from its empty state, and word the summary "N of M" (§3).
+7. Test (Vitest): title renders, summary reflects the count (singular + plural) and is
+   absent at zero, actions live in the header, empty/loading states show; with a filter,
+   typing narrows the items, `?q=` is read on load and written after the pause, and clearing
+   restores the list. See `RadioView.spec.ts` / `LibraryView.spec.ts` for the shape.

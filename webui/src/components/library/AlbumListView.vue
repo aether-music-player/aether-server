@@ -8,13 +8,27 @@ import { ALBUM_PAGE_SIZE } from '@/composables/useAlbumTable'
 import { useAlbumSource } from '@/composables/useLibrarySource'
 import { useListCardMetrics } from '@/composables/useListCardMetrics'
 
-const props = defineProps<{ folderId?: number; favoritesOnly?: boolean; releaseType?: string }>()
+// q / filterKey: the header filter text, live and applied (see ArtistGrid). The
+// live text narrows the favorites in the browser; the applied one narrows the
+// paged full list on the server (useAlbumSource's appliedQ). The host passes an
+// empty filterKey where the server cannot filter.
+const props = defineProps<{
+    folderId?: number
+    favoritesOnly?: boolean
+    releaseType?: string
+    q?: string
+    filterKey?: string
+}>()
 
-const { total, letters, items, isLoading, error, ensureRange } = useAlbumSource(
+const { total, unfilteredTotal, letters, items, isLoading, error, ensureRange } = useAlbumSource(
     toRef(props, 'folderId'),
     computed(() => props.favoritesOnly === true),
-    computed(() => props.releaseType)
+    computed(() => props.releaseType),
+    { q: () => props.q, appliedQ: () => props.filterKey }
 )
+// The text the count was narrowed by, for "No matches": the live text in the
+// browser-filtered favorites, the applied one on the server-filtered full list.
+const narrowedBy = computed(() => (props.favoritesOnly ? props.q : props.filterKey)?.trim())
 const { itemSize } = useListCardMetrics()
 const scroller = ref<InstanceType<typeof VirtualScroller> | null>(null)
 
@@ -37,18 +51,22 @@ function onSelectLetter(offset: number): void {
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load albums</p>
         </div>
-        <div v-else-if="total === 0" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i :class="favoritesOnly ? 'mso-favorite' : 'ms-music-note'" style="font-size: 3rem"></i>
             <p v-if="favoritesOnly">No favorite albums yet</p>
             <p v-else>No albums found</p>
         </div>
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ narrowedBy }}”</p>
+        </div>
         <div v-else class="list-body">
-            <!-- Keyed on folder + source + release type: each is a different
-                 dataset, and a retained scroll offset from the previous one
-                 lands nowhere. -->
+            <!-- Keyed on folder + source + release type + applied filter: each
+                 is a different dataset, and a retained scroll offset from the
+                 previous one lands nowhere. -->
             <VirtualScroller
                 ref="scroller"
-                :key="`${folderId ?? 'all'}-${favoritesOnly ? 'fav' : 'all'}-${releaseType ?? 'all'}`"
+                :key="`${folderId ?? 'all'}-${favoritesOnly ? 'fav' : 'all'}-${releaseType ?? 'all'}-${filterKey ?? ''}`"
                 :items="items"
                 :itemSize="itemSize"
                 lazy

@@ -70,7 +70,51 @@ When a view diverges from these registries, the registry wins.
   knowing which they got and the `favoritesOnly` prop is their only concession to
   it. Both sources are instantiated and gated on `enabled` — composables can't be
   called conditionally, and the source nobody is viewing must not fetch. Add a new
-  source (a genre filter, say) there rather than branching inside a body.
+  source (a genre filter, say) there rather than branching inside a body. The
+  Groupings bodies read `useGroupingSource` from the same file. Every source takes
+  `{ q, enabled }` (`useAlbumSource` also `appliedQ`, below): `q` is the header
+  filter text (below), and `LibraryView` calls
+  the very same sources, gated on the view shown, for its header count.
+- **The header filter bar** (Library › Artists / Groupings / ★ Artists / ★ Albums,
+  Playlists, Genres, Radio, Wishlist) narrows a list that arrives whole, in the
+  browser. One stack serves every view: `lib/textFilter.ts` folds text (NFD,
+  marks stripped, lowercased, runs of whitespace collapsed to one space, trimmed,
+  plus ß/æ/œ/ø/đ/ł → Latin letters, as the server's unidecode does) and matches a
+  substring; `useListFilter(items, q,
+  fields, letters?)` (`composables/useListFilter.ts`) returns `{ items, total,
+  unfilteredTotal, letters, active }`, caching each item's folded fields per item
+  object (a `WeakMap`, so once per list load) and recounting the alphabet rail
+  over the kept items while each keeps its server bucket (É, Б); `useQueryText()`
+  keeps the text in `?q=` — `text` follows every keystroke and narrows the list,
+  the `router.replace` waits 150 ms (`applied` is that debounced value, which
+  keys the grids so they return to the top once per pause), and a route change
+  drops a pending write. `countSummary` words the header: "12 artists", "3 of 12
+  artists" while filtering, shown even at "0 of 12". The match fields — what the
+  card shows — are a `MatchFields` constant next to each source
+  (`ALBUM_MATCH_FIELDS`: name + album artist; artists, groupings, genres,
+  stations and playlists: the name; wishlist: title + artist), and the view
+  computes its count through the same source as its body, so the two cannot
+  drift. The field is a compact `SearchField` (`size="compact"`,
+  `clear-on-escape`) in `ContentScaffold`'s `#filter` slot. `showsFilter` in
+  `LibraryView` is the one place that says where the field shows.
+- **Library › Albums with ★ off is filtered by the server** — the list is paged,
+  so the browser cannot narrow it. The `albumTextFilter` extension adds `q` to
+  `getAlbumList2`/`getAlbumList2Index` (see [subsonic-api.md](subsonic-api.md));
+  `useAlbumSource` takes it as `appliedQ`, the debounced `?q=` (`filterKey`), so
+  typing costs one index and page request per pause, never one per keystroke.
+  `useAlbumTable`/`useAlbumIndex` take the text as their last argument and key
+  their queries by it (last in `albumList`/`albumIndex`, undefined when blank,
+  runs of whitespace collapsed like the fold); the table's reset watch includes
+  it, and its generation guard drops a page for the previous text. The "of M"
+  comes from a second `useAlbumIndex` without the text — the entry the
+  unfiltered view reads. The field shows there only when the server advertises
+  the extension: `useOpenSubsonicExtensions()` (`has(name, version?)`, one
+  cached `getOpenSubsonicExtensions` per session; false until it answers or when
+  it fails) is the SPA's extension detection. Without it, ★ Albums still filters
+  in the browser, while Albums with ★ off hides the field: turning ★ off drops
+  `?q=`, and so does reaching it with one (a link, a back step) once the
+  extension list has answered. Not offered on Discover (ranked) or detail
+  views. Switching Library views drops `?q=` with the rest of the query.
 - `composables/` — all non-trivial logic. Server state goes through
   TanStack query composables (`useSubsonicQueries.ts` with a central
   `queryKeys` map — add new keys there, don't inline key arrays). The metadata

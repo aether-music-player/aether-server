@@ -69,20 +69,44 @@ type AlbumListFilter struct {
 	Scope       TrackScope
 	Owner       string
 	ReleaseType string
+	// Query narrows the albums to those whose name or album artist contains
+	// it, folded with unidecode.Normalize like the stored *_norm columns. A
+	// text that folds to empty is no filter.
+	Query string
 }
 
-func (s *Store) GetAlbumList(listType string, size, offset int, filter *AlbumListFilter) ([]model.Album, error) {
-	q := s.db.Model(&model.Album{}).Preload("Artists").Preload("Genres")
-
-	if filter != nil {
-		q = scopeByAlbum(q, filter.Scope, "albums.id")
+// applyAlbumFilter adds the filter's Scope, ReleaseType and Query clauses.
+// GetAlbumList and GetAlbumLetterIndex share it so the index's offsets always
+// point into the list's order.
+func applyAlbumFilter(q *gorm.DB, filter *AlbumListFilter) *gorm.DB {
+	if filter == nil {
+		return q
 	}
-	if filter != nil && filter.ReleaseType != "" {
+	q = scopeByAlbum(q, filter.Scope, "albums.id")
+	if filter.ReleaseType != "" {
 		q = q.Where(
 			"EXISTS (SELECT 1 FROM json_each(albums.release_types) WHERE LOWER(json_each.value) = LOWER(?))",
 			filter.ReleaseType,
 		)
 	}
+	if norm := unidecode.Normalize(filter.Query); norm != "" {
+		pattern := "%" + escapeLike(norm) + "%"
+		q = q.Where(
+			`(albums.name_norm LIKE ? ESCAPE '\' OR albums.album_artist_norm LIKE ? ESCAPE '\')`,
+			pattern, pattern,
+		)
+	}
+	return q
+}
+
+// likeEscaper escapes LIKE's wildcards and its escape character, for a
+// pattern written with ESCAPE '\'.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(s string) string { return likeEscaper.Replace(s) }
+
+func (s *Store) GetAlbumList(listType string, size, offset int, filter *AlbumListFilter) ([]model.Album, error) {
+	q := applyAlbumFilter(s.db.Model(&model.Album{}).Preload("Artists").Preload("Genres"), filter)
 
 	switch listType {
 	case "alphabeticalByName":
@@ -145,19 +169,10 @@ type AlbumLetter struct {
 }
 
 // GetAlbumLetterIndex returns per-letter offsets/counts for the alphabeticalByName
-// album ordering (same Scope filter and name_norm ASC order as GetAlbumList),
-// plus the total album count. Non-alphabetic first chars bucket under "#".
+// album ordering (same filter and name_norm ASC order as GetAlbumList), plus
+// the total album count. Non-alphabetic first chars bucket under "#".
 func (s *Store) GetAlbumLetterIndex(filter *AlbumListFilter) ([]AlbumLetter, int, error) {
-	q := s.db.Model(&model.Album{})
-	if filter != nil {
-		q = scopeByAlbum(q, filter.Scope, "albums.id")
-	}
-	if filter != nil && filter.ReleaseType != "" {
-		q = q.Where(
-			"EXISTS (SELECT 1 FROM json_each(albums.release_types) WHERE LOWER(json_each.value) = LOWER(?))",
-			filter.ReleaseType,
-		)
-	}
+	q := applyAlbumFilter(s.db.Model(&model.Album{}), filter)
 
 	type row struct {
 		C string

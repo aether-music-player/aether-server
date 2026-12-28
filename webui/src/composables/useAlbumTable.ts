@@ -8,23 +8,26 @@ import { useAlbumIndex } from '@/composables/useAlbumIndex'
 
 export const ALBUM_PAGE_SIZE = 100
 
+// `q`: the filter text the server narrows the list to (albumTextFilter), sent
+// with the index and every page; undefined for none.
 export function useAlbumTable(
     folderId: Ref<number | undefined> | ComputedRef<number | undefined>,
     options?: { enabled?: MaybeRefOrGetter<boolean> },
-    releaseType?: MaybeRefOrGetter<string | undefined>
+    releaseType?: MaybeRefOrGetter<string | undefined>,
+    q?: MaybeRefOrGetter<string | undefined>
 ) {
     const queryClient = useQueryClient()
 
-    const { total, letters, isLoading, error } = useAlbumIndex(folderId, options, releaseType)
+    const { total, letters, isLoading, error } = useAlbumIndex(folderId, options, releaseType, q)
 
     const items = ref<(Album | undefined)[]>([])
     let loadedPages = new Set<number>()
     let generation = 0
 
-    // Reset the sparse array whenever the library, its size, OR the release-type
-    // filter changes — a new filter is a different dataset.
+    // Reset the sparse array whenever the library, its size, the release-type
+    // filter OR the filter text changes — a new filter is a different dataset.
     watch(
-        [total, () => unref(folderId), () => toValue(releaseType)],
+        [total, () => unref(folderId), () => toValue(releaseType), () => toValue(q)],
         () => {
             items.value = new Array<Album | undefined>(total.value)
             loadedPages = new Set<number>()
@@ -39,7 +42,8 @@ export function useAlbumTable(
             ALBUM_PAGE_SIZE,
             page * ALBUM_PAGE_SIZE,
             unref(folderId),
-            toValue(releaseType)
+            toValue(releaseType),
+            toValue(q)
         )
     }
 
@@ -52,9 +56,11 @@ export function useAlbumTable(
         const offset = page * ALBUM_PAGE_SIZE
         const fid = unref(folderId)
         const rt = toValue(releaseType)
+        const text = toValue(q)
         const albums = await queryClient.fetchQuery({
             queryKey: pageKey(page),
-            queryFn: () => subsonicClient.getAlbumList('alphabeticalByName', ALBUM_PAGE_SIZE, offset, fid, rt),
+            queryFn: () =>
+                subsonicClient.getAlbumList('alphabeticalByName', ALBUM_PAGE_SIZE, offset, fid, rt, text),
             staleTime: 2 * 60 * 1000
         })
         if (gen !== generation) return

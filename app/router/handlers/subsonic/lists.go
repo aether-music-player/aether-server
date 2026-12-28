@@ -31,6 +31,7 @@ func (h *Handler) getAlbumList2(w http.ResponseWriter, r *http.Request) {
 		Scope:       scope,
 		Owner:       owner,
 		ReleaseType: paramStr(r, "releaseType"),
+		Query:       paramStr(r, "q"),
 	}
 	albums, err := h.store.GetAlbumList(listType, size, offset, filter)
 	if err != nil {
@@ -200,6 +201,7 @@ func (h *Handler) getAlbumList2Index(w http.ResponseWriter, r *http.Request) {
 	filter := &store.AlbumListFilter{
 		Scope:       scope,
 		ReleaseType: paramStr(r, "releaseType"),
+		Query:       paramStr(r, "q"),
 	}
 	letters, total, err := h.store.GetAlbumLetterIndex(filter)
 	if err != nil {

@@ -31,6 +31,14 @@ describe('ContentScaffold base header wrap', () => {
     it('resets min-width on .scaffold-title:empty at base width', () => {
         expect(baseRules).toMatch(/\.scaffold-title:empty\s*\{[^}]*min-width:\s*0/)
     })
+
+    // The filter field between the title and the actions grows to a capped
+    // width, and the phone's opened field takes a full row of its own.
+    it('caps the inline filter and gives the phone filter a row of its own', () => {
+        expect(baseRules).toMatch(/\.scaffold-filter\s*\{[^}]*max-width:\s*24rem/)
+        expect(baseRules).toMatch(/\.scaffold-filter--row\s*\{[^}]*flex-basis:\s*100%/)
+        expect(baseRules).toMatch(/\.scaffold-filter--row\s*\{[^}]*max-width:\s*none/)
+    })
 })
 
 describe('ContentScaffold compact phone header', () => {

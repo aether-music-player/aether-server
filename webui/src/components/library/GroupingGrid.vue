@@ -2,11 +2,15 @@
 import { toRef } from 'vue'
 import VirtualCardGrid from '@/components/library/VirtualCardGrid.vue'
 import GroupingCard from '@/components/library/GroupingCard.vue'
-import { useGroupingTable } from '@/composables/useGroupingTable'
+import { useGroupingSource } from '@/composables/useLibrarySource'
 
-const props = defineProps<{ folderId?: number }>()
+// q / filterKey: the header filter text, live and applied (see ArtistGrid).
+const props = defineProps<{ folderId?: number; q?: string; filterKey?: string }>()
 
-const { total, letters, items, isLoading, error } = useGroupingTable(toRef(props, 'folderId'))
+const { total, unfilteredTotal, letters, items, isLoading, error } = useGroupingSource(
+    toRef(props, 'folderId'),
+    { q: () => props.q }
+)
 </script>
 
 <template>
@@ -18,15 +22,20 @@ const { total, letters, items, isLoading, error } = useGroupingTable(toRef(props
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load collections</p>
         </div>
-        <div v-else-if="total === 0" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i class="ms-collections-bookmark" style="font-size: 3rem"></i>
             <p>No collections found</p>
         </div>
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ q?.trim() }}”</p>
+        </div>
         <!-- lazyLoad not handled: the index arrives whole, with no paging. Keyed on the
-             folder so switching library remeasures instead of keeping the old range. -->
+             folder so switching library remeasures instead of keeping the old range,
+             and on the applied filter text, so a new filter starts at the top. -->
         <VirtualCardGrid
             v-else
-            :key="folderId ?? 'all'"
+            :key="`${folderId ?? 'all'}-${filterKey ?? ''}`"
             :items="items"
             :letters="letters"
             :total="total"

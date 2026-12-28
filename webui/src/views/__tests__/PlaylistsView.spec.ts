@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import PrimeVue from 'primevue/config'
 
 const playlists = ref<any[]>([])
@@ -11,7 +11,8 @@ vi.mock('@/composables/useSubsonicQueries', () => ({
 }))
 
 const replaceSpy = vi.fn()
-const route = { query: {} as Record<string, unknown> }
+// Reactive so a test can move ?q= under a mounted view, as the router does.
+const route = reactive({ query: {} as Record<string, unknown> })
 vi.mock('vue-router', () => ({
     useRoute: () => route,
     useRouter: () => ({ replace: replaceSpy })
@@ -220,5 +221,83 @@ describe('PlaylistsView public filter', () => {
         const w = mountView()
         expect(w.text()).toContain('No public playlists')
         expect(w.text()).not.toContain('2 playlists')
+    })
+})
+
+// The header filter bar narrows the playlists by name, after the favorites and
+// public filters, by the text in ?q=.
+describe('PlaylistsView filter bar', () => {
+    const summary = (w: ReturnType<typeof mountView>) => w.find('.scaffold-summary').text()
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('reads ?q= on load and lists the matching playlists, in both layouts', () => {
+        route.query = { q: 'TWO' }
+        const grid = mountView()
+        expect((grid.find('.scaffold-filter input').element as HTMLInputElement).value).toBe('TWO')
+        expect(grid.findAll('.playlist-card')).toHaveLength(1)
+        expect(grid.text()).toContain('Mix Two')
+        expect(summary(grid)).toBe('1 of 2 playlists')
+
+        route.query = { q: 'two', view: 'list' }
+        expect(mountView().findAll('.playlist-row')).toHaveLength(1)
+    })
+
+    it('narrows on each keystroke and writes ?q= once typing pauses', async () => {
+        vi.useFakeTimers()
+        const w = mountView()
+        await w.find('.scaffold-filter input').setValue('one')
+        expect(w.findAll('.playlist-card')).toHaveLength(1)
+        expect(replaceSpy).not.toHaveBeenCalled()
+        vi.advanceTimersByTime(150)
+        expect(replaceSpy).toHaveBeenCalledWith({ query: { q: 'one' } })
+    })
+
+    // "1 of 2 favorites": the favorites count, narrowed.
+    it('narrows after the favorites filter and says so', () => {
+        playlists.value = [
+            { id: 'pl1', name: 'Mix One', songCount: 3, starred: '2026-02-01T00:00:00Z' },
+            { id: 'pl2', name: 'Mix Two', songCount: 5, starred: '2026-02-02T00:00:00Z' },
+            { id: 'pl3', name: 'Mix Three', songCount: 5 }
+        ]
+        route.query = { favorites: '1', q: 'one' }
+        const w = mountView()
+        expect(w.findAll('.playlist-card')).toHaveLength(1)
+        expect(summary(w)).toBe('1 of 2 favorites')
+    })
+
+    it('names the filter text when nothing matches, still counting', () => {
+        route.query = { q: 'zzz' }
+        const w = mountView()
+        expect(w.text()).toContain('No matches for “zzz”')
+        expect(w.text()).not.toContain('No playlists')
+        expect(summary(w)).toBe('0 of 2 playlists')
+    })
+
+    // Keyed on the applied (debounced) ?q= like the other views' scrollers
+    // (AETHER-3 D22/D25): a new scroller starts at the top, once per typing
+    // pause rather than once per keystroke.
+    it.each(['grid', 'list'])(
+        'replaces the %s scroller when the applied filter changes, not on each keystroke',
+        async (view) => {
+            route.query = view === 'list' ? { view } : {}
+            const w = mountView()
+            const before = w.find('.playlists-scroll').element
+            await w.find('.scaffold-filter input').setValue('mi')
+            expect(w.find('.playlists-scroll').element).toBe(before)
+            route.query = { ...route.query, q: 'mi' }
+            await nextTick()
+            expect(w.find('.playlists-scroll').element).not.toBe(before)
+        }
+    )
+
+    it('clearing the field restores the list and drops ?q= at once', async () => {
+        route.query = { q: 'two' }
+        const w = mountView()
+        await w.find('.scaffold-filter .reset-search').trigger('click')
+        expect(replaceSpy).toHaveBeenCalledWith({ query: {} })
+        expect(w.findAll('.playlist-card')).toHaveLength(2)
     })
 })

@@ -27,17 +27,23 @@ type SearchCounts = Pick<
 export const queryKeys = {
     ping: ['subsonic', 'ping'] as const,
     musicFolders: ['subsonic', 'musicFolders'] as const,
+    // One per session: a server switch goes through the logout purge, which
+    // resets every query, so the next server's list is fetched afresh.
+    openSubsonicExtensions: ['subsonic', 'openSubsonicExtensions'] as const,
+    // `q` (albumTextFilter) is last and undefined when there is no text, so an
+    // unfiltered page shares its entry with every other unfiltered reader.
     albumList: (
         type: string,
         size: number,
         offset: number,
         musicFolderId?: number,
-        releaseType?: string
-    ) => ['subsonic', 'albumList', type, size, offset, musicFolderId, releaseType] as const,
+        releaseType?: string,
+        q?: string
+    ) => ['subsonic', 'albumList', type, size, offset, musicFolderId, releaseType, q] as const,
     // Prefix of every albumList query, for invalidating them all.
     albumListAll: ['subsonic', 'albumList'] as const,
-    albumIndex: (musicFolderId?: number, releaseType?: string) =>
-        ['subsonic', 'albumIndex', musicFolderId, releaseType] as const,
+    albumIndex: (musicFolderId?: number, releaseType?: string, q?: string) =>
+        ['subsonic', 'albumIndex', musicFolderId, releaseType, q] as const,
     releaseTypes: (musicFolderId?: number) =>
         ['subsonic', 'releaseTypes', musicFolderId] as const,
     album: (id: string) => ['subsonic', 'album', id] as const,

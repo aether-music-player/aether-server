@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { computed, ref, toValue } from 'vue'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { computed, nextTick, reactive, ref, toValue } from 'vue'
 import type { MaybeRefOrGetter } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { setActivePinia, createPinia } from 'pinia'
@@ -8,12 +8,13 @@ import type { CatalogView, DiscoveryFeedEntry, MusicFolder, ReleaseTypeCount } f
 import { useUiStore } from '@/store/uiStore'
 
 // The browse mode is a path segment (route.params.mode), not a URL hash:
-// /library (discover), /library/albums, /library/5/artists.
-const route = {
+// /library (discover), /library/albums, /library/5/artists. Reactive, as the
+// real route is, so a test can have `replace` write its query back.
+const route = reactive({
     params: { folderId: '1', mode: 'albums' } as Record<string, string>,
     hash: '',
     query: {} as Record<string, string>
-}
+})
 const replace = vi.fn()
 const push = vi.fn()
 vi.mock('vue-router', () => ({
@@ -69,6 +70,36 @@ const shellRef = ref<'desktop' | 'mobile'>('desktop')
 vi.mock('@/composables/useViewport', () => ({
     useViewport: () => ({ shell: shellRef, tier: computed(() => 'desktop'), isTouch: ref(false) })
 }))
+// The header reads the same sources as the bodies (useLibrarySource), which sit
+// on these table/starred composables: their lists are what the filter narrows.
+// The full album list: 1240 albums, or `filteredAlbumTotal` while the server
+// narrows it by a text (albumTextFilter). `albumTableTexts` records every text
+// the table was asked for, as it changed.
+const filteredAlbumTotal = ref(7)
+const albumTableTexts: (string | undefined)[] = []
+vi.mock('@/composables/useAlbumTable', async () => {
+    const { watch } = await import('vue')
+    return {
+        ALBUM_PAGE_SIZE: 100,
+        useAlbumTable: (
+            _folder: unknown,
+            _options: unknown,
+            _releaseType: unknown,
+            q?: MaybeRefOrGetter<string | undefined>
+        ) => {
+            watch(() => toValue(q), (text) => albumTableTexts.push(text), { immediate: true })
+            return {
+                total: computed(() => (toValue(q) ? filteredAlbumTotal.value : 1240)),
+                letters: ref([]),
+                items: ref([]),
+                isLoading: ref(false),
+                error: ref(null),
+                ensureRange: vi.fn()
+            }
+        }
+    }
+})
+// The index without the text, for the "of M" while the server filters.
 vi.mock('@/composables/useAlbumIndex', () => ({
     useAlbumIndex: () => ({
         total: ref(1240),
@@ -77,22 +108,38 @@ vi.mock('@/composables/useAlbumIndex', () => ({
         error: ref(null)
     })
 }))
+// The extensions the server advertises; none by default, as an older server.
+const extensionsRef = ref<string[]>([])
+const extensionsLoadingRef = ref(false)
+vi.mock('@/composables/useOpenSubsonicExtensions', () => ({
+    useOpenSubsonicExtensions: () => ({
+        has: (name: string) => extensionsRef.value.includes(name),
+        isLoading: extensionsLoadingRef,
+        isError: ref(false)
+    })
+}))
+type Named = { id: string; name: string; artist?: string }
+const artistItems = ref<Named[]>([])
+const artistTotal = ref(87)
 vi.mock('@/composables/useArtistTable', () => ({
     useArtistTable: () => ({
-        total: ref(87),
+        total: computed(() => artistTotal.value),
         letters: ref([]),
-        items: ref([]),
+        items: computed(() => artistItems.value),
         isLoading: ref(false),
         error: ref(null)
     })
 }))
 const starredAlbumTotal = ref(4)
 const starredArtistTotal = ref(2)
+const starredAlbumItems = ref<Named[]>([])
+const groupingItems = ref<Named[]>([])
+const groupingTotal = ref(12)
 vi.mock('@/composables/useGroupingTable', () => ({
     useGroupingTable: () => ({
-        total: ref(12),
+        total: computed(() => groupingTotal.value),
         letters: ref([]),
-        items: ref([]),
+        items: computed(() => groupingItems.value),
         isLoading: ref(false),
         error: ref(null)
     })
@@ -101,7 +148,7 @@ vi.mock('@/composables/useStarred', () => ({
     useStarredAlbums: () => ({
         total: computed(() => starredAlbumTotal.value),
         letters: ref([]),
-        items: ref([]),
+        items: computed(() => starredAlbumItems.value),
         isLoading: ref(false),
         error: ref(null)
     }),
@@ -116,32 +163,32 @@ vi.mock('@/composables/useStarred', () => ({
 
 const AlbumListStub = {
     name: 'AlbumListView',
-    props: ['folderId', 'favoritesOnly', 'releaseType'],
+    props: ['folderId', 'favoritesOnly', 'releaseType', 'q', 'filterKey'],
     template: '<div class="album-list-stub" />'
 }
 const AlbumGridStub = {
     name: 'AlbumGrid',
-    props: ['folderId', 'favoritesOnly', 'releaseType'],
+    props: ['folderId', 'favoritesOnly', 'releaseType', 'q', 'filterKey'],
     template: '<div class="album-grid-stub" />'
 }
 const ArtistListStub = {
     name: 'ArtistListView',
-    props: ['folderId', 'favoritesOnly'],
+    props: ['folderId', 'favoritesOnly', 'q', 'filterKey'],
     template: '<div class="artist-list-stub" />'
 }
 const ArtistGridStub = {
     name: 'ArtistGrid',
-    props: ['folderId', 'favoritesOnly'],
+    props: ['folderId', 'favoritesOnly', 'q', 'filterKey'],
     template: '<div class="artist-grid-stub" />'
 }
 const GroupingListStub = {
     name: 'GroupingListView',
-    props: ['folderId'],
+    props: ['folderId', 'q', 'filterKey'],
     template: '<div class="grouping-list-stub" />'
 }
 const GroupingGridStub = {
     name: 'GroupingGrid',
-    props: ['folderId'],
+    props: ['folderId', 'q', 'filterKey'],
     template: '<div class="grouping-grid-stub" />'
 }
 const DiscoveryFeedStub = {
@@ -227,6 +274,15 @@ beforeEach(() => {
     catalogRef.value = undefined
     starredAlbumTotal.value = 4
     starredArtistTotal.value = 2
+    starredAlbumItems.value = []
+    artistItems.value = []
+    artistTotal.value = 87
+    groupingItems.value = []
+    groupingTotal.value = 12
+    filteredAlbumTotal.value = 7
+    albumTableTexts.length = 0
+    extensionsRef.value = []
+    extensionsLoadingRef.value = false
 })
 
 describe('LibraryView', () => {
@@ -438,6 +494,21 @@ describe('LibraryView view switcher', () => {
 
     it('navigates to the chosen view, the landing one at the bare path', async () => {
         route.params = { folderId: '1', mode: 'artists' }
+        foldersRef.value = [
+            { id: 1, name: 'Main', views: ['discover', 'artists', 'albums'], defaultView: 'albums' }
+        ]
+        const w = mountView()
+        await chooseView(w, 'discover')
+        expect(push).toHaveBeenLastCalledWith('/library/1/discover')
+        await chooseView(w, 'albums')
+        expect(push).toHaveBeenLastCalledWith('/library/1')
+    })
+
+    // Each view lists a different item type, so a filter typed for one means
+    // nothing in the next: the view's bare path carries no ?q=.
+    it('drops the filter text when switching views', async () => {
+        route.params = { folderId: '1', mode: 'artists' }
+        route.query = { q: 'bj', favorites: '1' }
         foldersRef.value = [
             { id: 1, name: 'Main', views: ['discover', 'artists', 'albums'], defaultView: 'albums' }
         ]
@@ -710,6 +781,250 @@ describe('LibraryView release-type tabs', () => {
             (sb.props('options') as Array<{ label: string }>).map((o) => o.label)
         )
         expect(labels).not.toContain('Singles')
+    })
+})
+
+// The header filter bar narrows the lists that arrive whole — Artists,
+// Groupings, and the favorites of Albums and Artists — by the text in ?q=.
+describe('LibraryView filter bar', () => {
+    const field = (w: ReturnType<typeof mountView>) => w.find('.scaffold-filter input')
+    const artists = (): Named[] => [
+        { id: 'ar1', name: 'ABBA' },
+        { id: 'ar2', name: 'Björk' },
+        { id: 'ar3', name: 'Blur' }
+    ]
+
+    beforeEach(() => {
+        artistItems.value = artists()
+        artistTotal.value = 3
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it.each([
+        ['artists', {}, true],
+        ['groupings', {}, true],
+        ['artists', { favorites: '1' }, true],
+        ['albums', { favorites: '1' }, true],
+        // The full album list is paged: only the server could filter it, and
+        // these tests' server does not advertise albumTextFilter.
+        ['albums', {}, false],
+        // A ranked feed has no total, and a miss could just be unloaded.
+        ['discover', {}, false]
+    ] as const)('on %s %o shows the field: %s', (mode, query, shown) => {
+        route.params = { folderId: '1', mode }
+        route.query = { ...query }
+        foldersRef.value = [
+            { ...mainLibrary(), views: ['discover', 'artists', 'groupings', 'albums'] }
+        ]
+        expect(field(mountView()).exists()).toBe(shown)
+    })
+
+    it('reads ?q= on load, narrows the body and summarises "N of M"', () => {
+        route.params = { folderId: '1', mode: 'artists' }
+        route.query = { q: 'bj' }
+        const w = mountView()
+        expect((field(w).element as HTMLInputElement).value).toBe('bj')
+        expect(w.findComponent(ArtistGridStub).props('q')).toBe('bj')
+        expect(w.findComponent(ArtistGridStub).props('filterKey')).toBe('bj')
+        expect(w.find('.scaffold-summary').text()).toBe('1 of 3 artists')
+        expect(w.findComponent(ContentScaffold).props('filterActive')).toBe(true)
+    })
+
+    it('narrows on each keystroke and writes ?q= once typing pauses', async () => {
+        vi.useFakeTimers()
+        route.params = { folderId: '1', mode: 'artists' }
+        route.query = { view: 'x' }
+        const w = mountView()
+        expect(w.find('.scaffold-summary').text()).toBe('3 artists')
+
+        await field(w).setValue('b')
+        expect(w.findComponent(ArtistGridStub).props('q')).toBe('b')
+        expect(w.find('.scaffold-summary').text()).toBe('3 of 3 artists')
+        await field(w).setValue('bl')
+        expect(w.find('.scaffold-summary').text()).toBe('1 of 3 artists')
+        expect(replace).not.toHaveBeenCalled()
+
+        vi.advanceTimersByTime(150)
+        expect(replace).toHaveBeenCalledTimes(1)
+        expect(replace).toHaveBeenCalledWith({ query: { view: 'x', q: 'bl' } })
+    })
+
+    it('still summarises when nothing matches', async () => {
+        route.params = { folderId: '1', mode: 'artists' }
+        const w = mountView()
+        await field(w).setValue('zzz')
+        expect(w.find('.scaffold-summary').text()).toBe('0 of 3 artists')
+    })
+
+    it('clearing the field restores the list and drops ?q= at once', async () => {
+        route.params = { folderId: '1', mode: 'artists' }
+        route.query = { q: 'bj' }
+        const w = mountView()
+        await w.find('.scaffold-filter .reset-search').trigger('click')
+        expect(replace).toHaveBeenCalledWith({ query: {} })
+        expect(w.findComponent(ArtistGridStub).props('q')).toBe('')
+        expect(w.find('.scaffold-summary').text()).toBe('3 artists')
+    })
+
+    it("clears ?q= when the phone's field is closed", () => {
+        route.params = { folderId: '1', mode: 'artists' }
+        route.query = { q: 'bj' }
+        const w = mountView()
+        w.findComponent(ContentScaffold).vm.$emit('filter-close')
+        expect(replace).toHaveBeenCalledWith({ query: {} })
+    })
+
+    it('narrows the collections by name', () => {
+        route.params = { folderId: '1', mode: 'groupings' }
+        route.query = { q: 'star' }
+        foldersRef.value = [{ ...mainLibrary(), views: ['artists', 'groupings', 'albums'] }]
+        groupingItems.value = [
+            { id: 'g1', name: 'Star Wars' },
+            { id: 'g2', name: 'Zelda' }
+        ]
+        groupingTotal.value = 2
+        const w = mountView()
+        expect(w.findComponent(GroupingGridStub).props('q')).toBe('star')
+        expect(w.find('.scaffold-summary').text()).toBe('1 of 2 collections')
+    })
+
+    // "3 of 12 favorites": the favorites count, narrowed.
+    it('narrows the favorite albums by name or album artist', () => {
+        route.params = { folderId: '1', mode: 'albums' }
+        route.query = { favorites: '1', q: 'radiohead' }
+        starredAlbumItems.value = [
+            { id: 'a1', name: 'Kid A', artist: 'Radiohead' },
+            { id: 'a2', name: 'Homogenic', artist: 'Björk' }
+        ]
+        starredAlbumTotal.value = 2
+        const w = mountView()
+        expect(w.findComponent(AlbumGridStub).props('q')).toBe('radiohead')
+        expect(w.find('.scaffold-summary').text()).toBe('1 of 2 favorites')
+    })
+
+    // Against a server without albumTextFilter (these tests' default), a ?q= the
+    // field does not show would narrow nothing visible and only confuse.
+    it('turning favorites off on Albums drops ?q=', async () => {
+        route.params = { folderId: '1', mode: 'albums' }
+        route.query = { favorites: '1', q: 'kid' }
+        const w = mountView()
+        await favoritesToggle(w).trigger('click')
+        expect(replace).toHaveBeenCalledWith({ query: {} })
+    })
+
+    it('turning favorites off on Artists keeps ?q=', async () => {
+        route.params = { folderId: '1', mode: 'artists' }
+        route.query = { favorites: '1', q: 'bj' }
+        const w = mountView()
+        await favoritesToggle(w).trigger('click')
+        expect(replace).toHaveBeenCalledWith({ query: { q: 'bj' } })
+    })
+
+    it('ignores a stale ?q= where the field is not shown', () => {
+        route.params = { folderId: '1', mode: 'albums' }
+        route.query = { q: 'kid' }
+        const w = mountView()
+        expect(w.findComponent(AlbumGridStub).props('q')).toBe('')
+        expect(w.find('.scaffold-summary').text()).toBe('1240 albums')
+    })
+
+    // A link to Albums without favorites carrying ?q=: a hidden filter that
+    // turning favorites on would suddenly apply. It is dropped instead, and the
+    // rest of the query stays.
+    it('drops a ?q= that Albums without favorites does not show', () => {
+        route.params = { folderId: '1', mode: 'albums' }
+        route.query = { releaseType: 'EP', q: 'kid' }
+        mountView()
+        expect(replace).toHaveBeenCalledWith({ query: { releaseType: 'EP' } })
+    })
+
+    it('keeps the ?q= of Albums with favorites', () => {
+        route.params = { folderId: '1', mode: 'albums' }
+        route.query = { favorites: '1', q: 'kid' }
+        mountView()
+        expect(replace).not.toHaveBeenCalled()
+    })
+})
+
+// A server advertising albumTextFilter narrows the paged full album list itself,
+// so Albums shows the field with favorites off too.
+describe('LibraryView albums text filter (albumTextFilter)', () => {
+    const field = (w: ReturnType<typeof mountView>) => w.find('.scaffold-filter input')
+
+    beforeEach(() => {
+        extensionsRef.value = ['albumTextFilter']
+        route.params = { folderId: '1', mode: 'albums' }
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('shows the field on Albums without favorites', () => {
+        const w = mountView()
+        expect(field(w).exists()).toBe(true)
+        expect(field(w).attributes('placeholder')).toBe('Filter albums')
+        expect(w.find('.scaffold-summary').text()).toBe('1240 albums')
+    })
+
+    it('reads ?q= on load, has the server narrow the list and summarises "N of M albums"', () => {
+        route.query = { q: 'bj' }
+        const w = mountView()
+        expect((field(w).element as HTMLInputElement).value).toBe('bj')
+        expect(w.findComponent(AlbumGridStub).props('filterKey')).toBe('bj')
+        expect(albumTableTexts).toContain('bj')
+        expect(w.find('.scaffold-summary').text()).toBe('7 of 1240 albums')
+        expect(replace).not.toHaveBeenCalled()
+    })
+
+    it('fetches by the applied text, not on each keystroke', async () => {
+        vi.useFakeTimers()
+        // The router writes the replaced query back to the route, as the real
+        // one does, so the applied text reaches the album table.
+        replace.mockImplementation((to: { query: Record<string, string> }) => {
+            route.query = to.query
+        })
+        const w = mountView()
+        await field(w).setValue('k')
+        await field(w).setValue('ki')
+        await field(w).setValue('kid')
+        expect(albumTableTexts.filter((t) => t)).toEqual([])
+        expect(w.find('.scaffold-summary').text()).toBe('1240 albums')
+        expect(replace).not.toHaveBeenCalled()
+
+        vi.advanceTimersByTime(150)
+        expect(replace).toHaveBeenCalledTimes(1)
+        expect(replace).toHaveBeenCalledWith({ query: { q: 'kid' } })
+        await nextTick()
+        expect(albumTableTexts.filter((t) => t)).toEqual(['kid'])
+        expect(w.findComponent(AlbumGridStub).props('filterKey')).toBe('kid')
+        expect(w.find('.scaffold-summary').text()).toBe('7 of 1240 albums')
+    })
+
+    it('narrows within the release type', () => {
+        route.query = { releaseType: 'EP', q: 'bj' }
+        const w = mountView()
+        expect(w.findComponent(AlbumGridStub).props('releaseType')).toBe('EP')
+        expect(w.findComponent(AlbumGridStub).props('filterKey')).toBe('bj')
+        expect(replace).not.toHaveBeenCalled()
+    })
+
+    it('keeps ?q= when favorites turn off', async () => {
+        route.query = { favorites: '1', q: 'kid' }
+        const w = mountView()
+        await favoritesToggle(w).trigger('click')
+        expect(replace).toHaveBeenCalledWith({ query: { q: 'kid' } })
+    })
+
+    it('keeps a ?q= on Albums while the extension list is still loading', () => {
+        extensionsRef.value = []
+        extensionsLoadingRef.value = true
+        route.query = { q: 'kid' }
+        mountView()
+        expect(replace).not.toHaveBeenCalled()
     })
 })
 

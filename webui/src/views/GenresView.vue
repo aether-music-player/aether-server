@@ -3,9 +3,11 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SelectButton from 'primevue/selectbutton'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
+import SearchField from '@/components/common/SearchField.vue'
 import GenreListView from '@/components/library/GenreListView.vue'
 import GenreGrid from '@/components/library/GenreGrid.vue'
-import { useGenres } from '@/composables/useSubsonicQueries'
+import { useGenreTable } from '@/composables/useGenreTable'
+import { countSummary, useQueryText } from '@/composables/useListFilter'
 
 type Layout = 'grid' | 'list'
 
@@ -27,17 +29,43 @@ const layout = computed<Layout>({
     }
 })
 
-const { data: genres } = useGenres()
+// The header filter bar: its text lives in ?q=. The live text narrows the list
+// (every keystroke), the applied one keys the bodies' scrollers (once per pause).
+const { text: filterModel, applied: filterApplied, clear: clearFilter } = useQueryText()
 
-const summary = computed(() => {
-    const count = genres.value?.length ?? 0
-    if (count === 0) return ''
-    return `${count} ${count === 1 ? 'genre' : 'genres'}`
-})
+// The same source the bodies read, with the same text, so the header's
+// "N of M" and the list cannot drift.
+const genres = useGenreTable(filterModel)
+
+const summary = computed(() =>
+    countSummary(
+        genres.total.value,
+        genres.unfilteredTotal.value,
+        genres.filtering.value,
+        'genre',
+        'genres'
+    )
+)
 </script>
 
 <template>
-    <ContentScaffold title="Genres" :summary="summary">
+    <ContentScaffold
+        title="Genres"
+        :summary="summary"
+        :filter-active="filterApplied !== ''"
+        @filter-close="clearFilter"
+    >
+        <template #filter>
+            <SearchField
+                v-model="filterModel"
+                size="compact"
+                placeholder="Filter genres"
+                :resettable="filterModel !== ''"
+                reset-label="Clear filter"
+                clear-on-escape
+                @reset="clearFilter"
+            />
+        </template>
         <template #actions>
             <SelectButton
                 v-model="layout"
@@ -55,7 +83,7 @@ const summary = computed(() => {
             </SelectButton>
         </template>
 
-        <GenreListView v-if="layout === 'list'" />
-        <GenreGrid v-else />
+        <GenreListView v-if="layout === 'list'" :q="filterModel" :filterKey="filterApplied" />
+        <GenreGrid v-else :q="filterModel" :filterKey="filterApplied" />
     </ContentScaffold>
 </template>

@@ -5,6 +5,8 @@ import { mount } from '@vue/test-utils'
 const scrollToIndex = vi.fn()
 const state = {
     total: ref(2),
+    unfilteredTotal: ref(2),
+    filtering: ref(false),
     letters: ref([{ name: 'A', offset: 0, count: 2 }]),
     items: ref([{ id: 'ar1', name: 'ABBA' }, { id: 'ar2', name: 'Air' }]),
     isLoading: ref(false),
@@ -32,7 +34,9 @@ import ArtistListView from '@/components/library/ArtistListView.vue'
 import AlphabetRail from '@/components/library/AlphabetRail.vue'
 import { LIST_CARD_METRICS } from '@/composables/useListCardMetrics'
 
-const mountView = (props: { folderId?: number; favoritesOnly?: boolean } = { folderId: 1 }) =>
+const mountView = (
+    props: { folderId?: number; favoritesOnly?: boolean; q?: string } = { folderId: 1 }
+) =>
     mount(ArtistListView, {
         props,
         global: { stubs: { VirtualScroller: VirtualScrollerStub } }
@@ -73,16 +77,30 @@ describe('ArtistListView', () => {
 
     it('shows an empty state when there are no artists', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         const w = mountView()
         expect(w.text()).toContain('No artists found')
         state.total.value = 2
+        state.unfilteredTotal.value = 2
     })
 
     it('names the favorites filter in the empty state rather than claiming no artists exist', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         const w = mountView({ folderId: 1, favoritesOnly: true })
         expect(w.text()).toContain('No favorite artists yet')
         expect(w.text()).not.toContain('No artists found')
+        state.total.value = 2
+        state.unfilteredTotal.value = 2
+    })
+
+    // A filter that matches nothing is not an empty library.
+    it('names the filter text when nothing matches', () => {
+        state.total.value = 0
+        const w = mountView({ folderId: 1, q: 'zzz' })
+        expect(w.find('.no-matches').text()).toContain('No matches for “zzz”')
+        expect(w.text()).not.toContain('No artists found')
+        expect(w.findComponent(AlphabetRail).exists()).toBe(false)
         state.total.value = 2
     })
 
