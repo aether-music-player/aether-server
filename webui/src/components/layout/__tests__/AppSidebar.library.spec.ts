@@ -175,6 +175,26 @@ describe('AppSidebar split libraries', () => {
         expect(sectionItems().map((n) => n.classes('active'))).toEqual([true, false])
     })
 
+    // A server without musicFolderViews sends no views: the section offers the
+    // base views, opening on Discover, rather than nothing.
+    it('offers the base views, Discover first and at the bare path, for a folder without views', async () => {
+        foldersRef.value = [{ id: 7, name: 'Elsewhere', splitViews: true }]
+        Object.assign(route, {
+            name: 'library-folder',
+            path: '/library/7',
+            params: { folderId: '7' }
+        })
+        const items = mountSidebar()
+            .findAll('.sidebar-nav .nav-item')
+            .filter((n) => ['Discover', 'Artists', 'Albums'].includes(n.text()))
+        expect(items.map((n) => n.text())).toEqual(['Discover', 'Artists', 'Albums'])
+        expect(items.map((n) => n.classes('active'))).toEqual([true, false, false])
+        await items[0].trigger('click')
+        expect(pushSpy).toHaveBeenLastCalledWith('/library/7')
+        await items[1].trigger('click')
+        expect(pushSpy).toHaveBeenLastCalledWith('/library/7/artists')
+    })
+
     it('drops the section header when collapsed, keeping the spacer that sets it apart', () => {
         foldersRef.value = [split(2, 'Classical')]
         useUiStore().sidebarCollapsed = true

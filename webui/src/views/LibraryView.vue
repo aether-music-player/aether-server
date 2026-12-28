@@ -21,7 +21,7 @@ import { useDiscoveryFeed } from '@/composables/useDiscovery'
 import { useViewport } from '@/composables/useViewport'
 import { useUiStore } from '@/store/uiStore'
 import { PRIMARY_RELEASE_TYPES } from '@/lib/releaseTypes'
-import { LIBRARY_VIEWS, openingView } from '@/lib/libraryViews'
+import { LIBRARY_VIEWS, folderViews, openingView } from '@/lib/libraryViews'
 import type { LibraryView as ViewMode } from '@/types/libraries'
 
 type Layout = 'grid' | 'list'
@@ -48,9 +48,12 @@ const { data: folders } = useMusicFolders()
 const folder = computed(() => folders.value?.find((f) => f.id === folderId.value))
 const folderName = computed(() => folder.value?.name ?? 'Library')
 
-// The views this library offers, as its admin configured them. Empty while the
+// The views this library offers, as its admin configured them — the base views,
+// opening on Discover, on a server without musicFolderViews. Empty while the
 // library is unknown — its folders still loading, or an id that names no library.
-const offeredViews = computed<readonly ViewMode[]>(() => folder.value?.views ?? [])
+const offeredViews = computed<readonly ViewMode[]>(() =>
+    folder.value ? folderViews(folder.value) : []
+)
 
 // Where the bare path lands: the library's configured default. Albums when the
 // library offers nothing known, so an id that names no library shows the empty

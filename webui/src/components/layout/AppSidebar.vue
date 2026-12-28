@@ -10,7 +10,7 @@ import { useAuth } from '@/composables/useAuth'
 import UserMenu from '@/components/layout/UserMenu.vue'
 import BrandMark from '@/components/common/BrandMark.vue'
 import LibraryIcon from '@/components/common/LibraryIcon.vue'
-import { LIBRARY_VIEWS, openingView } from '@/lib/libraryViews'
+import { LIBRARY_VIEWS, folderViews, openingView } from '@/lib/libraryViews'
 import type { LibraryView } from '@/types/libraries'
 
 const route = useRoute()
@@ -76,7 +76,7 @@ const libraryBlocks = computed<LibraryBlock[]>(() => {
         }
         // The view a split library opens on is its bare path, as LibraryView
         // addresses it; the others take a mode segment.
-        const views = folder.views ?? []
+        const views = folderViews(folder)
         const landing = openingView(views, folder.defaultView)
         blocks.push({
             kind: 'section',
@@ -101,7 +101,7 @@ const libraryBlocks = computed<LibraryBlock[]>(() => {
 const landingViews = computed(() => {
     const out = new Map<number, LibraryView | undefined>()
     for (const folder of musicFolders.value ?? []) {
-        out.set(folder.id, openingView(folder.views ?? [], folder.defaultView))
+        out.set(folder.id, openingView(folderViews(folder), folder.defaultView))
     }
     return out
 })

@@ -838,7 +838,10 @@ load the libraries" instead. The old root view paths (`/library/artists`,
 is numeric (`\d+`), so they match no route.
 
 **`LibraryView`'s views** follow the library: `offeredViews` is
-`folder.views` (the `musicFolderViews` extension); the path's `:mode` shows
+`folder.views` (the `musicFolderViews` extension) through `folderViews`
+(`lib/libraryViews.ts`), which gives a folder without `views` — a server
+without the extension — the base views (`DEFAULT_LIBRARY_VIEWS`), opening on
+Discover; `AppSidebar` reads a folder's views the same way. The path's `:mode` shows
 when offered, else the library's default (`openingView`). A mode the library
 does not offer is rewritten to the bare `/library/:folderId` path (query kept)
 once the folders are loaded — before that, nothing is rendered or fetched,

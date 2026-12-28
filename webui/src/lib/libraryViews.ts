@@ -20,6 +20,15 @@ export const ALL_LIBRARY_VIEWS: readonly LibraryView[] = LIBRARY_VIEWS.map((v) =
 /** The views a new library offers: every view but the opt-in Groupings (the server's default too). */
 export const DEFAULT_LIBRARY_VIEWS: readonly LibraryView[] = ['discover', 'artists', 'albums']
 
+/**
+ * The views a music folder offers: its own `views` (the musicFolderViews
+ * extension), or the base views when it carries none — a server without the
+ * extension — which `openingView` then opens on Discover.
+ */
+export function folderViews(folder: { views?: readonly LibraryView[] }): readonly LibraryView[] {
+    return folder.views ?? DEFAULT_LIBRARY_VIEWS
+}
+
 /** The views in `views`, in display order and each once. */
 export function inDisplayOrder(views: readonly LibraryView[]): LibraryView[] {
     return ALL_LIBRARY_VIEWS.filter((v) => views.includes(v))

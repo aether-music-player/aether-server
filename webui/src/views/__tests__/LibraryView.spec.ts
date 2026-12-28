@@ -474,6 +474,28 @@ describe('LibraryView library views', () => {
         expect(toValue(discoveryEnabled)).toBe(false)
     })
 
+    // A server without musicFolderViews sends no views: the folder offers the
+    // base views and opens on Discover, so the SPA stays a usable standalone
+    // OpenSubsonic client.
+    it('offers the base views, opening on Discover, for a folder without views', () => {
+        route.params = { folderId: '1' }
+        foldersRef.value = [{ id: 1, name: 'Elsewhere' }]
+        const w = mountView()
+        expect(w.findComponent(DiscoveryFeedStub).props('folderId')).toBe(1)
+        expect(viewSwitch(w)).toEqual({
+            views: ['discover', 'artists', 'albums'],
+            selected: 'discover'
+        })
+        expect(replace).not.toHaveBeenCalled()
+    })
+
+    it('shows a base view the path names for a folder without views', () => {
+        route.params = { folderId: '1', mode: 'artists' }
+        foldersRef.value = [{ id: 1, name: 'Elsewhere' }]
+        expect(mountView().findComponent(ArtistGridStub).exists()).toBe(true)
+        expect(replace).not.toHaveBeenCalled()
+    })
+
     // An id that names no library answers empty lists on /rest; the view shows
     // its empty release list rather than guessing another view.
     it('shows the empty release list of an id that names no library', () => {
