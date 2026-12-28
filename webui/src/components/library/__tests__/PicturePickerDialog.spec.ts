@@ -452,6 +452,14 @@ describe('PicturePickerDialog', () => {
     })
 
     describe('upload tab', () => {
+        it('takes PNG or JPEG and says the upload is saved as JPEG', async () => {
+            const wrapper = mountPicker()
+            await openTab(wrapper, 'upload')
+
+            expect(wrapper.find('[data-test="picture-upload"]').attributes('accept')).toBe('image/png,image/jpeg')
+            expect(wrapper.find('[data-test="picture-upload-note"]').text()).toBe('PNG or JPEG — saved as JPEG')
+        })
+
         it('stages a chosen file and can clear it again', async () => {
             const url = URL as unknown as Record<string, unknown>
             url.createObjectURL = vi.fn(() => 'blob:upload')
