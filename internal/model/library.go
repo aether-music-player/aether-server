@@ -9,6 +9,10 @@ import "time"
 type Library struct {
 	ID   uint   `gorm:"primaryKey"`
 	Name string `gorm:"not null;uniqueIndex"`
+	// Position is the library's place in the one order the admin sets: lists
+	// follow it, then the id. Only store.CreateLibrary (last) and
+	// store.ReorderLibraries write it.
+	Position int `gorm:"not null;default:0;index"`
 	// Views are the ways the library can be browsed, in LibraryViews order;
 	// DefaultView is the one of them it opens on. The column defaults give a
 	// library created with just a name every view, opening on Discover — the

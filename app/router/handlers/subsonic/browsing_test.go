@@ -139,24 +139,26 @@ func TestGetMusicFoldersFromDB(t *testing.T) {
 	if len(folders) != 2 {
 		t.Fatalf("expected 2 folders, got %d", len(folders))
 	}
-	// Ordered by name ascending (ListLibraries order).
-	if folders[0].Name != "Alpha" || folders[1].Name != "Zulu" {
+	// ListLibraries order: both rows sit at position 0, so the id decides —
+	// insertion order, not the name.
+	zulu, alpha := folders[0], folders[1]
+	if zulu.Name != "Zulu" || alpha.Name != "Alpha" {
 		t.Fatalf("unexpected order: %+v", folders)
 	}
-	if want := []string{"discover", "artists", "albums"}; !slices.Equal(folders[0].Views, want) || folders[0].DefaultView != "discover" {
-		t.Fatalf("Alpha: got views %v opening on %q, want %v opening on discover", folders[0].Views, folders[0].DefaultView, want)
+	if want := []string{"discover", "artists", "albums"}; !slices.Equal(alpha.Views, want) || alpha.DefaultView != "discover" {
+		t.Fatalf("Alpha: got views %v opening on %q, want %v opening on discover", alpha.Views, alpha.DefaultView, want)
 	}
-	if want := []string{"artists", "albums"}; !slices.Equal(folders[1].Views, want) || folders[1].DefaultView != "artists" {
-		t.Fatalf("Zulu: got views %v opening on %q, want %v opening on artists", folders[1].Views, folders[1].DefaultView, want)
+	if want := []string{"artists", "albums"}; !slices.Equal(zulu.Views, want) || zulu.DefaultView != "artists" {
+		t.Fatalf("Zulu: got views %v opening on %q, want %v opening on artists", zulu.Views, zulu.DefaultView, want)
 	}
-	if folders[1].Icon != "heart" {
-		t.Fatalf("Zulu: expected icon=heart, got %q", folders[1].Icon)
+	if zulu.Icon != "heart" {
+		t.Fatalf("Zulu: expected icon=heart, got %q", zulu.Icon)
 	}
-	if folders[0].Icon != "folder" {
-		t.Fatalf("Alpha: expected icon=folder (default), got %q", folders[0].Icon)
+	if alpha.Icon != "folder" {
+		t.Fatalf("Alpha: expected icon=folder (default), got %q", alpha.Icon)
 	}
-	if folders[0].SplitViews || !folders[1].SplitViews {
-		t.Fatalf("got splitViews Alpha=%v Zulu=%v, want false (default) and true", folders[0].SplitViews, folders[1].SplitViews)
+	if alpha.SplitViews || !zulu.SplitViews {
+		t.Fatalf("got splitViews Alpha=%v Zulu=%v, want false (default) and true", alpha.SplitViews, zulu.SplitViews)
 	}
 
 }

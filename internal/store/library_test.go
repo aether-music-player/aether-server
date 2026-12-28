@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/aether-music-player/aether-server/internal/model"
@@ -49,6 +50,166 @@ func TestListLibraries(t *testing.T) {
 	}
 	if len(libs) != 2 {
 		t.Fatalf("expected 2 libraries, got %d", len(libs))
+	}
+}
+
+// createLibraries creates one library per name, in order, and returns their ids.
+func createLibraries(t *testing.T, s *store.Store, names ...string) []uint {
+	t.Helper()
+	ids := make([]uint, 0, len(names))
+	for _, n := range names {
+		lib := &model.Library{Name: n}
+		if err := s.CreateLibrary(lib); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, lib.ID)
+	}
+	return ids
+}
+
+// listedNames answers the library names in ListLibraries order.
+func listedNames(t *testing.T, s *store.Store) []string {
+	t.Helper()
+	libs, err := s.ListLibraries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(libs))
+	for _, l := range libs {
+		names = append(names, l.Name)
+	}
+	return names
+}
+
+// A new library goes last, whatever its name.
+func TestCreateLibraryAppends(t *testing.T) {
+	s := testStore(t)
+	createLibraries(t, s, "Zulu", "Alpha", "Mike")
+	if got, want := listedNames(t, s), []string{"Zulu", "Alpha", "Mike"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	libs, err := s.ListLibraries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range libs {
+		if l.Position != i {
+			t.Fatalf("%s: got position %d, want %d", l.Name, l.Position, i)
+		}
+	}
+}
+
+// The list follows position, and id breaks a tie.
+func TestListLibrariesOrderByPositionThenID(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	db.Create(&model.Library{Name: "Late", Position: 2})
+	db.Create(&model.Library{Name: "TieFirst", Position: 1})
+	db.Create(&model.Library{Name: "TieSecond", Position: 1})
+	db.Create(&model.Library{Name: "Early", Position: 0})
+	want := []string{"Early", "TieFirst", "TieSecond", "Late"}
+	if got := listedNames(t, s); !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestReorderLibraries(t *testing.T) {
+	s := testStore(t)
+	ids := createLibraries(t, s, "A", "B", "C")
+	if err := s.ReorderLibraries(t.Context(), []uint{ids[2], ids[0], ids[1]}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := listedNames(t, s), []string{"C", "A", "B"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	// A library created after a reorder still goes last.
+	createLibraries(t, s, "D")
+	if got, want := listedNames(t, s), []string{"C", "A", "B", "D"}; !slices.Equal(got, want) {
+		t.Fatalf("after create: got %v, want %v", got, want)
+	}
+}
+
+// Anything but an exact permutation of the libraries is refused, with each
+// fault reported and nothing written.
+func TestReorderLibrariesRejectsMismatch(t *testing.T) {
+	tests := []struct {
+		name          string
+		order         func(ids []uint) []uint
+		wantUnknown   []int
+		wantDuplicate []int
+		wantMissing   func(ids []uint) []uint
+	}{
+		{
+			name:        "missing",
+			order:       func(ids []uint) []uint { return []uint{ids[1], ids[0]} },
+			wantMissing: func(ids []uint) []uint { return []uint{ids[2]} },
+		},
+		{
+			name:        "empty",
+			order:       func([]uint) []uint { return nil },
+			wantMissing: func(ids []uint) []uint { return ids },
+		},
+		{
+			name:        "unknown",
+			order:       func(ids []uint) []uint { return []uint{ids[2], 9999, ids[1], ids[0]} },
+			wantUnknown: []int{1},
+		},
+		{
+			name:          "duplicate",
+			order:         func(ids []uint) []uint { return []uint{ids[2], ids[1], ids[0], ids[1]} },
+			wantDuplicate: []int{3},
+		},
+		{
+			name:          "unknown in place of one",
+			order:         func(ids []uint) []uint { return []uint{ids[2], ids[2], 9999} },
+			wantUnknown:   []int{2},
+			wantDuplicate: []int{1},
+			wantMissing:   func(ids []uint) []uint { return []uint{ids[0], ids[1]} },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testStore(t)
+			ids := createLibraries(t, s, "A", "B", "C")
+			err := s.ReorderLibraries(t.Context(), tc.order(ids))
+			var mismatch *store.OrderMismatchError
+			if !errors.As(err, &mismatch) {
+				t.Fatalf("got %v, want an *OrderMismatchError", err)
+			}
+			var wantMissing []uint
+			if tc.wantMissing != nil {
+				wantMissing = tc.wantMissing(ids)
+			}
+			if !slices.Equal(mismatch.Unknown, tc.wantUnknown) ||
+				!slices.Equal(mismatch.Duplicate, tc.wantDuplicate) ||
+				!slices.Equal(mismatch.Missing, wantMissing) {
+				t.Fatalf("got unknown=%v duplicate=%v missing=%v, want %v %v %v",
+					mismatch.Unknown, mismatch.Duplicate, mismatch.Missing, tc.wantUnknown, tc.wantDuplicate, wantMissing)
+			}
+			if got, want := listedNames(t, s), []string{"A", "B", "C"}; !slices.Equal(got, want) {
+				t.Fatalf("order changed to %v", got)
+			}
+		})
+	}
+}
+
+// An edit leaves the library where the admin put it.
+func TestUpdateLibraryKeepsPosition(t *testing.T) {
+	s := testStore(t)
+	ids := createLibraries(t, s, "A", "B")
+	if err := s.ReorderLibraries(t.Context(), []uint{ids[1], ids[0]}); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := s.GetLibrary(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib.Name = "A2"
+	if err := s.UpdateLibrary(&lib); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := listedNames(t, s), []string{"B", "A2"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 
