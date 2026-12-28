@@ -30,15 +30,30 @@ vi.mock('@/composables/useDiscovery', () => ({
 }))
 
 const folders = ref<Array<{ id: number; name: string; icon?: string }> | undefined>([])
+const foldersPending = ref(false)
+const foldersError = ref(false)
 const playlists = ref<Array<{ id: string; name: string }>>([])
+const playlistsPending = ref(false)
 const playlistsError = ref(false)
 const genres = ref<Array<{ value: string }>>([])
+const genresPending = ref(false)
 const stations = ref<Array<{ id: string; name: string }>>([])
+const stationsPending = ref(false)
 vi.mock('@/composables/useSubsonicQueries', () => ({
-    useMusicFolders: () => ({ data: folders }),
-    usePlaylists: () => ({ data: playlists, isLoading: ref(false), isError: playlistsError }),
-    useGenres: () => ({ data: genres, isLoading: ref(false), isError: ref(false) }),
-    useRadioStations: () => ({ data: stations, isLoading: ref(false), isError: ref(false) })
+    useMusicFolders: () => ({ data: folders, isPending: foldersPending, isError: foldersError }),
+    usePlaylists: () => ({
+        data: playlists,
+        isPending: playlistsPending,
+        isLoading: ref(false),
+        isError: playlistsError
+    }),
+    useGenres: () => ({ data: genres, isPending: genresPending, isLoading: ref(false), isError: ref(false) }),
+    useRadioStations: () => ({
+        data: stations,
+        isPending: stationsPending,
+        isLoading: ref(false),
+        isError: ref(false)
+    })
 }))
 
 const logoutMutate = vi.fn()
@@ -154,10 +169,15 @@ beforeEach(() => {
     shell.value = 'mobile'
     useDiscoveryFeed.mockClear()
     folders.value = []
+    foldersPending.value = false
+    foldersError.value = false
     playlists.value = []
+    playlistsPending.value = false
     playlistsError.value = false
     genres.value = []
+    genresPending.value = false
     stations.value = []
+    stationsPending.value = false
     isAdmin.value = false
     canSignOut.value = true
     managementApi.value = true
@@ -309,7 +329,40 @@ describe('MobileBrowseView empty page', () => {
 
     it('is not shown before the libraries have loaded', () => {
         folders.value = undefined
+        foldersPending.value = true
         expect(hint(mountView()).exists()).toBe(false)
+    })
+
+    // Any of them may still bring a shelf, so the hint would flash and vanish.
+    it.each([
+        ['Playlists', playlistsPending],
+        ['Genres', genresPending],
+        ['Radio', stationsPending]
+    ])('is not shown while the %s request is still loading', (_, pending) => {
+        pending.value = true
+        expect(hint(mountView()).exists()).toBe(false)
+    })
+
+    // The same message as bare /library (LibraryRootView), not a blank page and
+    // not "No libraries yet" for a request that never answered.
+    it('says it could not load the libraries when that request fails', () => {
+        folders.value = undefined
+        foldersError.value = true
+        const w = mountView()
+        expect(hint(w).exists()).toBe(true)
+        expect(hint(w).find('.empty-title').text()).toBe('Could not load the libraries')
+        expect(hint(w).text()).not.toContain('No libraries yet')
+    })
+
+    // The other shelves still render, but the missing libraries are a failure,
+    // not an absence.
+    it('says it could not load the libraries above the shelves that did load', () => {
+        fillSections()
+        folders.value = undefined
+        foldersError.value = true
+        const w = mountView()
+        expect(hint(w).find('.empty-title').text()).toBe('Could not load the libraries')
+        expect(sectionTitles(w)).toEqual(['Playlists', 'Genres', 'Radio'])
     })
 })
 

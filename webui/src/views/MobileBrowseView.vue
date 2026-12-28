@@ -63,23 +63,23 @@ watch(
 // One shelf per library, in the server's (admin) order, as the sidebar lists
 // them: there is no whole-catalog root shelf. Each shows its newest albums,
 // whatever views its library offers.
-const { data: musicFolders } = useMusicFolders()
+const { data: musicFolders, isPending: foldersPending, isError: foldersError } = useMusicFolders()
 const libraryShelves = computed(() => musicFolders.value ?? [])
 
-const { data: playlists, isError: playlistsError } = usePlaylists()
+const { data: playlists, isPending: playlistsPending, isError: playlistsError } = usePlaylists()
 const playlistShelf = computed(() =>
     (playlists.value ?? [])
         .slice(0, BROWSE_SHELF_SIZE)
         .map((playlist) => ({ key: playlist.id, playlist }))
 )
 
-const { data: genres, isError: genresError } = useGenres()
+const { data: genres, isPending: genresPending, isError: genresError } = useGenres()
 // Keyed by `value`: a genre has no id (see BrowseShelf).
 const genreShelf = computed(() =>
     (genres.value ?? []).slice(0, BROWSE_SHELF_SIZE).map((genre) => ({ key: genre.value, genre }))
 )
 
-const { data: stations, isError: stationsError } = useRadioStations()
+const { data: stations, isPending: stationsPending, isError: stationsError } = useRadioStations()
 const radioShelf = computed(() =>
     (stations.value ?? []).slice(0, BROWSE_SHELF_SIZE).map((station) => ({ key: station.id, station }))
 )
@@ -100,12 +100,19 @@ const showRadio = computed(() => radioShelf.value.length > 0 || stationsError.va
 
 // With no library and none of the sections above, the page has no music shelf
 // at all, so it says why rather than looking blank — the same hint as bare
-// /library (LibraryRootView). Not before the libraries have loaded, so it does
-// not flash on the way in. The admin-only Wishlist does not count: it is a
+// /library (LibraryRootView). Only once the libraries, playlists, genres and
+// radio requests have all settled: any one still in flight may yet bring a
+// shelf, and the hint would flash and vanish. A failed libraries request is not
+// "no library": the page says so instead, with LibraryRootView's message, above
+// whatever shelves did load. The admin-only Wishlist does not count: it is a
 // list of what is missing, not something to browse.
 const showEmptyHint = computed(
     () =>
-        musicFolders.value !== undefined &&
+        !foldersError.value &&
+        !foldersPending.value &&
+        !playlistsPending.value &&
+        !genresPending.value &&
+        !stationsPending.value &&
         libraryShelves.value.length === 0 &&
         !showPlaylists.value &&
         !showGenres.value &&
@@ -201,7 +208,11 @@ const toggleAccountMenu = (event: Event): void => accountMenu.value?.toggle(even
 
         <div class="browse-body">
             <div class="browse-shelves content-col">
-                <div v-if="showEmptyHint" class="empty-state">
+                <div v-if="foldersError" class="empty-state">
+                    <i class="ms-warning" style="font-size: 3rem" aria-hidden="true"></i>
+                    <p class="empty-title">Could not load the libraries</p>
+                </div>
+                <div v-else-if="showEmptyHint" class="empty-state">
                     <i class="ms-library-music" style="font-size: 3rem" aria-hidden="true"></i>
                     <p class="empty-title">No libraries yet</p>
                     <p v-if="canManageLibraries" class="empty-hint">
