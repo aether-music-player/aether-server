@@ -3,8 +3,10 @@ package metadata_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"io"
@@ -346,6 +348,16 @@ func TestPictureCandidateInfo_ReturnsMeta(t *testing.T) {
 // on save is refused by the probe too.
 func TestPictureCandidateInfo_UndecodableIs400(t *testing.T) {
 	ca := stubCoverArt{downloadData: []byte("not an image"), downloadExt: "png"}
+	r, _ := newPictureHandler(t, t.TempDir(), ca)
+	if w, _ := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.png"); w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+}
+
+// TestPictureCandidateInfo_TooLargeIs400: a candidate above 64 MP, refused on
+// save, is refused by the probe too.
+func TestPictureCandidateInfo_TooLargeIs400(t *testing.T) {
+	ca := stubCoverArt{downloadData: tooLargePNG(t), downloadExt: "png"}
 	r, _ := newPictureHandler(t, t.TempDir(), ca)
 	if w, _ := fetchPictureCandidateInfo(t, r, "https://coverart.example/full.png"); w.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400: %s", w.Code, w.Body.String())
@@ -731,6 +743,65 @@ func TestApplyPicture_UndecodableIs400(t *testing.T) {
 			return buildPictureForm(t, sf, "folder", "Front Cover", []string{"album/01.flac"}, "garbage.png", garbage)
 		}},
 		{"download", stubCoverArt{downloadData: garbage, downloadExt: "png"}, func(t *testing.T, sf string) (*bytes.Buffer, string) {
+			return buildPictureImageURLForm(t, sf, "folder", "Front Cover", []string{"album/01.flac"}, "https://coverart.example/x.png")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			albumDir := filepath.Join(root, "album")
+			if err := os.Mkdir(albumDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r, folder := newPictureHandler(t, root, tt.ca)
+			body, ct := tt.form(t, folder.Name)
+			w := postPicture(t, r, body, ct)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+			}
+			entries, err := os.ReadDir(albumDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("files written: %v", entries)
+			}
+		})
+	}
+}
+
+// tooLargePNG is pngBytes with its IHDR rewritten to declare 10000×6401
+// (64,010,000 pixels, just over the 64 MP limit) and the chunk CRC recomputed,
+// so the header decodes and only the size check can refuse it. It fails the
+// test unless imageconv reports ErrTooLarge and not ErrUndecodable for it, so
+// a broken fixture cannot pass as undecodable input.
+func tooLargePNG(t *testing.T) []byte {
+	t.Helper()
+	// IHDR follows the 8-byte signature: length(4) "IHDR"(4) width(4)
+	// height(4) ... and the CRC over type+data at offset 29.
+	out := bytes.Clone(pngBytes)
+	binary.BigEndian.PutUint32(out[16:], 10000)
+	binary.BigEndian.PutUint32(out[20:], 6401)
+	binary.BigEndian.PutUint32(out[29:], crc32.ChecksumIEEE(out[12:29]))
+	if _, err := imageconv.ToJPEG(out); !errors.Is(err, imageconv.ErrTooLarge) || errors.Is(err, imageconv.ErrUndecodable) {
+		t.Fatalf("fixture: ToJPEG err = %v, want ErrTooLarge only", err)
+	}
+	return out
+}
+
+// A picture above 64 MP answers 400, from an upload or a download, and
+// nothing is written.
+func TestApplyPicture_TooLargeIs400(t *testing.T) {
+	big := tooLargePNG(t)
+	tests := []struct {
+		name string
+		ca   metaHandler.CoverArtClient
+		form func(t *testing.T, scanFolder string) (*bytes.Buffer, string)
+	}{
+		{"upload", nil, func(t *testing.T, sf string) (*bytes.Buffer, string) {
+			return buildPictureForm(t, sf, "folder", "Front Cover", []string{"album/01.flac"}, "big.png", big)
+		}},
+		{"download", stubCoverArt{downloadData: big, downloadExt: "png"}, func(t *testing.T, sf string) (*bytes.Buffer, string) {
 			return buildPictureImageURLForm(t, sf, "folder", "Front Cover", []string{"album/01.flac"}, "https://coverart.example/x.png")
 		}},
 	}
