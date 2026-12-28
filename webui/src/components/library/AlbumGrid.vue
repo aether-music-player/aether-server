@@ -24,6 +24,10 @@ const { total, unfilteredTotal, letters, items, isLoading, error, ensureRange } 
     { q: () => props.q, appliedQ: () => props.filterKey }
 )
 
+// The text the count was narrowed by, for "No matches": the live text in the
+// browser-filtered favorites, the applied one on the server-filtered full list.
+const narrowedBy = computed(() => (props.favoritesOnly ? props.q : props.filterKey)?.trim())
+
 function onLazyLoad(first: number, last: number): void {
     void ensureRange(first, last)
 }
@@ -45,7 +49,7 @@ function onLazyLoad(first: number, last: number): void {
         </div>
         <div v-else-if="total === 0" class="empty-state no-matches">
             <i class="ms-search-off" style="font-size: 3rem"></i>
-            <p>No matches for “{{ q?.trim() }}”</p>
+            <p>No matches for “{{ narrowedBy }}”</p>
         </div>
         <!-- Keyed on the source too: switching between all albums, favorites, a
              release-type tab or an applied filter swaps the whole dataset, so the

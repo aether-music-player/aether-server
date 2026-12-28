@@ -26,6 +26,9 @@ const { total, unfilteredTotal, letters, items, isLoading, error, ensureRange } 
     computed(() => props.releaseType),
     { q: () => props.q, appliedQ: () => props.filterKey }
 )
+// The text the count was narrowed by, for "No matches": the live text in the
+// browser-filtered favorites, the applied one on the server-filtered full list.
+const narrowedBy = computed(() => (props.favoritesOnly ? props.q : props.filterKey)?.trim())
 const { itemSize } = useListCardMetrics()
 const scroller = ref<InstanceType<typeof VirtualScroller> | null>(null)
 
@@ -55,7 +58,7 @@ function onSelectLetter(offset: number): void {
         </div>
         <div v-else-if="total === 0" class="empty-state no-matches">
             <i class="ms-search-off" style="font-size: 3rem"></i>
-            <p>No matches for “{{ q?.trim() }}”</p>
+            <p>No matches for “{{ narrowedBy }}”</p>
         </div>
         <div v-else class="list-body">
             <!-- Keyed on folder + source + release type + applied filter: each

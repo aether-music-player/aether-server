@@ -39,7 +39,9 @@ const VirtualCardGridStub = {
 
 import AlbumGrid from '@/components/library/AlbumGrid.vue'
 
-const mountGrid = (props: { folderId?: number; favoritesOnly?: boolean } = { folderId: 1 }) =>
+const mountGrid = (
+    props: { folderId?: number; favoritesOnly?: boolean; q?: string; filterKey?: string } = { folderId: 1 }
+) =>
     mount(AlbumGrid, {
         props,
         global: { stubs: { VirtualCardGrid: VirtualCardGridStub, AlbumCard: true } }
@@ -99,6 +101,16 @@ describe('AlbumGrid', () => {
         expect(mountCount).toBe(1)
         await w.setProps({ favoritesOnly: true })
         expect(mountCount).toBe(2)
+    })
+
+    // The count says what the list was narrowed by: the applied text where the
+    // server filters, the live text where the browser filters the favorites.
+    it('names the text the list was narrowed by when nothing matches', () => {
+        state.total.value = 0
+        const server = mountGrid({ folderId: 1, q: ' kidx ', filterKey: ' kid ' })
+        expect(server.find('.no-matches').text()).toContain('No matches for “kid”')
+        const favorites = mountGrid({ folderId: 1, favoritesOnly: true, q: ' kidx ', filterKey: ' kid ' })
+        expect(favorites.find('.no-matches').text()).toContain('No matches for “kidx”')
     })
 
     it('shows an error state when the index fails to load', () => {
