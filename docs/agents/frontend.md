@@ -841,11 +841,11 @@ is numeric (`\d+`), so they match no route.
 `folder.views` (the `musicFolderViews` extension) through `folderViews`
 (`lib/libraryViews.ts`), which gives a folder without `views` — a server
 without the extension — the base views (`DEFAULT_LIBRARY_VIEWS`), opening on
-Discover; `AppSidebar` reads a folder's views the same way. The path's `:mode` shows
-when offered, else the library's default (`openingView`). A mode the library
-does not offer is rewritten to the bare `/library/:folderId` path (query kept)
-once the folders are loaded — before that, nothing is rendered or fetched,
-since every view looks unoffered. The view switcher — a `SelectButton`
+Discover; `AppSidebar` reads a folder's views the same way. The path's
+`:mode` shows when offered, else the library's default (`openingView`). A mode
+the library does not offer is rewritten to the bare `/library/:folderId` path
+(query kept) once the folders are loaded — before that, nothing is rendered
+or fetched, since every view looks unoffered. The view switcher — a `SelectButton`
 (`.library-view-switch`, the header's `as-button-group` look, first in
 `#actions` before the filters) — renders wherever more than one view is
 offered and the sidebar is not already switching them: always on the mobile
