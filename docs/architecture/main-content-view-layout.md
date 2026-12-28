@@ -96,7 +96,9 @@ if a view needs more.
   title and `#actions` (`.scaffold-filter`: grows up to `24rem`, wraps below at `10rem`). On the
   phone tier a search icon (`.scaffold-filter-toggle`, first in `#actions`) opens it on a row of
   its own under the title and actions, focused; the icon turns into a close button. It starts
-  open while `filterActive`, and closing it — the icon, or Escape on an empty field (a field with
+  open while `filterActive`, opens when that turns on, and closes when it turns off from outside
+  the field (a back step, a link — not while the field has focus, where it means the text was
+  erased) or when the host drops the slot (a view without the field). Closing it — the icon, or Escape on an empty field (a field with
   text clears it on Escape first) — emits `filter-close`, on which the host drops `?q=`: a hidden
   filter would only confuse. Offer it only on a list that arrives whole (the browser filters it);
   not on a paged or ranked list, nor on detail views.

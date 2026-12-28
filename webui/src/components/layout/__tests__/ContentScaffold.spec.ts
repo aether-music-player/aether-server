@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { computed, ref } from 'vue'
+import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import PrimeVue from 'primevue/config'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
 
@@ -248,6 +248,67 @@ describe('filter slot', () => {
             await w.find('.filter-probe').trigger('keydown', { key: 'Escape' })
             expect(w.find('.filter-probe').exists()).toBe(false)
             expect(w.emitted('filter-close')).toHaveLength(1)
+            w.unmount()
+        })
+
+        // A host whose filter comes and goes (Library: Artists shows it, Albums
+        // without favorites does not), with its applied state.
+        const mountHost = (initial: { show: boolean; active: boolean }) => {
+            const show = ref(initial.show)
+            const active = ref(initial.active)
+            const Host = defineComponent({
+                setup: () => () =>
+                    h(
+                        ContentScaffold,
+                        { title: 'Library', filterActive: active.value },
+                        show.value ? { filter: () => h('input', { class: 'filter-probe' }) } : {}
+                    )
+            })
+            const w = mount(Host, { global: { plugins: [PrimeVue] }, attachTo: document.body })
+            return { w, show, active }
+        }
+
+        // ?q= cleared by something other than the field (a back/forward step, a
+        // link): the field closes rather than staying open and empty.
+        it('closes when the filter stops applying from outside', async () => {
+            const { w, active } = mountHost({ show: true, active: true })
+            expect(w.find('.filter-probe').exists()).toBe(true)
+            active.value = false
+            await nextTick()
+            await nextTick()
+            expect(w.find('.filter-probe').exists()).toBe(false)
+            expect(w.find('.scaffold-filter-toggle').attributes('aria-expanded')).toBe('false')
+            w.unmount()
+        })
+
+        // Someone erasing the text in the field also stops the filter, but the
+        // field they are typing in stays.
+        it('stays open while its field has focus when the filter stops applying', async () => {
+            const { w, active } = mountHost({ show: true, active: true })
+            ;(w.find('.filter-probe').element as HTMLInputElement).focus()
+            active.value = false
+            await nextTick()
+            await nextTick()
+            expect(w.find('.filter-probe').exists()).toBe(true)
+            w.unmount()
+        })
+
+        // Library reuses the scaffold across its views: the filter leaving with
+        // a view (Albums without favorites) must not leave it open for the next.
+        it('closes when the host drops the filter slot', async () => {
+            const { w, show, active } = mountHost({ show: true, active: false })
+            await w.find('.scaffold-filter-toggle').trigger('click')
+            expect(w.find('.filter-probe').exists()).toBe(true)
+            ;(document.activeElement as HTMLElement | null)?.blur()
+            show.value = false
+            await nextTick()
+            expect(w.find('.scaffold-filter-toggle').exists()).toBe(false)
+            show.value = true
+            active.value = false
+            await nextTick()
+            await nextTick()
+            expect(w.find('.filter-probe').exists()).toBe(false)
+            expect(w.find('.scaffold-filter-toggle').attributes('aria-expanded')).toBe('false')
             w.unmount()
         })
     })

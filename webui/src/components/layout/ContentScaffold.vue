@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useSlots, watch } from 'vue'
+import { computed, nextTick, onBeforeUpdate, ref, useSlots, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Button from 'primevue/button'
 import Popover from 'primevue/popover'
@@ -59,16 +59,28 @@ const toggleOverflow = (event: Event) => overflowRef.value?.toggle(event)
 // hides behind a search icon and opens on a row of its own below the header's
 // first row — already open while a filter is applied. Closing it clears the
 // filter (the host does, on filter-close): a hidden filter would only confuse.
-const hasFilter = computed(() => !!slots.filter)
+// A function, not a computed: slots are not reactive, so a computed would keep
+// its first answer while a host adds or drops the slot.
+const hasFilter = (): boolean => !!slots.filter
 const filterCollapses = computed(() => tier.value === 'phone')
 const filterOpen = ref(!!props.filterActive)
+const filterRow = ref<HTMLElement | null>(null)
+// It also follows a filter applied or cleared from outside the field (a link,
+// a back/forward step): open while one applies, closed once none does — unless
+// the field has focus, where the filter stopping means its text was erased.
 watch(
     () => props.filterActive,
     (on) => {
         if (on) filterOpen.value = true
+        else if (!filterRow.value?.contains(document.activeElement)) filterOpen.value = false
     }
 )
-const filterRow = ref<HTMLElement | null>(null)
+// A host that drops the slot (Library leaving Artists for Albums) takes the
+// open field with it, so the slot coming back finds it closed. Slots are not
+// reactive, hence the check before each render rather than a watcher.
+onBeforeUpdate(() => {
+    if (!slots.filter) filterOpen.value = false
+})
 
 function closeFilter(): void {
     filterOpen.value = false
@@ -120,7 +132,7 @@ function onFilterEscape(): void {
                     <span v-if="summary" class="scaffold-summary">{{ summary }}</span>
                 </div>
                 <div
-                    v-if="hasFilter && !filterCollapses"
+                    v-if="hasFilter() && !filterCollapses"
                     class="scaffold-filter"
                     @keydown.esc="onFilterEscape"
                 >
@@ -128,7 +140,7 @@ function onFilterEscape(): void {
                 </div>
                 <div class="scaffold-actions">
                     <Button
-                        v-if="hasFilter && filterCollapses"
+                        v-if="hasFilter() && filterCollapses"
                         class="scaffold-filter-toggle"
                         :icon="filterOpen ? 'ms-close' : 'ms-search'"
                         text
@@ -158,7 +170,7 @@ function onFilterEscape(): void {
                     </template>
                 </div>
                 <div
-                    v-if="hasFilter && filterCollapses && filterOpen"
+                    v-if="hasFilter() && filterCollapses && filterOpen"
                     ref="filterRow"
                     class="scaffold-filter scaffold-filter--row"
                     @keydown.esc="onFilterEscape"
