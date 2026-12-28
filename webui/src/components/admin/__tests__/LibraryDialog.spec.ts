@@ -210,9 +210,19 @@ describe('LibraryDialog views', () => {
         expect(checkbox(w, 'library-view-discover').props('disabled')).toBe(false)
     })
 
-    // Hiding the artists from the main Artists page is its own setting: it
-    // neither needs nor touches the Artists view.
-    it("round-trips the main Artists page setting independently of the views", async () => {
+    // D6: there is no main Artists page in the SPA any more; the setting only
+    // shapes getArtists without a musicFolderId, which other apps call.
+    it('labels the artist-index setting by what other apps see', async () => {
+        const w = mountDialog(baseLibrary)
+        await flushPromises()
+        const label = w.find('.check-option label[for="library-hide-artists"]')
+        expect(label.text()).toBe('Hide from the artist index other apps see (browsing without a library)')
+        expect(w.text()).not.toContain('Main Artists page')
+    })
+
+    // Hiding the artists from the artist index is its own setting: it neither
+    // needs nor touches the Artists view.
+    it("round-trips the artist-index setting independently of the views", async () => {
         const w = mountDialog({
             ...baseLibrary,
             views: ['albums'],

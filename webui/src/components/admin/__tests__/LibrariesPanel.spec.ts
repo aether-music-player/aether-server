@@ -25,13 +25,38 @@ const libraries = vi.hoisted(() => {
 // stale error when the dialog opens).
 const mutations = vi.hoisted(() => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return { create: null as any, update: null as any }
+    return { create: null as any, update: null as any, reorder: null as any }
+})
+
+// Sortable is mocked: jsdom has no drag events, so a test drives the options'
+// onEnd directly, the way SortableJS calls it after it moved a row in the DOM.
+type SortableOpts = { handle: string; onEnd: (evt: Record<string, unknown>) => void }
+const sortable = vi.hoisted(() => ({
+    create: vi.fn(),
+    destroy: vi.fn()
+}))
+vi.mock('sortablejs', () => ({
+    default: {
+        create: (...args: unknown[]) => {
+            sortable.create(...args)
+            return { destroy: sortable.destroy }
+        }
+    }
+}))
+
+// The tier decides whether the drag-handle column shows (not on phones).
+const viewport = vi.hoisted(() => ({ tier: null as unknown as { value: string } }))
+vi.mock('@/composables/useViewport', async () => {
+    const { ref: vueRef } = await import('vue')
+    viewport.tier = vueRef('desktop')
+    return { useViewport: () => ({ tier: viewport.tier }) }
 })
 
 vi.mock('@/composables/useLibraries', async () => {
     const { ref: vueRef } = await import('vue')
     mutations.create = { mutate: vi.fn(), isPending: vueRef(false), error: vueRef(null), reset: vi.fn() }
     mutations.update = { mutate: vi.fn(), isPending: vueRef(false), error: vueRef(null), reset: vi.fn() }
+    mutations.reorder = { mutate: vi.fn(), isPending: vueRef(false), error: vueRef(null), reset: vi.fn() }
     return {
         useLibraries: () => ({
             data: vueRef(libraries.current),
@@ -40,7 +65,8 @@ vi.mock('@/composables/useLibraries', async () => {
         }),
         useCreateLibrary: () => mutations.create,
         useUpdateLibrary: () => mutations.update,
-        useDeleteLibrary: () => ({ mutate: vi.fn(), isPending: vueRef(false), error: vueRef(null), reset: vi.fn() })
+        useDeleteLibrary: () => ({ mutate: vi.fn(), isPending: vueRef(false), error: vueRef(null), reset: vi.fn() }),
+        useReorderLibraries: () => mutations.reorder
     }
 })
 
@@ -85,6 +111,10 @@ beforeEach(() => {
     mutations.create.reset.mockClear()
     mutations.update.reset.mockClear()
     confirmRequire.mockClear()
+    mutations.reorder.mutate.mockClear()
+    sortable.create.mockClear()
+    sortable.destroy.mockClear()
+    viewport.tier.value = 'desktop'
     libraries.isError = false
 })
 
@@ -267,5 +297,113 @@ describe('LibrariesPanel load error', () => {
         const w = mountPanel(undefined, true)
         await flushPromises()
         expect(w.findAll('button').some((b) => b.text().includes('Add library'))).toBe(true)
+    })
+})
+
+// D18: the order is the admin's. A drag handle (not on phones) and Move up /
+// Move down buttons (everywhere) all save the new order through
+// useReorderLibraries, which updates the list at once and rolls back on error.
+describe('LibrariesPanel ordering', () => {
+    const three = () => [
+        library({ id: 1, name: 'Main' }),
+        library({ id: 2, name: 'Jazz' }),
+        library({ id: 3, name: 'Rock' })
+    ]
+    const button = (w: ReturnType<typeof mountPanel>, label: string) =>
+        w.findAll('button').find((b) => b.attributes('aria-label') === label)!
+    const rowNames = (w: ReturnType<typeof mountPanel>) =>
+        w.findAll('tbody tr').map((tr) => tr.find('.library-name').text())
+    const sortableOpts = () => sortable.create.mock.calls[0][1] as SortableOpts
+
+    it('moves a library down by sending the swapped id list', async () => {
+        const w = mountPanel(three())
+        await flushPromises()
+        await button(w, 'Move library Main down').trigger('click')
+        expect(mutations.reorder.mutate).toHaveBeenCalledWith([2, 1, 3])
+    })
+
+    it('moves a library up by sending the swapped id list', async () => {
+        const w = mountPanel(three())
+        await flushPromises()
+        await button(w, 'Move library Rock up').trigger('click')
+        expect(mutations.reorder.mutate).toHaveBeenCalledWith([1, 3, 2])
+    })
+
+    it('disables Move up on the first library and Move down on the last', async () => {
+        const w = mountPanel(three())
+        await flushPromises()
+        expect(button(w, 'Move library Main up').attributes('disabled')).toBeDefined()
+        expect(button(w, 'Move library Main down').attributes('disabled')).toBeUndefined()
+        expect(button(w, 'Move library Rock down').attributes('disabled')).toBeDefined()
+        expect(button(w, 'Move library Rock up').attributes('disabled')).toBeUndefined()
+    })
+
+    it('puts Move up and Move down before Edit and Delete', async () => {
+        const w = mountPanel([library({ id: 1, name: 'Main' })])
+        await flushPromises()
+        const labels = w.findAll('tbody tr button').map((b) => b.attributes('aria-label'))
+        expect(labels).toEqual([
+            'Move library Main up',
+            'Move library Main down',
+            'Edit library Main',
+            'Delete library Main'
+        ])
+    })
+
+    it('makes the table body sortable by its drag handle', async () => {
+        mountPanel(three())
+        await flushPromises()
+        expect(sortable.create).toHaveBeenCalledTimes(1)
+        expect((sortable.create.mock.calls[0][0] as HTMLElement).tagName).toBe('TBODY')
+        expect(sortableOpts().handle).toBe('.drag-handle')
+    })
+
+    it('sends the dropped order and reverts the DOM move so the list stays data-driven', async () => {
+        const w = mountPanel(three())
+        await flushPromises()
+        // What SortableJS leaves behind after dragging Main below Rock.
+        const tbody = w.find('tbody').element
+        const first = tbody.children[0]
+        tbody.appendChild(first)
+        sortableOpts().onEnd({ item: first, from: tbody, oldIndex: 0, newIndex: 2 })
+        expect(mutations.reorder.mutate).toHaveBeenCalledWith([2, 3, 1])
+        // The cache, not Sortable, moves the rows: until it does (or after a
+        // rollback) they read in the data's order.
+        expect(rowNames(w)).toEqual(['Main', 'Jazz', 'Rock'])
+    })
+
+    it('reverts a drag upwards too', async () => {
+        const w = mountPanel(three())
+        await flushPromises()
+        // What SortableJS leaves behind after dragging Rock above Main.
+        const tbody = w.find('tbody').element
+        const last = tbody.children[2]
+        tbody.insertBefore(last, tbody.children[0])
+        sortableOpts().onEnd({ item: last, from: tbody, oldIndex: 2, newIndex: 0 })
+        expect(mutations.reorder.mutate).toHaveBeenCalledWith([3, 1, 2])
+        expect(rowNames(w)).toEqual(['Main', 'Jazz', 'Rock'])
+    })
+
+    it('sends nothing when a row is dropped where it was', async () => {
+        const w = mountPanel(three())
+        await flushPromises()
+        const tbody = w.find('tbody').element
+        sortableOpts().onEnd({ item: tbody.children[1], from: tbody, oldIndex: 1, newIndex: 1 })
+        expect(mutations.reorder.mutate).not.toHaveBeenCalled()
+    })
+
+    it('shows the drag handle on desktop', async () => {
+        const w = mountPanel(three())
+        await flushPromises()
+        expect(w.findAll('.drag-handle')).toHaveLength(3)
+    })
+
+    it('hides the drag handle on phones but keeps Move up and Move down', async () => {
+        viewport.tier.value = 'phone'
+        const w = mountPanel(three())
+        await flushPromises()
+        expect(w.findAll('.drag-handle')).toHaveLength(0)
+        expect(button(w, 'Move library Main down').exists()).toBe(true)
+        expect(button(w, 'Move library Rock up').exists()).toBe(true)
     })
 })
