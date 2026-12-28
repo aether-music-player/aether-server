@@ -8,8 +8,10 @@ import { ALBUM_PAGE_SIZE } from '@/composables/useAlbumTable'
 import { useAlbumSource } from '@/composables/useLibrarySource'
 import { useListCardMetrics } from '@/composables/useListCardMetrics'
 
-// q / filterKey: the header filter text, live and applied (see ArtistGrid). It
-// narrows the favorites only: the full album list is paged.
+// q / filterKey: the header filter text, live and applied (see ArtistGrid). The
+// live text narrows the favorites in the browser; the applied one narrows the
+// paged full list on the server (useAlbumSource's appliedQ). The host passes an
+// empty filterKey where the server cannot filter.
 const props = defineProps<{
     folderId?: number
     favoritesOnly?: boolean
@@ -22,7 +24,7 @@ const { total, unfilteredTotal, letters, items, isLoading, error, ensureRange } 
     toRef(props, 'folderId'),
     computed(() => props.favoritesOnly === true),
     computed(() => props.releaseType),
-    { q: () => props.q }
+    { q: () => props.q, appliedQ: () => props.filterKey }
 )
 const { itemSize } = useListCardMetrics()
 const scroller = ref<InstanceType<typeof VirtualScroller> | null>(null)

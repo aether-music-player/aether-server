@@ -16,6 +16,7 @@ import DiscoveryFeed from '@/components/library/DiscoveryFeed.vue'
 import { useCatalogView, useMusicFolders, useReleaseTypes } from '@/composables/useSubsonicQueries'
 import { useAlbumSource, useArtistSource, useGroupingSource } from '@/composables/useLibrarySource'
 import { countSummary, useQueryText } from '@/composables/useListFilter'
+import { useOpenSubsonicExtensions } from '@/composables/useOpenSubsonicExtensions'
 import { useDiscoveryFeed } from '@/composables/useDiscovery'
 import { useViewport } from '@/composables/useViewport'
 import { useUiStore } from '@/store/uiStore'
@@ -159,10 +160,10 @@ const favoritesOnly = computed<boolean>({
         const query = { ...route.query }
         if (v) query.favorites = '1'
         else delete query.favorites
-        // Albums without favorites hide the filter field (the paged list is not
-        // filtered in the browser), so the filter goes with it: a ?q= nobody
-        // can see would only confuse.
-        if (!v && viewMode.value === 'albums') {
+        // Without albumTextFilter, Albums without favorites hide the filter
+        // field (only the server could filter the paged list), so the filter
+        // goes with it: a ?q= nobody can see would only confuse.
+        if (!v && viewMode.value === 'albums' && !albumsServerFilter.value) {
             delete query.q
             discardFilter()
         }
@@ -170,8 +171,15 @@ const favoritesOnly = computed<boolean>({
     }
 })
 
-// The header filter bar, on the views whose list arrives whole: Artists,
-// Groupings, and the favorites of Albums (Artists' favorites are covered by
+// The paged full album list can be narrowed only by the server, through the
+// albumTextFilter extension; a server without it (an older Aether, another
+// OpenSubsonic server) gets no field there.
+const { has: hasExtension, isLoading: extensionsLoading } = useOpenSubsonicExtensions()
+const albumsServerFilter = computed(() => hasExtension('albumTextFilter'))
+
+// The header filter bar: on Artists, Groupings and the favorites of Albums,
+// whose lists arrive whole and are narrowed in the browser, and on the full
+// Albums list where the server narrows it (Artists' favorites are covered by
 // Artists). Its text lives in ?q=; a view switch drops it with the rest of the
 // query (viewPath), as each view lists a different type of item.
 const {
@@ -185,21 +193,26 @@ const showsFilter = computed(
         viewKnown.value &&
         (viewMode.value === 'artists' ||
             viewMode.value === 'groupings' ||
-            (viewMode.value === 'albums' && favoritesOnly.value))
+            (viewMode.value === 'albums' && (favoritesOnly.value || albumsServerFilter.value)))
 )
-// The live text (every keystroke) narrows the lists; the applied one (?q=,
-// once typing pauses) keys the grids so they start at the top once per pause.
-// A stale ?q= on a view without the field narrows nothing.
+// The live text (every keystroke) narrows the lists in the browser; the applied
+// one (?q=, once typing pauses) keys the grids so they start at the top once per
+// pause, and is what the server narrows the full album list by, so typing costs
+// one request per pause. A stale ?q= on a view without the field narrows
+// nothing.
 const filterText = computed(() => (showsFilter.value ? filterModel.value : ''))
 const filterKey = computed(() => (showsFilter.value ? filterApplied.value : ''))
-// Albums shows the field only with favorites on, so a ?q= reaching it with them
-// off (a link, a back step) would sit hidden until favorites turned on and then
-// apply at once. It is dropped instead, as turning favorites off does. Albums
-// only: elsewhere a view switch already drops ?q=, and the root does not know
-// whether it offers Groupings before its catalog descriptor arrives.
+// Without albumTextFilter, Albums shows the field only with favorites on, so a
+// ?q= reaching it with them off (a link, a back step) would sit hidden until
+// favorites turned on and then apply at once. It is dropped instead, as turning
+// favorites off does — once the extension list has answered, so a reload does
+// not lose it to a server that turns out to filter. Albums only: elsewhere a view
+// switch already drops ?q=, and the root does not know whether it offers
+// Groupings before its catalog descriptor arrives.
 const hiddenAlbumsQuery = computed(
     () =>
         viewKnown.value &&
+        !extensionsLoading.value &&
         viewMode.value === 'albums' &&
         !showsFilter.value &&
         typeof route.query.q === 'string'
@@ -217,6 +230,7 @@ watch(
 )
 const filterPlaceholder = computed(() => {
     if (favoritesOnly.value) return 'Filter favorites'
+    if (viewMode.value === 'albums') return 'Filter albums'
     return viewMode.value === 'groupings' ? 'Filter collections' : 'Filter artists'
 })
 
@@ -280,6 +294,7 @@ const releaseTypeOptions = computed(() => {
 // so the count never costs a request the body isn't already making.
 const albumSource = useAlbumSource(folderId, favoritesOnly, releaseTypeParam, {
     q: filterText,
+    appliedQ: filterKey,
     enabled: showingAlbums
 })
 const artistSource = useArtistSource(folderId, favoritesOnly, {

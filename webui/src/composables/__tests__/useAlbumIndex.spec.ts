@@ -33,6 +33,25 @@ describe('useAlbumIndex', () => {
         expect(c.api!.letters.value[0].name).toBe('A')
     })
 
+    it('asks for the letters of the albums matching the filter text', async () => {
+        getAlbumIndex.mockResolvedValue({ total: 1, index: [{ name: 'H', offset: 0, count: 1 }] })
+        const q = ref<string | undefined>(undefined)
+        const captured: { api?: ReturnType<typeof useAlbumIndex> } = {}
+        const Host = defineComponent({
+            setup() {
+                captured.api = useAlbumIndex(ref<number | undefined>(1), undefined, 'EP', q)
+                return () => h('div')
+            }
+        })
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        mount(Host, { global: { plugins: [[VueQueryPlugin, { queryClient }]] } })
+        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenLastCalledWith(1, 'EP', undefined))
+
+        q.value = 'bjo'
+        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenLastCalledWith(1, 'EP', 'bjo'))
+        expect(queryClient.getQueryData(['subsonic', 'albumIndex', 1, 'EP', 'bjo'])).toBeTruthy()
+    })
+
     it('does not fetch when disabled', async () => {
         getAlbumIndex.mockResolvedValue({ total: 3, index: [] })
         const c = withComposable(ref(false))

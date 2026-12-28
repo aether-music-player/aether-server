@@ -1,5 +1,6 @@
 import { computed, toValue } from 'vue'
 import type { Ref, ComputedRef, MaybeRefOrGetter } from 'vue'
+import { useAlbumIndex } from '@/composables/useAlbumIndex'
 import { useAlbumTable } from '@/composables/useAlbumTable'
 import { useArtistTable } from '@/composables/useArtistTable'
 import { useGroupingTable } from '@/composables/useGroupingTable'
@@ -19,13 +20,28 @@ export const GROUPING_MATCH_FIELDS: MatchFields<Grouping> = (g) => [g.name]
 
 /**
  * The options every library source takes:
- * - `q`: the header filter text; narrows the list in the browser.
+ * - `q`: the header filter text, live (every keystroke); narrows the list in
+ *   the browser.
+ * - `appliedQ`: the same text as applied to `?q=` (once typing pauses). Only the
+ *   paged album list reads it: the server narrows that list (albumTextFilter),
+ *   and a request per pause rather than per keystroke is enough. Pass it only
+ *   when the server advertises the extension.
  * - `enabled`: whether to fetch at all (default: yes). The header reads the same
  *   source as the body for its "N of M" summary, gated on its view being shown.
  */
 export interface LibrarySourceOptions {
     q?: MaybeRefOrGetter<string | undefined>
+    appliedQ?: MaybeRefOrGetter<string | undefined>
     enabled?: MaybeRefOrGetter<boolean>
+}
+
+/**
+ * The filter text as sent to the server: runs of whitespace collapsed and the
+ * ends trimmed, as the browser's fold does (`lib/textFilter`), so the two modes
+ * read a text alike; undefined when nothing is left, which is no filter.
+ */
+function serverQueryText(text: string | undefined): string | undefined {
+    return (text ?? '').replace(/\s+/g, ' ').trim() || undefined
 }
 
 /**
@@ -42,10 +58,12 @@ export interface LibrarySourceOptions {
  * favorites arrive whole (getStarred2 is unpaginated), so it becomes a no-op and
  * the hosts' lazy-load hooks harmlessly call it.
  *
- * The filter text narrows only the favorites, which arrive whole: the full album
- * list is paged, and only the server could filter it. `total` is the count shown
- * (after the filter), `unfilteredTotal` the count before it, and `filtering`
- * whether the filter narrows anything.
+ * The favorites, which arrive whole, are narrowed in the browser by the live
+ * `q`. The full album list is paged, so the server narrows it, by `appliedQ`;
+ * its unfiltered size comes from a second index without the text — the entry
+ * the unfiltered view reads too. `total` is the count shown (after the filter),
+ * `unfilteredTotal` the count before it, and `filtering` whether the filter
+ * narrows anything.
  */
 export function useAlbumSource(
     folderId: Ref<number | undefined> | ComputedRef<number | undefined>,
@@ -54,9 +72,18 @@ export function useAlbumSource(
     options?: LibrarySourceOptions
 ) {
     const enabled = computed(() => toValue(options?.enabled) ?? true)
+    const tableEnabled = computed(() => enabled.value && !favoritesOnly.value)
+    const serverQ = computed(() => serverQueryText(toValue(options?.appliedQ)))
+    const serverFiltering = computed(() => !favoritesOnly.value && serverQ.value !== undefined)
     const table = useAlbumTable(
         folderId,
-        { enabled: computed(() => enabled.value && !favoritesOnly.value) },
+        { enabled: tableEnabled },
+        releaseType,
+        () => (favoritesOnly.value ? undefined : serverQ.value)
+    )
+    const unfiltered = useAlbumIndex(
+        folderId,
+        { enabled: computed(() => tableEnabled.value && serverFiltering.value) },
         releaseType
     )
     const starred = useStarredAlbums(folderId, {
@@ -74,20 +101,31 @@ export function useAlbumSource(
             if (!favoritesOnly.value) return table.total.value
             return filtered.active.value ? filtered.total.value : starred.total.value
         }),
-        unfilteredTotal: computed(() =>
-            favoritesOnly.value ? starred.total.value : table.total.value
+        unfilteredTotal: computed(() => {
+            if (favoritesOnly.value) return starred.total.value
+            return serverFiltering.value ? unfiltered.total.value : table.total.value
+        }),
+        filtering: computed(() =>
+            favoritesOnly.value ? filtered.active.value : serverFiltering.value
         ),
-        filtering: computed(() => favoritesOnly.value && filtered.active.value),
         letters: computed<AlbumLetter[]>(() =>
             favoritesOnly.value ? filtered.letters.value : table.letters.value
         ),
         items: computed<(Album | undefined)[]>(() =>
             favoritesOnly.value ? filtered.items.value : table.items.value
         ),
-        isLoading: computed(() =>
-            favoritesOnly.value ? starred.isLoading.value : table.isLoading.value
-        ),
-        error: computed(() => (favoritesOnly.value ? starred.error.value : table.error.value)),
+        // Filtering, the body tells "no albums" from "no matches" by the
+        // unfiltered count, so it waits for that index too.
+        isLoading: computed(() => {
+            if (favoritesOnly.value) return starred.isLoading.value
+            return (
+                table.isLoading.value || (serverFiltering.value && unfiltered.isLoading.value)
+            )
+        }),
+        error: computed(() => {
+            if (favoritesOnly.value) return starred.error.value
+            return table.error.value ?? (serverFiltering.value ? unfiltered.error.value : null)
+        }),
         ensureRange: async (first: number, last: number): Promise<void> => {
             if (favoritesOnly.value) return
             await table.ensureRange(first, last)

@@ -71,15 +71,50 @@ vi.mock('@/composables/useViewport', () => ({
 }))
 // The header reads the same sources as the bodies (useLibrarySource), which sit
 // on these table/starred composables: their lists are what the filter narrows.
-vi.mock('@/composables/useAlbumTable', () => ({
-    ALBUM_PAGE_SIZE: 100,
-    useAlbumTable: () => ({
+// The full album list: 1240 albums, or `filteredAlbumTotal` while the server
+// narrows it by a text (albumTextFilter). `albumTableTexts` records every text
+// the table was asked for, as it changed.
+const filteredAlbumTotal = ref(7)
+const albumTableTexts: (string | undefined)[] = []
+vi.mock('@/composables/useAlbumTable', async () => {
+    const { watch } = await import('vue')
+    return {
+        ALBUM_PAGE_SIZE: 100,
+        useAlbumTable: (
+            _folder: unknown,
+            _options: unknown,
+            _releaseType: unknown,
+            q?: MaybeRefOrGetter<string | undefined>
+        ) => {
+            watch(() => toValue(q), (text) => albumTableTexts.push(text), { immediate: true })
+            return {
+                total: computed(() => (toValue(q) ? filteredAlbumTotal.value : 1240)),
+                letters: ref([]),
+                items: ref([]),
+                isLoading: ref(false),
+                error: ref(null),
+                ensureRange: vi.fn()
+            }
+        }
+    }
+})
+// The index without the text, for the "of M" while the server filters.
+vi.mock('@/composables/useAlbumIndex', () => ({
+    useAlbumIndex: () => ({
         total: ref(1240),
         letters: ref([]),
-        items: ref([]),
         isLoading: ref(false),
-        error: ref(null),
-        ensureRange: vi.fn()
+        error: ref(null)
+    })
+}))
+// The extensions the server advertises; none by default, as an older server.
+const extensionsRef = ref<string[]>([])
+const extensionsLoadingRef = ref(false)
+vi.mock('@/composables/useOpenSubsonicExtensions', () => ({
+    useOpenSubsonicExtensions: () => ({
+        has: (name: string) => extensionsRef.value.includes(name),
+        isLoading: extensionsLoadingRef,
+        isError: ref(false)
     })
 }))
 type Named = { id: string; name: string; artist?: string }
@@ -243,6 +278,10 @@ beforeEach(() => {
     artistTotal.value = 87
     groupingItems.value = []
     groupingTotal.value = 12
+    filteredAlbumTotal.value = 7
+    albumTableTexts.length = 0
+    extensionsRef.value = []
+    extensionsLoadingRef.value = false
 })
 
 describe('LibraryView', () => {
@@ -768,7 +807,8 @@ describe('LibraryView filter bar', () => {
         ['groupings', {}, true],
         ['artists', { favorites: '1' }, true],
         ['albums', { favorites: '1' }, true],
-        // The full album list is paged: only the server could filter it.
+        // The full album list is paged: only the server could filter it, and
+        // these tests' server does not advertise albumTextFilter.
         ['albums', {}, false],
         // A ranked feed has no total, and a miss could just be unloaded.
         ['discover', {}, false]
@@ -864,8 +904,8 @@ describe('LibraryView filter bar', () => {
         expect(w.find('.scaffold-summary').text()).toBe('1 of 2 favorites')
     })
 
-    // Until the server can filter the paged list, a ?q= the field does not
-    // show would narrow nothing visible and only confuse.
+    // Against a server without albumTextFilter (these tests' default), a ?q= the
+    // field does not show would narrow nothing visible and only confuse.
     it('turning favorites off on Albums drops ?q=', async () => {
         route.params = { folderId: '1', mode: 'albums' }
         route.query = { favorites: '1', q: 'kid' }
@@ -903,6 +943,76 @@ describe('LibraryView filter bar', () => {
     it('keeps the ?q= of Albums with favorites', () => {
         route.params = { folderId: '1', mode: 'albums' }
         route.query = { favorites: '1', q: 'kid' }
+        mountView()
+        expect(replace).not.toHaveBeenCalled()
+    })
+})
+
+// A server advertising albumTextFilter narrows the paged full album list itself,
+// so Albums shows the field with favorites off too.
+describe('LibraryView albums text filter (albumTextFilter)', () => {
+    const field = (w: ReturnType<typeof mountView>) => w.find('.scaffold-filter input')
+
+    beforeEach(() => {
+        extensionsRef.value = ['albumTextFilter']
+        route.params = { folderId: '1', mode: 'albums' }
+    })
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('shows the field on Albums without favorites', () => {
+        const w = mountView()
+        expect(field(w).exists()).toBe(true)
+        expect(field(w).attributes('placeholder')).toBe('Filter albums')
+        expect(w.find('.scaffold-summary').text()).toBe('1240 albums')
+    })
+
+    it('reads ?q= on load, has the server narrow the list and summarises "N of M albums"', () => {
+        route.query = { q: 'bj' }
+        const w = mountView()
+        expect((field(w).element as HTMLInputElement).value).toBe('bj')
+        expect(w.findComponent(AlbumGridStub).props('filterKey')).toBe('bj')
+        expect(albumTableTexts).toContain('bj')
+        expect(w.find('.scaffold-summary').text()).toBe('7 of 1240 albums')
+        expect(replace).not.toHaveBeenCalled()
+    })
+
+    it('fetches by the applied text, not on each keystroke', async () => {
+        vi.useFakeTimers()
+        const w = mountView()
+        await field(w).setValue('k')
+        await field(w).setValue('ki')
+        await field(w).setValue('kid')
+        expect(albumTableTexts.filter((t) => t)).toEqual([])
+        expect(w.find('.scaffold-summary').text()).toBe('1240 albums')
+        expect(replace).not.toHaveBeenCalled()
+
+        vi.advanceTimersByTime(150)
+        expect(replace).toHaveBeenCalledTimes(1)
+        expect(replace).toHaveBeenCalledWith({ query: { q: 'kid' } })
+    })
+
+    it('narrows within the release type', () => {
+        route.query = { releaseType: 'EP', q: 'bj' }
+        const w = mountView()
+        expect(w.findComponent(AlbumGridStub).props('releaseType')).toBe('EP')
+        expect(w.findComponent(AlbumGridStub).props('filterKey')).toBe('bj')
+        expect(replace).not.toHaveBeenCalled()
+    })
+
+    it('keeps ?q= when favorites turn off', async () => {
+        route.query = { favorites: '1', q: 'kid' }
+        const w = mountView()
+        await favoritesToggle(w).trigger('click')
+        expect(replace).toHaveBeenCalledWith({ query: { q: 'kid' } })
+    })
+
+    it('keeps a ?q= on Albums while the extension list is still loading', () => {
+        extensionsRef.value = []
+        extensionsLoadingRef.value = true
+        route.query = { q: 'kid' }
         mountView()
         expect(replace).not.toHaveBeenCalled()
     })

@@ -24,7 +24,7 @@ import { useAlbumSource, useArtistSource, useGroupingSource } from '@/composable
 function withSources(
     favoritesOnly = ref(false),
     folderId = ref<number | undefined>(1),
-    options: { q?: Ref<string>; enabled?: Ref<boolean> } = {}
+    options: { q?: Ref<string>; appliedQ?: Ref<string>; enabled?: Ref<boolean> } = {}
 ) {
     const captured: {
         albums?: ReturnType<typeof useAlbumSource>
@@ -209,11 +209,69 @@ describe('useAlbumSource filter text', () => {
         expect(c.albums!.items.value.map((a) => a!.id)).toEqual(['a2'])
     })
 
-    it('leaves the paged full list alone', async () => {
+    it('leaves the paged full list alone in the browser', async () => {
         const c = withSources(ref(false), ref(1), { q: ref('zzz') })
         await vi.waitFor(() => expect(c.albums!.total.value).toBe(2))
         expect(c.albums!.filtering.value).toBe(false)
         expect(c.albums!.unfilteredTotal.value).toBe(2)
+    })
+
+    it('narrows the favorites by the live text, not the applied one', async () => {
+        const c = withSources(ref(true), ref(1), { q: ref('kid'), appliedQ: ref('') })
+        await vi.waitFor(() => expect(c.albums!.unfilteredTotal.value).toBe(2))
+        expect(c.albums!.items.value.map((a) => a!.id)).toEqual(['a2'])
+        expect(getAlbumIndex).not.toHaveBeenCalled()
+    })
+})
+
+// albumTextFilter: the paged list is narrowed by the server, following the
+// applied (debounced) text; M comes from the index without the text.
+describe('useAlbumSource server filter text', () => {
+    beforeEach(() => {
+        getAlbumIndex.mockImplementation((_f: number, _rt: string, q?: string) =>
+            Promise.resolve(
+                q
+                    ? { total: 1, index: [{ name: 'H', offset: 0, count: 1 }] }
+                    : { total: 40, index: [{ name: 'A', offset: 0, count: 40 }] }
+            )
+        )
+    })
+
+    it('sends the applied text and counts N of M', async () => {
+        const appliedQ = ref('bjo')
+        const c = withSources(ref(false), ref(1), { q: ref('bjor'), appliedQ })
+        await vi.waitFor(() => expect(c.albums!.unfilteredTotal.value).toBe(40))
+        expect(c.albums!.total.value).toBe(1)
+        expect(c.albums!.filtering.value).toBe(true)
+        expect(c.albums!.letters.value).toEqual([{ name: 'H', offset: 0, count: 1 }])
+        // The applied text, never the live one.
+        expect(getAlbumIndex).toHaveBeenCalledWith(1, undefined, 'bjo')
+        expect(getAlbumIndex).toHaveBeenCalledWith(1, undefined, undefined)
+        expect(getAlbumIndex).not.toHaveBeenCalledWith(1, undefined, 'bjor')
+
+        await c.albums!.ensureRange(0, 0)
+        expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 0, 1, undefined, 'bjo')
+    })
+
+    it('sends no text, and asks for no second index, when it folds to nothing', async () => {
+        const c = withSources(ref(false), ref(1), { appliedQ: ref('   ') })
+        await vi.waitFor(() => expect(c.albums!.total.value).toBe(40))
+        expect(c.albums!.filtering.value).toBe(false)
+        expect(getAlbumIndex).toHaveBeenCalledTimes(1)
+        expect(getAlbumIndex).toHaveBeenCalledWith(1, undefined, undefined)
+    })
+
+    it('collapses runs of whitespace as the browser filter does', async () => {
+        const c = withSources(ref(false), ref(1), { appliedQ: ref('  sigur   ros ') })
+        await vi.waitFor(() => expect(c.albums!.filtering.value).toBe(true))
+        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenCalledWith(1, undefined, 'sigur ros'))
+    })
+
+    it('ignores the applied text in favorites mode', async () => {
+        const c = withSources(ref(true), ref(1), { appliedQ: ref('zzz') })
+        await vi.waitFor(() => expect(c.albums!.total.value).toBe(1))
+        expect(c.albums!.filtering.value).toBe(false)
+        expect(getAlbumIndex).not.toHaveBeenCalled()
     })
 })
 
