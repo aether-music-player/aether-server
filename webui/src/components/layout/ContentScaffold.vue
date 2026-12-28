@@ -76,10 +76,17 @@ watch(
     }
 )
 // A host that drops the slot (Library leaving Artists for Albums) takes the
-// open field with it, so the slot coming back finds it closed. Slots are not
-// reactive, hence the check before each render rather than a watcher.
+// open field with it, so the slot coming back finds it closed — unless a filter
+// applies by then, as on Library's Albums, whose field waits for the extension
+// list while ?q= is set from the start: that one opens, as on a first render.
+// Slots are not reactive, hence the check before each render rather than a
+// watcher.
+let hadFilter = hasFilter()
 onBeforeUpdate(() => {
-    if (!slots.filter) filterOpen.value = false
+    const has = hasFilter()
+    if (!has) filterOpen.value = false
+    else if (!hadFilter && props.filterActive) filterOpen.value = true
+    hadFilter = has
 })
 
 function closeFilter(): void {

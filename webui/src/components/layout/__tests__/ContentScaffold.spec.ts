@@ -334,6 +334,31 @@ describe('filter slot', () => {
             w.unmount()
         })
 
+        // Library's Albums renders its field only once the extension list has
+        // answered, while ?q= is set from the start and the header re-renders
+        // meanwhile (its count arrives): the field still starts open.
+        it('opens when the slot arrives late while a filter is applied', async () => {
+            const show = ref(false)
+            const summary = ref('')
+            const Host = defineComponent({
+                setup: () => () =>
+                    h(
+                        ContentScaffold,
+                        { title: 'Library', summary: summary.value, filterActive: true },
+                        show.value ? { filter: () => h('input', { class: 'filter-probe' }) } : {}
+                    )
+            })
+            const w = mount(Host, { global: { plugins: [PrimeVue] }, attachTo: document.body })
+            summary.value = '3 of 44 albums'
+            await nextTick()
+            show.value = true
+            await nextTick()
+            await nextTick()
+            expect(w.find('.scaffold-filter--row .filter-probe').exists()).toBe(true)
+            expect(w.find('.scaffold-filter-toggle').attributes('aria-expanded')).toBe('true')
+            w.unmount()
+        })
+
         // Library reuses the scaffold across its views: the filter leaving with
         // a view (Albums without favorites) must not leave it open for the next.
         it('closes when the host drops the filter slot', async () => {
