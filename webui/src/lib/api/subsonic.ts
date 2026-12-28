@@ -16,6 +16,7 @@ import type {
     MusicFolder,
     Genre,
     ReleaseTypeCount,
+    OpenSubsonicExtension,
     InternetRadioStation,
     DiscoveryPage,
     SavedPlayQueue,
@@ -293,12 +294,25 @@ class SubsonicClient {
         }
     }
 
+    // The extensions the server speaks. Feature-detect through this, never by
+    // assuming this server: the SPA may talk to an older Aether or another one.
+    async getOpenSubsonicExtensions(): Promise<OpenSubsonicExtension[]> {
+        if (!this.isConfigured()) return []
+        const response = await this.request<{
+            openSubsonicExtensions?: OpenSubsonicExtension[]
+        }>('getOpenSubsonicExtensions.view')
+        return response.openSubsonicExtensions ?? []
+    }
+
+    // `q` (the albumTextFilter extension) narrows the list to the albums whose
+    // name or album artist contains it; sent only when non-empty.
     async getAlbumList(
         type: string,
         size = 20,
         offset = 0,
         musicFolderId?: number,
-        releaseType?: string
+        releaseType?: string,
+        q?: string
     ): Promise<Album[]> {
         if (!this.isConfigured()) return []
         const params: Record<string, string | number | undefined> = { type, size, offset }
@@ -308,6 +322,9 @@ class SubsonicClient {
         if (releaseType) {
             params.releaseType = releaseType
         }
+        if (q) {
+            params.q = q
+        }
         const response = await this.request<{ albumList2: { album: Album[] } }>(
             'getAlbumList2.view',
             params
@@ -315,7 +332,11 @@ class SubsonicClient {
         return response.albumList2?.album || []
     }
 
-    async getAlbumIndex(musicFolderId?: number, releaseType?: string): Promise<AlbumIndex> {
+    async getAlbumIndex(
+        musicFolderId?: number,
+        releaseType?: string,
+        q?: string
+    ): Promise<AlbumIndex> {
         if (!this.isConfigured()) return { total: 0, index: [] }
         const params: Record<string, string | number | undefined> = {}
         if (musicFolderId !== undefined) {
@@ -323,6 +344,9 @@ class SubsonicClient {
         }
         if (releaseType) {
             params.releaseType = releaseType
+        }
+        if (q) {
+            params.q = q
         }
         const response = await this.request<{ albumList2Index?: AlbumIndex }>(
             'getAlbumList2Index.view',
