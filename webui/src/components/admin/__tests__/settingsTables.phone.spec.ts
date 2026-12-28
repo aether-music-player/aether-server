@@ -30,7 +30,8 @@ vi.mock('@/composables/useLibraries', async () => {
         useLibraries: () => ({ data: vueRef(libraries.current), isLoading: vueRef(false) }),
         useCreateLibrary: mutation,
         useUpdateLibrary: mutation,
-        useDeleteLibrary: mutation
+        useDeleteLibrary: mutation,
+        useReorderLibraries: mutation
     }
 })
 

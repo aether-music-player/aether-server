@@ -21,8 +21,6 @@ import type {
     DiscoveryPage,
     SavedPlayQueue,
     Starred2,
-    CatalogView,
-    MusicFolders,
     SubsonicUser
 } from '@/types/subsonic'
 import { ref } from 'vue'
@@ -283,15 +281,14 @@ class SubsonicClient {
         return response.serverVersion ?? null
     }
 
-    async getMusicFolders(): Promise<MusicFolders> {
-        if (!this.isConfigured()) return { folders: [] }
-        const response = await this.request<{
-            musicFolders: { catalog?: CatalogView; musicFolder: MusicFolder[] }
-        }>('getMusicFolders.view')
-        return {
-            catalog: response.musicFolders?.catalog,
-            folders: response.musicFolders?.musicFolder || []
-        }
+    // The folders (one per library) in the server's order — with
+    // musicFolderViews v3, the order the admin set.
+    async getMusicFolders(): Promise<MusicFolder[]> {
+        if (!this.isConfigured()) return []
+        const response = await this.request<{ musicFolders: { musicFolder: MusicFolder[] } }>(
+            'getMusicFolders.view'
+        )
+        return response.musicFolders?.musicFolder || []
     }
 
     // The extensions the server speaks. Feature-detect through this, never by

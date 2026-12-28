@@ -39,8 +39,8 @@ interface FormState {
     filters: LibraryFilter[]
 }
 
-// A new library browses like the whole catalog: every view but the opt-in
-// Groupings, opening on Discover — the server's defaults too.
+// A new library offers every view but the opt-in Groupings, opening on
+// Discover — the server's defaults too.
 function emptyForm(): FormState {
     return {
         name: '',
