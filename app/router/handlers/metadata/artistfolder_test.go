@@ -511,6 +511,20 @@ func TestArtistImageCandidateInfo_UndecodableIs400(t *testing.T) {
 	assertConversionProblem(t, w, undecodableDetail)
 }
 
+// TestArtistImageCandidateInfo_TooLargeIs400: a candidate above 64 MP, refused
+// on save, is refused by the probe too, with a plain detail.
+func TestArtistImageCandidateInfo_TooLargeIs400(t *testing.T) {
+	const imgURL = "https://provider.example/full.png"
+	fetcher := stubArtistFetcher{
+		candidates: []artistimage.ImageCandidate{{FullURL: imgURL, Provider: "fanart"}},
+		data:       tooLargePNG(t),
+		ext:        "png",
+	}
+	r, _ := newArtistImageHandler(t, t.TempDir(), nullReader{}, fetcher, nil)
+	w, _ := fetchArtistImageCandidateInfo(t, r, testMBID, imgURL)
+	assertConversionProblem(t, w, tooLargeDetail)
+}
+
 // TestArtistImageCandidateInfo_RejectsUrlNotInCandidates: the SSRF guard refuses
 // a URL the provider did not offer for this MBID.
 func TestArtistImageCandidateInfo_RejectsUrlNotInCandidates(t *testing.T) {

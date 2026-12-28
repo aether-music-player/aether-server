@@ -690,9 +690,9 @@ func writeJPEGMeta(w http.ResponseWriter, r *http.Request, p *problemjson.Writer
 func writeConversionError(w http.ResponseWriter, r *http.Request, p *problemjson.Writer, err error) {
 	switch {
 	case errors.Is(err, imageconv.ErrUndecodable):
-		p.Write(w, r, http.StatusBadRequest, "validation_error", "The file is not an image the server can read.")
+		p.Write(w, r, http.StatusBadRequest, codeFor(http.StatusBadRequest), "The file is not an image the server can read.")
 	case errors.Is(err, imageconv.ErrTooLarge):
-		p.Write(w, r, http.StatusBadRequest, "validation_error",
+		p.Write(w, r, http.StatusBadRequest, codeFor(http.StatusBadRequest),
 			fmt.Sprintf("The image is too large (over %d megapixels).", imageconv.MaxPixels/1_000_000))
 	default:
 		p.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
