@@ -134,14 +134,27 @@ Settled in CLAUDE.md; restated because it decides where every new endpoint goes:
 - `Library` — a named, **filtered view** over the catalog, not a directory: a
   row is `Name`, `Views` (which of the `LibraryView`s discover / artists /
   releases it can be browsed by, stored in that display order), `DefaultView`
-  (the one of them it opens on), `HideFromArtistIndex`, `Icon` and `Filters
-  []LibraryFilter` (`internal/model/library.go`) — nothing else, and it owns
-  no tracks. The column defaults give a library created with just a name every
-  view, opening on Discover. `Views` is presentation only: turning a view off
+  (the one of them it opens on), `SplitViews`, `HideFromArtistIndex`, `Icon`,
+  `Position` and `Filters []LibraryFilter` (`internal/model/library.go`) —
+  nothing else, and it owns no tracks. The column defaults give a library
+  created with just a name every view, opening on Discover. There is **no
+  root library**: the libraries are all there is to browse, and `Position` is
+  their one global, admin-set order (`store.ListLibraries` sorts by position,
+  then id; `CreateLibrary` appends at `MAX(position)+1`; `ReorderLibraries`
+  rewrites every position in one transaction from `PUT
+  /api/v0/libraries/order`, refusing with `*OrderMismatchError` any list that
+  is not an exact permutation). At every start, right after migrate,
+  `seedDefaultLibrary` (`app/cmd/server.go`, via
+  `store.EnsureDefaultLibrary`) creates an unfiltered **"Main"** library —
+  every default view, opening on Discover, split views, icon
+  `library_music` — when the table is empty, logs it at INFO, and stops
+  startup on failure. Main is an ordinary, deletable library; it only comes
+  back on a start with no library at all. `Views` is presentation only: turning a view off
   hides that view, not the data (`/rest` still answers the library's artist
   index). `HideFromArtistIndex` is the one catalog-wide switch: it keeps the
-  library's artists out of the unscoped artist index (the main Artists page)
-  while its own index still lists them.
+  library's artists out of the unscoped artist index (`getArtists` without a
+  `musicFolderId`, which other clients browse — the SPA always names a
+  library) while its own index still lists them.
   `store.LibraryScope(lib)` = `store.ScopeOf(lib.Filters)` compiles
   the filters into a `TrackScope`: filters are AND-ed, one filter's values are
   OR-ed, and no filters selects the whole catalog. `internal/libraryfilter`
@@ -170,8 +183,7 @@ Settled in CLAUDE.md; restated because it decides where every new endpoint goes:
   `tracks.grouping` keeps each file's raw tag so `store.ReconcileGroupings` can
   recompute the album's grouping after every scan. Browsed through the
   `albumGroupings` `/rest` extension and a `groupings` library view (opt-in per
-  library, `Library.Views`, and for the root `CatalogSettings.ShowGroupings`;
-  `model.DefaultLibraryViews()` is what a library created without views gets).
+  library, `Library.Views`; `model.DefaultLibraryViews()` is what a library created without views gets).
 - `WishlistItem` — a MusicBrainz id (`Kind` artist / album / song, unique
   with `MBID`) plus a snapshot of the search result it was picked from and a
   free-text `Note`. Server-wide, no owner. `MatchID` (+ `MatchAlbumID` for a
