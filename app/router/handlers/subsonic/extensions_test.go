@@ -61,6 +61,7 @@ func TestGetOpenSubsonicExtensions(t *testing.T) {
 		"releaseTypeFilter": {1, 2},
 		"generatedCovers":   {1},
 		"albumGroupings":    {1},
+		"albumTextFilter":   {1},
 	}
 	if len(exts) != len(expected) {
 		t.Fatalf("expected %d extensions, got %d: %+v", len(expected), len(exts), exts)

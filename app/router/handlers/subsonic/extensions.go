@@ -32,6 +32,14 @@ func (h *Handler) getOpenSubsonicExtensions(w http.ResponseWriter, r *http.Reque
 				"versions": []int{1, 2},
 			},
 			{
+				// The q parameter on getAlbumList2 (every type) and
+				// getAlbumList2Index: only albums whose name or album artist
+				// contains the text, folded like search3; the index counts
+				// only their letters.
+				"name":     "albumTextFilter",
+				"versions": []int{1},
+			},
+			{
 				"name":     "internetRadioCoverArt",
 				"versions": []int{1},
 			},
