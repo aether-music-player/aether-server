@@ -528,7 +528,11 @@ describe('LibraryDialog chrome', () => {
         expect(popoverEvents(w)).toEqual({ shown: 1, hidden: 1 })
 
         // and the NEXT Escape still closes the dialog: the fix must not leave it
-        // deaf. Timers run first, so the guard has been released by then.
+        // deaf. Wait on a timer, not flushPromises: that one resolves on
+        // setImmediate, which Node may run before OR after the guard's earlier
+        // setTimeout(0). Timers of the same delay fire in the order they were
+        // set, so this one runs after the guard's has released it.
+        await new Promise((resolve) => setTimeout(resolve, 0))
         await flushPromises()
         document.dispatchEvent(escape())
         await nextTick()
