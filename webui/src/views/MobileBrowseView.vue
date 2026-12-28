@@ -8,13 +8,11 @@ import BrandMark from '@/components/common/BrandMark.vue'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
 import BrowseAlbumShelf from '@/components/library/BrowseAlbumShelf.vue'
 import BrowseShelf from '@/components/library/BrowseShelf.vue'
-import DiscoveryFeedItem from '@/components/library/DiscoveryFeedItem.vue'
 import GenreCard from '@/components/library/GenreCard.vue'
 import PlaylistCard from '@/components/library/PlaylistCard.vue'
 import RadioStationCard from '@/components/library/RadioStationCard.vue'
 import { useAuth } from '@/composables/useAuth'
 import { useChangeServer } from '@/composables/useChangeServer'
-import { useDiscoveryFeed } from '@/composables/useDiscovery'
 import {
     useGenres,
     useMusicFolders,
@@ -34,8 +32,8 @@ import { isDesktopApp } from '@/lib/host'
  * needs none of an overlay's route-change / system-back bookkeeping, since
  * leaving it is ordinary navigation.
  *
- * Sections follow the sidebar's order — Library, one shelf per dynamic library,
- * Playlists, Genres, Radio — each a heading, a few items, and a "See all" link to
+ * Sections follow the sidebar's order — one shelf per library, in the server's
+ * order, then Playlists, Genres, Radio — each a heading, a few items, and a "See all" link to
  * the full view; the last three drop out of the page entirely when they hold
  * nothing (see the show* computeds). Two things the drawer listed have no shelf
  * to fill and live in
@@ -46,7 +44,7 @@ import { isDesktopApp } from '@/lib/host'
  * here as on any other route.
  *
  * Mobile only: the desktop shell has the sidebar, so arriving at desktop width
- * (bookmark, rotation) replaces the route with /library — the mirror of the guard
+ * (bookmark, rotation) replaces the route with /library (the first library) — the mirror of the guard
  * `HomeView` applies in the other direction.
  */
 const router = useRouter()
@@ -62,25 +60,9 @@ watch(
     { immediate: true }
 )
 
-// The Library shelf samples the whole catalog's ranked Discovery feed — the same
-// query the root `/library`'s Discover view renders in full, so this costs no
-// extra request once either surface has been visited. The per-library shelves
-// below show newest albums instead, whatever views their library offers.
-const {
-    items: discoveryItems,
-    isLoading: discoveryLoading,
-    isError: discoveryError
-} = useDiscoveryFeed()
-const discoveryShelf = computed(() =>
-    discoveryItems.value.slice(0, BROWSE_SHELF_SIZE).map((entry) => ({
-        key: entry.type === 'album' ? entry.album.id : entry.playlist.id,
-        entry
-    }))
-)
-
-// Same rule as the sidebar: shown from the first library on. A library is a
-// saved filter, so even a single one is a narrower view than the whole catalog
-// — which is what the Library shelf above samples.
+// One shelf per library, in the server's (admin) order, as the sidebar lists
+// them: there is no whole-catalog root shelf. Each shows its newest albums,
+// whatever views its library offers.
 const { data: musicFolders } = useMusicFolders()
 const libraryShelves = computed(() => musicFolders.value ?? [])
 
@@ -111,8 +93,7 @@ const radioShelf = computed(() =>
 //     failure as "you have no playlists";
 //   - a section in flight stays out and appears with its items rather than
 //     flashing a spinner that turns out to be nothing.
-// The Library shelf is exempt: it is the page's primary destination, so an empty
-// library says so rather than leaving the page blank.
+// A library's shelf is exempt (BrowseAlbumShelf): an empty library says so.
 const showPlaylists = computed(() => playlistShelf.value.length > 0 || playlistsError.value)
 const showGenres = computed(() => genreShelf.value.length > 0 || genresError.value)
 const showRadio = computed(() => radioShelf.value.length > 0 || stationsError.value)
@@ -203,20 +184,6 @@ const toggleAccountMenu = (event: Event): void => accountMenu.value?.toggle(even
 
         <div class="browse-body">
             <div class="browse-shelves content-col">
-                <BrowseShelf
-                    title="Library"
-                    icon="ms-explore"
-                    :to="{ name: 'library' }"
-                    :items="discoveryShelf"
-                    :loading="discoveryLoading"
-                    :error="discoveryError"
-                    error-text="Could not load the discovery feed"
-                >
-                    <template #card="{ item }">
-                        <DiscoveryFeedItem :entry="item.entry" layout="grid" />
-                    </template>
-                </BrowseShelf>
-
                 <BrowseAlbumShelf
                     v-for="folder in libraryShelves"
                     :key="folder.id"

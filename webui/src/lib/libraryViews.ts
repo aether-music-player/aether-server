@@ -3,9 +3,9 @@ import type { LibraryView } from '@/types/libraries'
 /**
  * The ways a library can be browsed, in the order every surface lists them —
  * the library dialog's checkboxes, `LibraryView`'s view switcher — and the order
- * the server stores a library's `views` in. The sidebar's root Library block
- * lists the same ones, in the same order. Groupings is opt-in: a new library
- * starts with `DEFAULT_LIBRARY_VIEWS`, which leaves it out.
+ * the server stores a library's `views` in. The sidebar's section for a library
+ * that splits its views lists the same ones, in the same order. Groupings is
+ * opt-in: a new library starts with `DEFAULT_LIBRARY_VIEWS`, which leaves it out.
  */
 export const LIBRARY_VIEWS: readonly { value: LibraryView; label: string; icon: string }[] = [
     { value: 'discover', label: 'Discover', icon: 'ms-explore' },

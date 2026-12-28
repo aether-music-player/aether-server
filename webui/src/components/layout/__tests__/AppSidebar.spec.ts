@@ -8,8 +8,7 @@ vi.mock('vue-router', () => ({
     useRouter: () => ({ push })
 }))
 vi.mock('@/composables/useSubsonicQueries', () => ({
-    useMusicFolders: () => ({ data: ref([{ id: 1, name: 'Main' }]) }),
-    useCatalogView: () => ({ data: ref(undefined) })
+    useMusicFolders: () => ({ data: ref([{ id: 1, name: 'Main' }]) })
 }))
 const collapsed = ref(false)
 vi.mock('@/store/uiStore', () => ({

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useToast } from 'primevue/usetoast'
 import { useUiStore } from '@/store/uiStore'
-import { useCatalogView, useMusicFolders } from '@/composables/useSubsonicQueries'
+import { useMusicFolders } from '@/composables/useSubsonicQueries'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTheme } from '@/composables/useTheme'
 import { useAuth } from '@/composables/useAuth'
@@ -44,93 +44,58 @@ const topItems: NavItem[] = [
     { label: 'Search', icon: 'ms-search', route: '/search', routeName: 'search', shortcut: 'search' }
 ]
 
-// The browse modes are path segments off /library; only Discover carries the
-// shortcut badge. All three share `routeName: 'library'` — the item's section tag,
-// which is distinct from the route record a folder resolves to ('library-folder').
-const libraryModes: NavItem[] = [
-    { label: 'Discover', icon: 'ms-explore', route: '/library', routeName: 'library', mode: 'discover', shortcut: 'library' },
-    { label: 'Artists', icon: 'ms-artist', route: '/library/artists', routeName: 'library', mode: 'artists' },
-    { label: 'Albums', icon: 'ms-album', route: '/library/albums', routeName: 'library', mode: 'albums' }
-]
-
-// Groupings is opt-in: the root lists it only when its descriptor offers it.
-const groupingsMode: NavItem = {
-    label: 'Collections',
-    icon: 'ms-collections-bookmark',
-    route: '/library/groupings',
-    routeName: 'library',
-    mode: 'groupings'
-}
-
-// The root as one entry, for a catalog set not to split its views: its page
-// switches them instead. No mode — it covers them all — and it keeps the badge.
-const libraryRoot: NavItem = {
-    label: 'All music',
-    icon: 'ms-explore',
-    route: '/library',
-    routeName: 'library',
-    shortcut: 'library'
-}
-
 const { data: musicFolders } = useMusicFolders()
-const { data: catalog } = useCatalogView()
 
-// Split unless the server says otherwise: an older server, or a descriptor
-// still loading, keeps every root view reachable from here.
-const rootSplit = computed(() => catalog.value?.splitViews ?? true)
+// One stretch of the library nav: a run of back-to-back single-entry libraries,
+// or a library that splits its views — a section of its own, headed by its name,
+// with an entry per view it offers.
+type LibraryBlock =
+    | { kind: 'run'; key: string; items: NavItem[] }
+    | { kind: 'section'; key: string; label: string; items: NavItem[] }
 
-// Listed from the first library on: a library is a saved filter, so even a
-// single one is a narrower view than the whole catalog — that is what the
-// Discover/Albums/Artists entries above already browse. An empty list still
-// yields no entries.
-const folderItems = computed<NavItem[]>(() => {
-    const folders = (musicFolders.value ?? []).filter((folder) => !folder.splitViews)
-    return folders.map((folder) => ({
-        label: folder.name,
-        libraryIcon: folder.icon,
-        route: `/library/${folder.id}`,
-        routeName: 'library',
-        folderId: folder.id
-    }))
-})
-
-const rootModes = computed<NavItem[]>(() =>
-    catalog.value?.views?.includes('groupings')
-        ? [libraryModes[0], libraryModes[1], groupingsMode, libraryModes[2]]
-        : libraryModes
-)
-
-// The Library block: the root (its browse modes, or one entry), then
-// per-library entries.
-const libraryGroup = computed<NavItem[]>(() => [
-    ...(rootSplit.value ? rootModes.value : [libraryRoot]),
-    ...folderItems.value
-])
-
-// The libraries set to split their views (musicFolderViews v2), each a section
-// of its own below the Library block. The view a library opens on is its bare
-// path, as LibraryView addresses it; the others take a mode segment.
-const librarySections = computed<NavSection[]>(() =>
-    (musicFolders.value ?? [])
-        .filter((folder) => folder.splitViews)
-        .map((folder) => {
-            const views = folder.views ?? []
-            const landing = openingView(views, folder.defaultView)
-            return {
-                folderId: folder.id,
+// The libraries, strictly in the server's (admin) order: there is no
+// whole-catalog root to list first. The `D` shortcut opens the first library at
+// its default view — its bare path — so that entry alone carries the badge.
+const libraryBlocks = computed<LibraryBlock[]>(() => {
+    const blocks: LibraryBlock[] = []
+    for (const [index, folder] of (musicFolders.value ?? []).entries()) {
+        const shortcut = index === 0 ? 'library' : undefined
+        if (!folder.splitViews) {
+            const item: NavItem = {
                 label: folder.name,
-                items: LIBRARY_VIEWS.filter((v) => views.includes(v.value)).map((v) => ({
-                    label: v.label,
-                    icon: v.icon,
-                    route: v.value === landing ? `/library/${folder.id}` : `/library/${folder.id}/${v.value}`,
-                    routeName: 'library',
-                    mode: v.value,
-                    folderId: folder.id,
-                    tooltip: `${folder.name} · ${v.label}`
-                }))
+                libraryIcon: folder.icon,
+                route: `/library/${folder.id}`,
+                routeName: 'library',
+                folderId: folder.id,
+                shortcut
             }
+            const last = blocks[blocks.length - 1]
+            if (last?.kind === 'run') last.items.push(item)
+            else blocks.push({ kind: 'run', key: `run-${folder.id}`, items: [item] })
+            continue
+        }
+        // The view a split library opens on is its bare path, as LibraryView
+        // addresses it; the others take a mode segment.
+        const views = folder.views ?? []
+        const landing = openingView(views, folder.defaultView)
+        blocks.push({
+            kind: 'section',
+            key: `section-${folder.id}`,
+            label: folder.name,
+            items: LIBRARY_VIEWS.filter((v) => views.includes(v.value)).map((v) => ({
+                label: v.label,
+                icon: v.icon,
+                route: v.value === landing ? `/library/${folder.id}` : `/library/${folder.id}/${v.value}`,
+                routeName: 'library',
+                mode: v.value,
+                folderId: folder.id,
+                shortcut: v.value === landing ? shortcut : undefined,
+                tooltip: `${folder.name} · ${v.label}`
+            }))
         })
-)
+    }
+    return blocks
+})
 
 // The view a split library's bare path opens on, by folder id.
 const landingViews = computed(() => {
@@ -141,7 +106,7 @@ const landingViews = computed(() => {
     return out
 })
 
-// Past the spacer below the Library block. The wishlist rides on the admin-only
+// Past the spacer below the libraries. The wishlist rides on the admin-only
 // /api/v0, so it is listed only for an admin with a management session (a key
 // session has no /api/v0 at all).
 const { isAdmin, managementApi } = useAuth()
@@ -164,23 +129,16 @@ const modeParam = computed<LibraryView | undefined>(() => {
 const isActive = (item: NavItem): boolean => {
     if (item.routeName === 'home') return route.name === 'home'
     if (item.routeName === 'library') {
-        // The root modes and the per-folder entries resolve to two route records
-        // ('library' and 'library-folder'); both are "the library" here.
-        if (route.name !== 'library' && route.name !== 'library-folder') return false
+        // Every library resolves to 'library-folder'; bare /library only
+        // redirects to the first one, so no entry claims it.
+        if (route.name !== 'library-folder' || item.folderId === undefined) return false
         const raw = route.params.folderId
         const currentFolder = Array.isArray(raw) ? raw[0] : raw
-        const currentId = currentFolder ? Number(currentFolder) : undefined
-        if (item.folderId !== undefined) {
-            if (item.folderId !== currentId) return false
-            // A single library entry covers all its views; a split one only its
-            // own, the bare path being the view the library opens on.
-            if (item.mode === undefined) return true
-            return item.mode === (modeParam.value ?? landingViews.value.get(item.folderId))
-        }
-        // Root entries: active only at the cross-collection root — the single
-        // one on any view, a browse mode on its own (the bare root is Discover).
-        if (currentId !== undefined) return false
-        return item.mode === undefined || item.mode === (modeParam.value ?? 'discover')
+        if (item.folderId !== Number(currentFolder)) return false
+        // A single library entry covers all its views; a split one only its
+        // own, the bare path being the view the library opens on.
+        if (item.mode === undefined) return true
+        return item.mode === (modeParam.value ?? landingViews.value.get(item.folderId))
     }
     return route.path.startsWith(item.route)
 }
@@ -301,41 +259,27 @@ onBeforeUnmount(resetEgg)
                 <span v-if="!collapsed" class="nav-label">{{ item.label }}</span>
             </button>
 
-            <div class="nav-separator"></div>
-            <div v-if="!collapsed" class="nav-section-label">Library</div>
-
-            <!-- Library block: the browse modes (path-addressed off /library),
-                 or the root's single entry, then any per-folder entries. Only Discover carries a shortcut
-                 badge. -->
-            <button
-                v-for="item in libraryGroup"
-                :key="item.route"
-                class="nav-item"
-                :data-shortcut="item.shortcut"
-                :class="{ active: isActive(item) }"
-                @click="navigateTo(item)"
-                v-tooltip.right="collapsed ? item.label : undefined"
-            >
-                <LibraryIcon v-if="item.libraryIcon" :name="item.libraryIcon" />
-                <i v-else :class="item.icon"></i>
-                <span v-if="!collapsed" class="nav-label">{{ item.label }}</span>
-            </button>
-
-            <!-- One section per library that splits its views: a header with
-                 its name, then an entry per view it offers. Collapsed, the
-                 spacer alone sets it apart and the tooltips name the library. -->
-            <template v-for="section in librarySections" :key="section.folderId">
+            <!-- The libraries, in the server's order: each run of single-entry
+                 libraries, and each library that splits its views (a header
+                 with its name, then an entry per view it offers), set apart by
+                 a spacer. Collapsed, the spacer alone sets a section apart and
+                 the tooltips name the library. -->
+            <template v-for="block in libraryBlocks" :key="block.key">
                 <div class="nav-separator"></div>
-                <div v-if="!collapsed" class="nav-section-label">{{ section.label }}</div>
+                <div v-if="block.kind === 'section' && !collapsed" class="nav-section-label">
+                    {{ block.label }}
+                </div>
                 <button
-                    v-for="item in section.items"
+                    v-for="item in block.items"
                     :key="item.route"
                     class="nav-item"
+                    :data-shortcut="item.shortcut"
                     :class="{ active: isActive(item) }"
                     @click="navigateTo(item)"
-                    v-tooltip.right="collapsed ? item.tooltip : undefined"
+                    v-tooltip.right="collapsed ? (item.tooltip ?? item.label) : undefined"
                 >
-                    <i :class="item.icon"></i>
+                    <LibraryIcon v-if="item.libraryIcon" :name="item.libraryIcon" />
+                    <i v-else :class="item.icon"></i>
                     <span v-if="!collapsed" class="nav-label">{{ item.label }}</span>
                 </button>
             </template>

@@ -6,17 +6,15 @@ vi.mock('vue-router', () => ({
     useRoute: () => ({ name: 'library', path: '/library', params: {}, hash: '' }),
     useRouter: () => ({ push: vi.fn() })
 }))
-// Two folders, so the per-folder entries actually render — `folderItems` is empty
-// below two, and those entries share `routeName: 'library'` with the root, which
-// is exactly the collision the anchor has to avoid.
+// Two folders: every library entry shares `routeName: 'library'`, and only the
+// first library's may carry the badge — the collision the anchor has to avoid.
 vi.mock('@/composables/useSubsonicQueries', () => ({
     useMusicFolders: () => ({
         data: ref([
             { id: 1, name: 'Main' },
             { id: 2, name: 'Archive' }
         ])
-    }),
-    useCatalogView: () => ({ data: ref(undefined) })
+    })
 }))
 vi.mock('@/store/uiStore', () => ({
     useUiStore: () => ({ sidebarCollapsed: false, toggleSidebar: vi.fn() })
@@ -49,7 +47,7 @@ describe('AppSidebar shortcut anchors', () => {
 
     it.each([
         ['now-playing', 'Now Playing'],
-        ['library', 'Discover'],
+        ['library', 'Main'],
         ['search', 'Search'],
         ['playlists', 'Playlists'],
         ['genres', 'Genres'],
@@ -77,21 +75,19 @@ describe('AppSidebar shortcut anchors', () => {
         }
     )
 
-    // Six shortcuts, six anchors: three primary entries plus the three browse
-    // destinations below the separator. The PER-FOLDER entries in between carry
+    // Six shortcuts, six anchors: the two primary entries, the first library and
+    // the three browse destinations below the separator. The other libraries carry
     // none, so a bare count is what catches an anchor leaking onto them.
     it('anchors exactly the six nav entries that have shortcuts', () => {
         expect(mountSidebar().findAll('.sidebar-nav .nav-item[data-shortcut]')).toHaveLength(6)
     })
 
-    // The per-folder entries share `routeName: 'library'` with the root entry, so
-    // a naive routeName test would anchor every one of them and the overlay would
-    // badge whichever it found first. The `D` badge belongs on the cross-collection
-    // root — the entry with no folderId.
-    it('anchors the library root, not the per-folder entries', () => {
+    // Every library entry shares `routeName: 'library'`, so a naive routeName
+    // test would anchor every one of them and the overlay would badge whichever it
+    // found first. The `D` badge belongs on the first library, where D lands.
+    it('anchors the first library, not the later ones', () => {
         const el = mountSidebar().find('[data-shortcut="library"]')
-        expect(el.text()).toContain('Discover')
-        expect(el.text()).not.toContain('Main')
+        expect(el.text()).toBe('Main')
     })
 
     // The footer nav (Settings) has no shortcut, so the attribute must not leak
