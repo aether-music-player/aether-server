@@ -1518,6 +1518,35 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
+  /libraries/order:
+    put:
+      operationId: orderLibraries
+      summary: Set the order of every library.
+      description: >
+        Admin. `ids` names every library exactly once, first to last; each
+        library's `position` becomes its index in the list, in one
+        transaction. The order is global (not per user) and is the order
+        listLibraries and `/rest` getMusicFolders answer in.
+
+        Anything but an exact permutation of the stored libraries answers
+        422 and writes nothing, itemising every fault: `/ids/<i>` for each
+        id that names no library or repeats an earlier one, and `/ids` when
+        the list leaves libraries out. Malformed JSON answers 400.
+      tags: [libraries]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OrderLibrariesRequest' }
+      responses:
+        '204':
+          description: Reordered. No body.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
   /libraries/catalog:
     get:
       operationId: getCatalogSettings
@@ -3881,6 +3910,14 @@ components:
             "queue_music". A well-formed name that is not a real Material
             Symbols icon renders blank; only malformed names fall back to
             "folder".
+        position:
+          type: integer
+          minimum: 0
+          readOnly: true
+          description: >
+            The library's place in the admin-set order, 0 first; lists come
+            sorted by it. Read-only: createLibrary puts a new library last
+            and updateLibrary keeps it — only orderLibraries changes it.
         filters:
           type: array
           items: { $ref: '#/components/schemas/LibraryFilter' }
@@ -3907,6 +3944,7 @@ components:
         - hide_from_artist_index
         - split_views
         - icon
+        - position
         - filters
         - created_at
         - updated_at
@@ -3954,6 +3992,16 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Library' }
       required: [libraries]
+
+    OrderLibrariesRequest:
+      type: object
+      description: The new order of the libraries, first to last.
+      properties:
+        ids:
+          type: array
+          items: { type: integer, format: int64, minimum: 0 }
+          description: Every library id exactly once.
+      required: [ids]
 
     LibraryWriteRequest:
       type: object
