@@ -261,10 +261,10 @@ describe('useAlbumSource server filter text', () => {
         expect(getAlbumIndex).toHaveBeenCalledWith(1, undefined, undefined)
     })
 
-    // The server's fold (unidecode) leaves no letter or digit of it, so it
+    // The server's fold (unidecode) leaves nothing of these symbols, so it
     // filters nothing: the browser must not claim it does ("40 of 40").
     it('sends no text, and is not filtering, for a symbol-only text', async () => {
-        const c = withSources(ref(false), ref(1), { appliedQ: ref(' !?~ ★ ') })
+        const c = withSources(ref(false), ref(1), { appliedQ: ref(' ★ ♥ ♪ ') })
         await vi.waitFor(() => expect(c.albums!.total.value).toBe(40))
         expect(c.albums!.filtering.value).toBe(false)
         expect(getAlbumIndex).toHaveBeenCalledTimes(1)
@@ -272,6 +272,12 @@ describe('useAlbumSource server filter text', () => {
 
         await c.albums!.ensureRange(0, 0)
         expect(getAlbumList).toHaveBeenLastCalledWith('alphabeticalByName', 100, 0, 1, undefined, undefined)
+    })
+
+    it.each(['?', '!!!', ' !?~ ★ '])('sends a punctuation text the server keeps: %j', async (text) => {
+        const c = withSources(ref(false), ref(1), { appliedQ: ref(text) })
+        await vi.waitFor(() => expect(c.albums!.filtering.value).toBe(true))
+        await vi.waitFor(() => expect(getAlbumIndex).toHaveBeenCalledWith(1, undefined, text.trim()))
     })
 
     it('collapses runs of whitespace as the browser filter does', async () => {

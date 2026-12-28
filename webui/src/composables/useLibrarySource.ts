@@ -40,13 +40,15 @@ export interface LibrarySourceOptions {
  * The filter text as sent to the server: runs of whitespace collapsed and the
  * ends trimmed, as the browser's fold does (`lib/textFilter`), so the two modes
  * read a text alike; undefined when nothing is left, which is no filter. A text
- * whose fold holds no letter or digit is no filter either: the server's fold
- * (unidecode) leaves nothing of it and so filters nothing, and the summary must
- * not read "N of N".
+ * with no letter, no digit and no printable ASCII character is no filter either
+ * (`★`): the server's fold (unidecode) keeps ASCII punctuation (`?`, `!!!`) but
+ * drops such symbols, leaving nothing to filter by, and the summary must not
+ * read "N of N". A symbol unidecode transliterates (`→` to "-") is dropped here.
  */
 function serverQueryText(text: string | undefined): string | undefined {
     const collapsed = (text ?? '').replace(/\s+/g, ' ').trim()
-    return /[\p{L}\p{N}]/u.test(foldText(collapsed)) ? collapsed : undefined
+    const kept = /[\x21-\x7e]/.test(collapsed) || /[\p{L}\p{N}]/u.test(foldText(collapsed))
+    return kept ? collapsed : undefined
 }
 
 /**
