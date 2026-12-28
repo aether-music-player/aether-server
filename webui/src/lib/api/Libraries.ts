@@ -34,6 +34,11 @@ export async function deleteLibrary(id: number): Promise<void> {
     await apiClient.delete(`/libraries/${id}`)
 }
 
+/** Saves the admin order: `ids` must list every library exactly once (else 422). */
+export async function reorderLibraries(ids: number[]): Promise<void> {
+    await apiClient.put('/libraries/order', { ids })
+}
+
 export async function getCatalogSettings(): Promise<CatalogSettings> {
     const { data } = await apiClient.get<CatalogSettings>('/libraries/catalog')
     return data

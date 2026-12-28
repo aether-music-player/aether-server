@@ -119,6 +119,51 @@ export function useDeleteLibrary() {
     })
 }
 
+// Saves the admin order on drop (or Move up/down). The cached list moves at
+// once and goes back if the save fails; either way the list and the Subsonic
+// music folders (the sidebar's order) are refetched. A 422 means the ids no
+// longer match the libraries — someone added or deleted one — so the refetch
+// is the fix and the toast says so.
+export function useReorderLibraries() {
+    const qc = useQueryClient()
+    const toast = useToast()
+    return useMutation<void, unknown, number[], { previous?: Library[] }>({
+        mutationFn: (ids) => LibrariesApi.reorderLibraries(ids),
+        onMutate: async (ids) => {
+            await qc.cancelQueries({ queryKey: libraryQueryKeys.all, exact: true })
+            const previous = qc.getQueryData<Library[]>(libraryQueryKeys.all)
+            if (previous) {
+                const byId = new Map(previous.map((lib) => [lib.id, lib]))
+                const next = ids.flatMap((id) => byId.get(id) ?? [])
+                // Only a full permutation moves the list; anything else is
+                // left for the server to refuse and the refetch to settle.
+                if (next.length === previous.length && new Set(ids).size === ids.length) {
+                    qc.setQueryData(libraryQueryKeys.all, next)
+                }
+            }
+            return { previous }
+        },
+        onError: (err, _ids, context) => {
+            if (context?.previous) qc.setQueryData(libraryQueryKeys.all, context.previous)
+            const status = (err as { response?: { status?: number } } | null)?.response?.status
+            if (status === 422) {
+                toast.add({ severity: 'warn', summary: 'Libraries changed, list refreshed', life: 4000 })
+                return
+            }
+            toast.add({
+                severity: 'error',
+                summary: 'Failed to reorder libraries',
+                detail: apiErrorMessage(err),
+                life: 5000
+            })
+        },
+        onSettled: () => {
+            qc.invalidateQueries({ queryKey: libraryQueryKeys.all })
+            qc.invalidateQueries({ queryKey: ['subsonic'] })
+        }
+    })
+}
+
 // The root library's settings, as the admin panel edits them. Everyone else
 // reads them from getMusicFolders' catalog descriptor (useCatalogView).
 export function useCatalogSettings() {
