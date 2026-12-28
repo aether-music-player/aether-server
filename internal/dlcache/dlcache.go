@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// Cache memoizes (bytes, ext) results by key, evicting the least-recently-used
+// Cache memoizes downloaded bytes by key, evicting the least-recently-used
 // entry once the cached bytes exceed the configured bound. The zero value is not
 // usable; construct with New. A nil *Cache is valid and simply loads through (no
 // caching), so callers can leave it unset to disable caching.
@@ -37,7 +37,6 @@ type Cache struct {
 type entry struct {
 	key  string
 	data []byte
-	ext  string
 	at   time.Time
 }
 
@@ -56,69 +55,62 @@ func New(ttl time.Duration, maxBytes int64) *Cache {
 // GetOrLoad returns the cached bytes for key, or calls load and caches a
 // successful, non-empty result before returning it. A load error is returned
 // as-is and never cached.
-func (c *Cache) GetOrLoad(key string, load func() ([]byte, string, error)) ([]byte, string, error) {
+func (c *Cache) GetOrLoad(key string, load func() ([]byte, error)) ([]byte, error) {
 	if c == nil {
 		return load()
 	}
-	if data, ext, ok := c.lookup(key); ok {
-		return data, ext, nil
+	if data, ok := c.lookup(key); ok {
+		return data, nil
 	}
 	v, err, _ := c.group.Do(key, func() (any, error) {
 		// Re-check under the flight: a concurrent caller may have just filled it.
-		if data, ext, ok := c.lookup(key); ok {
-			return result{data, ext}, nil
+		if data, ok := c.lookup(key); ok {
+			return data, nil
 		}
-		data, ext, err := load()
+		data, err := load()
 		if err != nil {
 			return nil, err
 		}
 		if len(data) > 0 {
-			c.store(key, data, ext)
+			c.store(key, data)
 		}
-		return result{data, ext}, nil
+		return data, nil
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	r := v.(result)
-	return r.data, r.ext, nil
-}
-
-// result carries a load's outcome through singleflight, which speaks any.
-type result struct {
-	data []byte
-	ext  string
+	return v.([]byte), nil
 }
 
 // lookup returns the live entry for key, dropping it first when it has expired.
-func (c *Cache) lookup(key string) ([]byte, string, bool) {
+func (c *Cache) lookup(key string) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el, ok := c.items[key]
 	if !ok {
-		return nil, "", false
+		return nil, false
 	}
 	e := el.Value.(*entry)
 	if c.ttl > 0 && c.now().Sub(e.at) > c.ttl {
 		c.remove(el)
-		return nil, "", false
+		return nil, false
 	}
 	c.ll.MoveToFront(el)
-	return e.data, e.ext, true
+	return e.data, true
 }
 
 // store inserts or refreshes key, then evicts LRU entries until the byte bound
 // holds (never evicting the entry just stored).
-func (c *Cache) store(key string, data []byte, ext string) {
+func (c *Cache) store(key string, data []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.items[key]; ok {
 		e := el.Value.(*entry)
 		c.curBytes += int64(len(data)) - int64(len(e.data))
-		e.data, e.ext, e.at = data, ext, c.now()
+		e.data, e.at = data, c.now()
 		c.ll.MoveToFront(el)
 	} else {
-		c.items[key] = c.ll.PushFront(&entry{key: key, data: data, ext: ext, at: c.now()})
+		c.items[key] = c.ll.PushFront(&entry{key: key, data: data, at: c.now()})
 		c.curBytes += int64(len(data))
 	}
 	for c.maxBytes > 0 && c.curBytes > c.maxBytes && c.ll.Len() > 1 {

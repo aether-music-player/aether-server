@@ -264,17 +264,18 @@ func (h *ImagesHandler) downloadArtistPick(ctx context.Context, mbid, imgURL str
 	// The key includes the MBID, not just the URL: a URL is only ever cached
 	// after it was validated as a candidate for THIS artist, so a cache hit can
 	// never serve it for a different artist that never offered it.
-	b, _, derr := h.Downloads.GetOrLoad(mbid+"\x00"+imgURL, func() ([]byte, string, error) {
+	b, derr := h.Downloads.GetOrLoad(mbid+"\x00"+imgURL, func() ([]byte, error) {
 		cands, lerr := h.ArtistImages.List(ctx, mbid)
 		if lerr != nil {
-			return nil, "", lerr
+			return nil, lerr
 		}
 		for _, c := range cands {
 			if c.FullURL == imgURL {
-				return h.ArtistImages.Download(ctx, c.Provider, imgURL)
+				data, _, err := h.ArtistImages.Download(ctx, c.Provider, imgURL)
+				return data, err
 			}
 		}
-		return nil, "", errURLNotCandidate
+		return nil, errURLNotCandidate
 	})
 	if derr != nil {
 		if errors.Is(derr, errURLNotCandidate) {

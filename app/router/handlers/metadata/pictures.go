@@ -657,8 +657,9 @@ func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Requ
 		h.Problems.Write(w, r, http.StatusServiceUnavailable, "not_configured", "cover art search is not configured")
 		return
 	}
-	data, _, derr := h.Downloads.GetOrLoad(imgURL, func() ([]byte, string, error) {
-		return h.CoverArt.DownloadImage(r.Context(), imgURL)
+	data, derr := h.Downloads.GetOrLoad(imgURL, func() ([]byte, error) {
+		b, _, err := h.CoverArt.DownloadImage(r.Context(), imgURL)
+		return b, err
 	})
 	if derr != nil {
 		h.Problems.WriteUpstream(w, r, derr, "Cover art could not be loaded right now. Try again in a moment.")
@@ -717,8 +718,9 @@ func (h *ImagesHandler) pictureImageSource(r *http.Request) (data []byte, status
 		if h.CoverArt == nil {
 			return nil, http.StatusBadRequest, errPictureSource
 		}
-		data, _, derr := h.Downloads.GetOrLoad(url, func() ([]byte, string, error) {
-			return h.CoverArt.DownloadImage(r.Context(), url)
+		data, derr := h.Downloads.GetOrLoad(url, func() ([]byte, error) {
+			b, _, err := h.CoverArt.DownloadImage(r.Context(), url)
+			return b, err
 		})
 		if derr != nil {
 			return nil, 0, derr
