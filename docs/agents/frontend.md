@@ -77,8 +77,9 @@ When a view diverges from these registries, the registry wins.
 - **The header filter bar** (Library › Artists / Groupings / ★ Artists / ★ Albums,
   Playlists, Genres, Radio, Wishlist) narrows a list that arrives whole, in the
   browser. One stack serves every view: `lib/textFilter.ts` folds text (NFD,
-  marks stripped, lowercased, trimmed, plus ß/æ/œ/ø/đ/ł → Latin letters, as the
-  server's unidecode does) and matches a substring; `useListFilter(items, q,
+  marks stripped, lowercased, runs of whitespace collapsed to one space, trimmed,
+  plus ß/æ/œ/ø/đ/ł → Latin letters, as the server's unidecode does) and matches a
+  substring; `useListFilter(items, q,
   fields, letters?)` (`composables/useListFilter.ts`) returns `{ items, total,
   unfilteredTotal, letters, active }`, caching each item's folded fields per item
   object (a `WeakMap`, so once per list load) and recounting the alphabet rail

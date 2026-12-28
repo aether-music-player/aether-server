@@ -3,10 +3,12 @@
  * Library, Playlists, Genres, Radio and Wishlist), so a query narrows every list
  * the same way.
  *
- * Folding: NFD, strip the combining marks, lowercase, trim; then the few Latin
+ * Folding: NFD, strip the combining marks, lowercase; then the few Latin
  * letters NFD does not decompose (ß, æ, œ, ø, đ, ł) become the letters the
  * server's unidecode turns them into, so "strasse" finds "Straße" here as it
  * would in a server-side filter. Other scripts stay as they are (lowercased).
+ * Last, each run of whitespace becomes one space and the ends are trimmed, so
+ * "sigur  ros" finds "Sigur Rós".
  * Matching is a substring test of the folded query in the folded fields.
  */
 
@@ -33,6 +35,7 @@ export function foldText(value: string | null | undefined): string {
         .replace(/\p{M}/gu, '')
         .toLowerCase()
         .replace(LATIN_EXTRAS_RE, (ch) => LATIN_EXTRAS[ch])
+        .replace(/\s+/g, ' ')
         .trim()
 }
 

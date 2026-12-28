@@ -23,6 +23,11 @@ describe('foldText', () => {
         expect(foldText('坂本龍一')).toBe('坂本龍一')
     })
 
+    it('collapses each run of whitespace to one space', () => {
+        expect(foldText('Sigur  Rós')).toBe('sigur ros')
+        expect(foldText('Sigur\t \nRós')).toBe('sigur ros')
+    })
+
     it('folds a missing value to the empty string', () => {
         expect(foldText(undefined)).toBe('')
         expect(foldText(null)).toBe('')
@@ -41,6 +46,12 @@ describe('matchesQuery', () => {
     it('folds the query too', () => {
         expect(matchesQuery('  Björ ', 'bjork')).toBe(true)
         expect(matchesQuery('strasse', 'Straße')).toBe(true)
+    })
+
+    // Runs of whitespace fold to one space in the query and the fields alike.
+    it('matches across a run of whitespace on either side', () => {
+        expect(matchesQuery('sigur  ros', 'Sigur Rós')).toBe(true)
+        expect(matchesQuery('sigur ros', 'Sigur   Rós')).toBe(true)
     })
 
     it('matches everything on an empty or blank query', () => {
