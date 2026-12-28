@@ -8,12 +8,14 @@ func (h *Handler) getOpenSubsonicExtensions(w http.ResponseWriter, r *http.Reque
 			{
 				// v1: views (discover/artists/albums) and defaultView, one
 				// of them, on every getMusicFolders entry.
-				// v2: adds splitViews, whether a client should list each view
+				// v3: adds splitViews, whether a client should list each view
 				// as its own navigation entry rather than one for the folder,
-				// and a catalog descriptor (views/defaultView/splitViews, no
-				// id) on musicFolders for the root, browsed without a folder.
+				// and makes the folder order meaningful: getMusicFolders lists
+				// the folders in the order the admin set. musicFolders carries
+				// no root descriptor. v2 (splitViews plus a catalog descriptor
+				// for the root, browsed without a folder) is withdrawn.
 				"name":     "musicFolderViews",
-				"versions": []int{1, 2},
+				"versions": []int{1, 3},
 			},
 			{
 				// Material Symbols icon name in Google's snake_case (e.g.

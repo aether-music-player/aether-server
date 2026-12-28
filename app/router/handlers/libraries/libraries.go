@@ -150,8 +150,6 @@ func (h *Handler) Routes(r *mux.Router) {
 	r.Path("/libraries/browse").Methods(http.MethodGet).HandlerFunc(h.browse)
 	r.Path("/libraries/filter-options").Methods(http.MethodGet).HandlerFunc(h.filterOptions)
 	r.Path("/libraries/preview").Methods(http.MethodPost).HandlerFunc(h.preview)
-	r.Path("/libraries/catalog").Methods(http.MethodGet).HandlerFunc(h.getCatalog)
-	r.Path("/libraries/catalog").Methods(http.MethodPut).HandlerFunc(h.updateCatalog)
 	r.Path("/libraries/order").Methods(http.MethodPut).HandlerFunc(h.reorder)
 	r.Path("/libraries").Methods(http.MethodGet).HandlerFunc(h.list)
 	r.Path("/libraries").Methods(http.MethodPost).HandlerFunc(h.create)

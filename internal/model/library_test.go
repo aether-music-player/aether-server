@@ -52,22 +52,3 @@ func TestLibraryViewsRoundTrip(t *testing.T) {
 		t.Fatalf("got views %v opening on %q, want [albums] opening on albums", got.Views, got.DefaultView)
 	}
 }
-
-// A saved false survives the insert: CatalogSettings.SplitViews carries no
-// column default that would turn it back into true.
-func TestCatalogSettingsPersistsFalse(t *testing.T) {
-	db := testDB(t)
-	if !model.DefaultCatalogSettings().SplitViews {
-		t.Fatal("expected the root to split its views by default")
-	}
-	if err := db.Create(&model.CatalogSettings{ID: 1, SplitViews: false}).Error; err != nil {
-		t.Fatal(err)
-	}
-	var got model.CatalogSettings
-	if err := db.First(&got, 1).Error; err != nil {
-		t.Fatal(err)
-	}
-	if got.SplitViews {
-		t.Fatal("expected split_views=false to persist")
-	}
-}

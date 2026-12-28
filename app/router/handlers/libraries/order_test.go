@@ -140,6 +140,16 @@ func TestReorderLibrariesMalformedJSONIs400(t *testing.T) {
 	}
 }
 
+// The root library and its settings are gone: /libraries/catalog names nothing.
+func TestCatalogSettingsAreGone(t *testing.T) {
+	_, _, r := newTestHandler(t)
+	for _, method := range []string{"GET", "PUT"} {
+		if w := send(t, r, method, "/libraries/catalog", `{"split_views":false}`); w.Code != http.StatusNotFound {
+			t.Fatalf("%s /libraries/catalog = %d, want 404: %s", method, w.Code, w.Body.String())
+		}
+	}
+}
+
 // position is read-only: create appends whatever it is sent, and update keeps
 // the stored one.
 func TestLibraryPositionIsReadOnly(t *testing.T) {

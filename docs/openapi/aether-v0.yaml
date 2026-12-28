@@ -1547,48 +1547,6 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
-  /libraries/catalog:
-    get:
-      operationId: getCatalogSettings
-      summary: Fetch the root library's settings.
-      description: >
-        Admin. The root library is the whole catalog, browsed without a
-        library. Answers the defaults (`split_views: true`) until they are
-        first saved. Clients read the same setting over `/rest` as the
-        `catalog` descriptor of getMusicFolders (the `musicFolderViews`
-        extension, v2).
-      tags: [libraries]
-      responses:
-        '200':
-          description: The root library's settings.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CatalogSettings' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '500': { $ref: '#/components/responses/InternalServerError' }
-    put:
-      operationId: updateCatalogSettings
-      summary: Update the root library's settings.
-      description: >
-        Admin. An omitted `split_views` keeps the stored value.
-      tags: [libraries]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/CatalogSettingsWriteRequest' }
-      responses:
-        '200':
-          description: The settings as stored.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CatalogSettings' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '500': { $ref: '#/components/responses/InternalServerError' }
-
   /radiobrowser/search:
     get:
       operationId: searchRadioStations
@@ -3902,7 +3860,7 @@ components:
             How the library appears in the SPA sidebar: false is one entry
             whose page switches between its views, true a section of its own
             with one entry per view. Presentation only; `/rest` carries it as
-            `splitViews` (the `musicFolderViews` extension, v2).
+            `splitViews` (the `musicFolderViews` extension, v3).
         icon:
           type: string
           description: >
@@ -3956,34 +3914,8 @@ components:
       description: >
         One way of browsing a library: the ranked Discovery feed, the artist
         index, the release list, or the groupings index (the GROUPING tag;
-        off unless a library or the root opts in). `/rest` advertises the same vocabulary as
+        off unless a library opts in). `/rest` advertises the same vocabulary as
         the `musicFolderViews` extension on getMusicFolders.
-
-    CatalogSettings:
-      type: object
-      properties:
-        split_views:
-          type: boolean
-          description: >
-            How the root library appears in the SPA sidebar: true lists each
-            of its views (Discover, Artists, Albums) as its own entry, false
-            gives it one entry whose page switches between them.
-        show_groupings:
-          type: boolean
-          description: >
-            Whether the root also offers the Groupings view (the GROUPING
-            tag). Off by default.
-      required: [split_views, show_groupings]
-
-    CatalogSettingsWriteRequest:
-      type: object
-      properties:
-        split_views:
-          type: boolean
-          description: Omitted (or explicit null) keeps the stored value.
-        show_groupings:
-          type: boolean
-          description: Omitted (or explicit null) keeps the stored value.
 
     LibraryList:
       type: object
