@@ -229,6 +229,19 @@ describe('useQueryText', () => {
         expect(router.currentRoute.value.query.q).toBe('bjo')
     })
 
+    // For a host that drops ?q= in a navigation of its own (Albums turning
+    // favorites off): the text goes, and no late write puts ?q= back.
+    it('discard() forgets the text and a pending write without writing', async () => {
+        const replace = vi.spyOn(router, 'replace')
+        const { api } = await host('/a')
+        api.text.value = 'bj'
+        api.discard()
+        expect(api.text.value).toBe('')
+        vi.advanceTimersByTime(QUERY_TEXT_DEBOUNCE_MS)
+        await flushPromises()
+        expect(replace).not.toHaveBeenCalled()
+    })
+
     it('cancels a pending write when the host unmounts', async () => {
         const { api, wrapper } = await host('/a')
         api.text.value = 'bj'

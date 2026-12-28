@@ -5,12 +5,21 @@ import AlbumCard from '@/components/library/AlbumCard.vue'
 import { ALBUM_PAGE_SIZE } from '@/composables/useAlbumTable'
 import { useAlbumSource } from '@/composables/useLibrarySource'
 
-const props = defineProps<{ folderId?: number; favoritesOnly?: boolean; releaseType?: string }>()
+// q / filterKey: the header filter text, live and applied (see ArtistGrid). It
+// narrows the favorites only: the full album list is paged.
+const props = defineProps<{
+    folderId?: number
+    favoritesOnly?: boolean
+    releaseType?: string
+    q?: string
+    filterKey?: string
+}>()
 
-const { total, letters, items, isLoading, error, ensureRange } = useAlbumSource(
+const { total, unfilteredTotal, letters, items, isLoading, error, ensureRange } = useAlbumSource(
     toRef(props, 'folderId'),
     computed(() => props.favoritesOnly === true),
-    computed(() => props.releaseType)
+    computed(() => props.releaseType),
+    { q: () => props.q }
 )
 
 function onLazyLoad(first: number, last: number): void {
@@ -27,17 +36,22 @@ function onLazyLoad(first: number, last: number): void {
             <i class="ms-warning" style="font-size: 3rem"></i>
             <p>Could not load albums</p>
         </div>
-        <div v-else-if="total === 0" class="empty-state">
+        <div v-else-if="unfilteredTotal === 0" class="empty-state">
             <i :class="favoritesOnly ? 'mso-favorite' : 'ms-music-note'" style="font-size: 3rem"></i>
             <p v-if="favoritesOnly">No favorite albums yet</p>
             <p v-else>No albums found</p>
         </div>
-        <!-- Keyed on the source too: switching between all albums, favorites, or a
-             release-type tab swaps the whole dataset, so the grid must remeasure
-             rather than keep the previous scroll offset and row range. -->
+        <div v-else-if="total === 0" class="empty-state no-matches">
+            <i class="ms-search-off" style="font-size: 3rem"></i>
+            <p>No matches for “{{ q?.trim() }}”</p>
+        </div>
+        <!-- Keyed on the source too: switching between all albums, favorites, a
+             release-type tab or an applied filter swaps the whole dataset, so the
+             grid must remeasure rather than keep the previous scroll offset and
+             row range. -->
         <VirtualCardGrid
             v-else
-            :key="`${folderId ?? 'all'}-${favoritesOnly ? 'fav' : 'all'}-${releaseType ?? 'all'}`"
+            :key="`${folderId ?? 'all'}-${favoritesOnly ? 'fav' : 'all'}-${releaseType ?? 'all'}-${filterKey ?? ''}`"
             :items="items"
             :letters="letters"
             :total="total"

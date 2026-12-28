@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { h, ref } from 'vue'
+import { h, ref, toValue } from 'vue'
+import type { MaybeRefOrGetter } from 'vue'
 import { mount } from '@vue/test-utils'
 
 const state = {
     total: ref(2),
+    unfilteredTotal: ref(2),
+    filtering: ref(false),
     letters: ref([{ name: 'A', offset: 0, count: 2 }]),
     items: ref<Array<{ id: string; name: string }>>([
         { id: 'ar1', name: 'A' },
@@ -13,9 +16,15 @@ const state = {
     error: ref<unknown>(null)
 }
 const favoritesFlags: boolean[] = []
+let sourceOptions: { q?: MaybeRefOrGetter<string | undefined> } | undefined
 vi.mock('@/composables/useLibrarySource', () => ({
-    useArtistSource: (_folderId: unknown, favoritesOnly: { value: boolean }) => {
+    useArtistSource: (
+        _folderId: unknown,
+        favoritesOnly: { value: boolean },
+        options?: { q?: MaybeRefOrGetter<string | undefined> }
+    ) => {
         favoritesFlags.push(favoritesOnly.value)
+        sourceOptions = options
         return { ...state }
     }
 }))
@@ -35,7 +44,11 @@ const VirtualCardGridStub = {
 
 import ArtistGrid from '@/components/library/ArtistGrid.vue'
 
-const mountGrid = (props: { folderId?: number; favoritesOnly?: boolean } = { folderId: 1 }) =>
+const mountGrid = (
+    props: { folderId?: number; favoritesOnly?: boolean; q?: string; filterKey?: string } = {
+        folderId: 1
+    }
+) =>
     mount(ArtistGrid, {
         props,
         global: { stubs: { VirtualCardGrid: VirtualCardGridStub, ArtistCard: true } }
@@ -44,6 +57,7 @@ const mountGrid = (props: { folderId?: number; favoritesOnly?: boolean } = { fol
 describe('ArtistGrid', () => {
     afterEach(() => {
         state.total.value = 2
+        state.unfilteredTotal.value = 2
         state.items.value = [
             { id: 'ar1', name: 'A' },
             { id: 'ar2', name: 'B' }
@@ -66,6 +80,7 @@ describe('ArtistGrid', () => {
 
     it('shows an empty state when there are no artists', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         state.items.value = []
         const w = mountGrid()
         expect(w.text()).toContain('No artists found')
@@ -81,6 +96,7 @@ describe('ArtistGrid', () => {
 
     it('names the favorites filter in the empty state rather than claiming no artists exist', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         state.items.value = []
         const w = mountGrid({ folderId: 1, favoritesOnly: true })
         expect(w.text()).toContain('No favorite artists yet')
@@ -99,6 +115,34 @@ describe('ArtistGrid', () => {
         const w = mountGrid({ folderId: 1 })
         expect(mountCount).toBe(1)
         await w.setProps({ favoritesOnly: true })
+        expect(mountCount).toBe(2)
+    })
+
+    it('hands the live filter text to the source', async () => {
+        const w = mountGrid({ folderId: 1, q: 'bj' })
+        expect(toValue(sourceOptions?.q)).toBe('bj')
+        await w.setProps({ q: 'bjo' })
+        expect(toValue(sourceOptions?.q)).toBe('bjo')
+    })
+
+    // A filter that matches nothing is not an empty library.
+    it('names the filter text when nothing matches', () => {
+        state.total.value = 0
+        state.items.value = []
+        const w = mountGrid({ folderId: 1, q: ' bjo ' })
+        expect(w.find('.no-matches').text()).toContain('No matches for “bjo”')
+        expect(w.text()).not.toContain('No artists found')
+    })
+
+    // Keyed on the applied (debounced) text: one remount per typing pause, not
+    // one per keystroke.
+    it('re-mounts the grid when the applied filter changes, not on each keystroke', async () => {
+        mountCount = 0
+        const w = mountGrid({ folderId: 1 })
+        await w.setProps({ q: 'b' })
+        await w.setProps({ q: 'bj' })
+        expect(mountCount).toBe(1)
+        await w.setProps({ filterKey: 'bj' })
         expect(mountCount).toBe(2)
     })
 })

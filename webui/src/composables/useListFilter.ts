@@ -123,6 +123,9 @@ export const QUERY_TEXT_DEBOUNCE_MS = 150
  * - `applied`: the text as it stands in the URL — the debounced value, for
  *   whatever should change once per typing pause rather than per keystroke.
  * - `clear()`: empties the text and drops `?q=` at once.
+ * - `discard()`: empties the text and drops a pending write, leaving the URL
+ *   alone — for a host that drops `?q=` in a navigation of its own, which a
+ *   late write would otherwise undo.
  *
  * A view reused across routes (Library switching views) gets its text back from
  * the new route, and a write still pending for the old one is dropped.
@@ -131,6 +134,7 @@ export function useQueryText(): {
     text: WritableComputedRef<string>
     applied: ComputedRef<string>
     clear: () => void
+    discard: () => void
 } {
     const route = useRoute()
     const router = useRouter()
@@ -196,5 +200,10 @@ export function useQueryText(): {
         write('')
     }
 
-    return { text, applied, clear }
+    function discard(): void {
+        cancel()
+        local.value = ''
+    }
+
+    return { text, applied, clear, discard }
 }

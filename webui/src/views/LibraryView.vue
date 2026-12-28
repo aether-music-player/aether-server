@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import SelectButton from 'primevue/selectbutton'
 import ToggleButton from 'primevue/togglebutton'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
+import SearchField from '@/components/common/SearchField.vue'
 import AlbumListView from '@/components/library/AlbumListView.vue'
 import AlbumGrid from '@/components/library/AlbumGrid.vue'
 import ArtistListView from '@/components/library/ArtistListView.vue'
@@ -12,10 +13,8 @@ import GroupingListView from '@/components/library/GroupingListView.vue'
 import GroupingGrid from '@/components/library/GroupingGrid.vue'
 import DiscoveryFeed from '@/components/library/DiscoveryFeed.vue'
 import { useCatalogView, useMusicFolders, useReleaseTypes } from '@/composables/useSubsonicQueries'
-import { useAlbumIndex } from '@/composables/useAlbumIndex'
-import { useArtistTable } from '@/composables/useArtistTable'
-import { useGroupingTable } from '@/composables/useGroupingTable'
-import { useStarredAlbums, useStarredArtists } from '@/composables/useStarred'
+import { useAlbumSource, useArtistSource, useGroupingSource } from '@/composables/useLibrarySource'
+import { useQueryText } from '@/composables/useListFilter'
 import { useDiscoveryFeed } from '@/composables/useDiscovery'
 import { useViewport } from '@/composables/useViewport'
 import { useUiStore } from '@/store/uiStore'
@@ -159,8 +158,42 @@ const favoritesOnly = computed<boolean>({
         const query = { ...route.query }
         if (v) query.favorites = '1'
         else delete query.favorites
+        // Albums without favorites hide the filter field (the paged list is not
+        // filtered in the browser), so the filter goes with it: a ?q= nobody
+        // can see would only confuse.
+        if (!v && viewMode.value === 'albums') {
+            delete query.q
+            discardFilter()
+        }
         router.replace({ query })
     }
+})
+
+// The header filter bar, on the views whose list arrives whole: Artists,
+// Groupings, and the favorites of Albums (Artists' favorites are covered by
+// Artists). Its text lives in ?q=; a view switch drops it with the rest of the
+// query (viewPath), as each view lists a different type of item.
+const {
+    text: filterModel,
+    applied: filterApplied,
+    clear: clearFilter,
+    discard: discardFilter
+} = useQueryText()
+const showsFilter = computed(
+    () =>
+        viewKnown.value &&
+        (viewMode.value === 'artists' ||
+            viewMode.value === 'groupings' ||
+            (viewMode.value === 'albums' && favoritesOnly.value))
+)
+// The live text (every keystroke) narrows the lists; the applied one (?q=,
+// once typing pauses) keys the grids so they start at the top once per pause.
+// A stale ?q= on a view without the field narrows nothing.
+const filterText = computed(() => (showsFilter.value ? filterModel.value : ''))
+const filterKey = computed(() => (showsFilter.value ? filterApplied.value : ''))
+const filterPlaceholder = computed(() => {
+    if (favoritesOnly.value) return 'Filter favorites'
+    return viewMode.value === 'groupings' ? 'Filter collections' : 'Filter artists'
 })
 
 const RELEASE_TYPE_LABELS: Record<string, string> = {
@@ -217,27 +250,37 @@ const releaseTypeOptions = computed(() => {
     ]
 })
 
-// Header counts — only the shown view's ACTIVE SOURCE is fetched, so the count
-// never costs a request the body isn't already making (the pairs share a query
-// cache entry with the grid/list below).
-const { total: albumTotal } = useAlbumIndex(
-    folderId,
-    { enabled: computed(() => showingAlbums.value && !favoritesOnly.value) },
-    releaseTypeParam
-)
-const { total: artistTotal } = useArtistTable(folderId, {
-    enabled: computed(() => showingArtists.value && !favoritesOnly.value)
+// Header counts — the same sources the bodies read, with the same filter text,
+// so the header's "N of M" and the list below come from one function over one
+// cache entry and cannot drift. Only the shown view's ACTIVE SOURCE is fetched,
+// so the count never costs a request the body isn't already making.
+const albumSource = useAlbumSource(folderId, favoritesOnly, releaseTypeParam, {
+    q: filterText,
+    enabled: showingAlbums
 })
-const { total: groupingTotal } = useGroupingTable(folderId, { enabled: showingGroupings })
-const { total: starredAlbumTotal } = useStarredAlbums(folderId, {
-    enabled: computed(() => showingAlbums.value && favoritesOnly.value)
+const artistSource = useArtistSource(folderId, favoritesOnly, {
+    q: filterText,
+    enabled: showingArtists
 })
-const { total: starredArtistTotal } = useStarredArtists(folderId, {
-    enabled: computed(() => showingArtists.value && favoritesOnly.value)
-})
+const groupingSource = useGroupingSource(folderId, { q: filterText, enabled: showingGroupings })
 // Shares its query cache entry with the DiscoveryFeed in the body (same folder),
 // so reading the count here costs no extra request.
 const { items: discoveryItems } = useDiscoveryFeed(folderId, { enabled: showingDiscover })
+
+// "12 artists", or "3 of 12 artists" while the filter narrows the list — shown
+// even at "0 of 12", so a filter that matches nothing still says what it
+// narrowed. Nothing when there is nothing to count.
+function countSummary(
+    source: { total: { value: number }; unfilteredTotal: { value: number }; filtering: { value: boolean } },
+    one: string,
+    many: string
+): string {
+    const of = source.unfilteredTotal.value
+    if (of === 0) return ''
+    const unit = of === 1 ? one : many
+    return source.filtering.value ? `${source.total.value} of ${of} ${unit}` : `${of} ${unit}`
+}
+
 const summary = computed(() => {
     if (viewMode.value === 'discover') {
         const n = discoveryItems.value.length
@@ -248,27 +291,36 @@ const summary = computed(() => {
     // view already names the type, and a phone header has no room for the longer
     // form.
     if (favoritesOnly.value) {
-        const n = viewMode.value === 'albums' ? starredAlbumTotal.value : starredArtistTotal.value
-        return n > 0 ? `${n} favorite${n === 1 ? '' : 's'}` : ''
+        const source = viewMode.value === 'albums' ? albumSource : artistSource
+        return countSummary(source, 'favorite', 'favorites')
     }
-    if (viewMode.value === 'albums') {
-        return albumTotal.value > 0
-            ? `${albumTotal.value} ${albumTotal.value === 1 ? 'release' : 'albums'}`
-            : ''
-    }
+    if (viewMode.value === 'albums') return countSummary(albumSource, 'release', 'albums')
     if (viewMode.value === 'groupings') {
-        return groupingTotal.value > 0
-            ? `${groupingTotal.value} ${groupingTotal.value === 1 ? 'collection' : 'collections'}`
-            : ''
+        return countSummary(groupingSource, 'collection', 'collections')
     }
-    return artistTotal.value > 0
-        ? `${artistTotal.value} ${artistTotal.value === 1 ? 'artist' : 'artists'}`
-        : ''
+    return countSummary(artistSource, 'artist', 'artists')
 })
 </script>
 
 <template>
-    <ContentScaffold :title="folderName" :summary="summary" :rail="drawsRail">
+    <ContentScaffold
+        :title="folderName"
+        :summary="summary"
+        :rail="drawsRail"
+        :filter-active="filterApplied !== ''"
+        @filter-close="clearFilter"
+    >
+        <template v-if="showsFilter" #filter>
+            <SearchField
+                v-model="filterModel"
+                size="compact"
+                :placeholder="filterPlaceholder"
+                :resettable="filterModel !== ''"
+                reset-label="Clear filter"
+                clear-on-escape
+                @reset="clearFilter"
+            />
+        </template>
         <template #actions>
             <!-- The view switcher comes first: it decides what the filters
                  after it narrow. Same button-group look as the filters. -->
@@ -344,24 +396,43 @@ const summary = computed(() => {
                 :folderId="folderId"
                 :favoritesOnly="favoritesOnly"
                 :releaseType="releaseTypeParam"
+                :q="filterText"
+                :filterKey="filterKey"
             />
             <AlbumGrid
                 v-else-if="viewMode === 'albums'"
                 :folderId="folderId"
                 :favoritesOnly="favoritesOnly"
                 :releaseType="releaseTypeParam"
+                :q="filterText"
+                :filterKey="filterKey"
             />
             <GroupingListView
                 v-else-if="viewMode === 'groupings' && layout === 'list'"
                 :folderId="folderId"
+                :q="filterText"
+                :filterKey="filterKey"
             />
-            <GroupingGrid v-else-if="viewMode === 'groupings'" :folderId="folderId" />
+            <GroupingGrid
+                v-else-if="viewMode === 'groupings'"
+                :folderId="folderId"
+                :q="filterText"
+                :filterKey="filterKey"
+            />
             <ArtistListView
                 v-else-if="layout === 'list'"
                 :folderId="folderId"
                 :favoritesOnly="favoritesOnly"
+                :q="filterText"
+                :filterKey="filterKey"
             />
-            <ArtistGrid v-else :folderId="folderId" :favoritesOnly="favoritesOnly" />
+            <ArtistGrid
+                v-else
+                :folderId="folderId"
+                :favoritesOnly="favoritesOnly"
+                :q="filterText"
+                :filterKey="filterKey"
+            />
         </template>
     </ContentScaffold>
 </template>

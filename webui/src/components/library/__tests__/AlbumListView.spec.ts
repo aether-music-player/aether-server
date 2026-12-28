@@ -6,6 +6,8 @@ const ensureRange = vi.fn()
 const scrollToIndex = vi.fn()
 const state = {
     total: ref(3),
+    unfilteredTotal: ref(3),
+    filtering: ref(false),
     letters: ref([{ name: 'A', offset: 0, count: 3 }]),
     items: ref([{ id: 'al0', name: 'A0' }, undefined, undefined]),
     isLoading: ref(false),
@@ -45,6 +47,7 @@ const mountView = (props: { folderId?: number; favoritesOnly?: boolean } = { fol
 describe('AlbumListView', () => {
     afterEach(() => {
         state.total.value = 3
+        state.unfilteredTotal.value = 3
         ensureRange.mockClear()
         scrollToIndex.mockClear()
         favoritesFlags.length = 0
@@ -72,6 +75,7 @@ describe('AlbumListView', () => {
 
     it('shows an empty state when there are no albums', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         const w = mountView()
         expect(w.text()).toContain('No albums found')
     })
@@ -91,6 +95,7 @@ describe('AlbumListView', () => {
 
     it('names the favorites filter in the empty state rather than claiming no albums exist', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         const w = mountView({ folderId: 1, favoritesOnly: true })
         expect(w.text()).toContain('No favorite albums yet')
         expect(w.text()).not.toContain('No albums found')

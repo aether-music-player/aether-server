@@ -5,6 +5,8 @@ import { mount } from '@vue/test-utils'
 const ensureRange = vi.fn()
 const state = {
     total: ref(2),
+    unfilteredTotal: ref(2),
+    filtering: ref(false),
     letters: ref([{ name: 'A', offset: 0, count: 2 }]),
     items: ref<Array<{ id: string; name: string } | undefined>>([
         { id: 'al1', name: 'A' },
@@ -46,6 +48,7 @@ const mountGrid = (props: { folderId?: number; favoritesOnly?: boolean } = { fol
 describe('AlbumGrid', () => {
     afterEach(() => {
         state.total.value = 2
+        state.unfilteredTotal.value = 2
         state.isLoading.value = false
         state.error.value = null
         ensureRange.mockClear()
@@ -70,12 +73,14 @@ describe('AlbumGrid', () => {
 
     it('shows an empty state when there are no albums', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         const w = mountGrid()
         expect(w.text()).toContain('No albums found')
     })
 
     it('names the favorites filter in the empty state rather than claiming no albums exist', () => {
         state.total.value = 0
+        state.unfilteredTotal.value = 0
         const w = mountGrid({ folderId: 1, favoritesOnly: true })
         expect(w.text()).toContain('No favorite albums yet')
         expect(w.text()).not.toContain('No albums found')
