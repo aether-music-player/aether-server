@@ -96,7 +96,9 @@ When a view diverges from these registries, the registry wins.
   drift. The field is a compact `SearchField` (`size="compact"`,
   `clear-on-escape`) in `ContentScaffold`'s `#filter` slot. Not offered where
   the list is paged or ranked: Library › Albums without ★ (turning ★ off there
-  drops `?q=`; a server-side filter is a separate task), Discover, and detail
+  drops `?q=`, and so does reaching it with a `?q=`, a link or a back step —
+  `showsFilter` in `LibraryView` is the one place that says where the field
+  shows; a server-side filter is a separate task), Discover, and detail
   views. Switching Library views drops `?q=` with the rest of the query.
 - `composables/` — all non-trivial logic. Server state goes through
   TanStack query composables (`useSubsonicQueries.ts` with a central

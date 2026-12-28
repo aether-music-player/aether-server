@@ -192,6 +192,29 @@ const showsFilter = computed(
 // A stale ?q= on a view without the field narrows nothing.
 const filterText = computed(() => (showsFilter.value ? filterModel.value : ''))
 const filterKey = computed(() => (showsFilter.value ? filterApplied.value : ''))
+// Albums shows the field only with favorites on, so a ?q= reaching it with them
+// off (a link, a back step) would sit hidden until favorites turned on and then
+// apply at once. It is dropped instead, as turning favorites off does. Albums
+// only: elsewhere a view switch already drops ?q=, and the root does not know
+// whether it offers Groupings before its catalog descriptor arrives.
+const hiddenAlbumsQuery = computed(
+    () =>
+        viewKnown.value &&
+        viewMode.value === 'albums' &&
+        !showsFilter.value &&
+        typeof route.query.q === 'string'
+)
+watch(
+    hiddenAlbumsQuery,
+    (hidden) => {
+        if (!hidden) return
+        const query = { ...route.query }
+        delete query.q
+        discardFilter()
+        void router.replace({ query })
+    },
+    { immediate: true }
+)
 const filterPlaceholder = computed(() => {
     if (favoritesOnly.value) return 'Filter favorites'
     return viewMode.value === 'groupings' ? 'Filter collections' : 'Filter artists'

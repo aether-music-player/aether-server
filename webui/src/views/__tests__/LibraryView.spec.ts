@@ -889,6 +889,23 @@ describe('LibraryView filter bar', () => {
         expect(w.findComponent(AlbumGridStub).props('q')).toBe('')
         expect(w.find('.scaffold-summary').text()).toBe('1240 albums')
     })
+
+    // A link to Albums without favorites carrying ?q=: a hidden filter that
+    // turning favorites on would suddenly apply. It is dropped instead, and the
+    // rest of the query stays.
+    it('drops a ?q= that Albums without favorites does not show', () => {
+        route.params = { folderId: '1', mode: 'albums' }
+        route.query = { releaseType: 'EP', q: 'kid' }
+        mountView()
+        expect(replace).toHaveBeenCalledWith({ query: { releaseType: 'EP' } })
+    })
+
+    it('keeps the ?q= of Albums with favorites', () => {
+        route.params = { folderId: '1', mode: 'albums' }
+        route.query = { favorites: '1', q: 'kid' }
+        mountView()
+        expect(replace).not.toHaveBeenCalled()
+    })
 })
 
 // The root (no folderId) is the whole catalog, and opens on its Discover feed.
