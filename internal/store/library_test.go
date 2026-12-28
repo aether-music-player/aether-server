@@ -213,6 +213,50 @@ func TestUpdateLibraryKeepsPosition(t *testing.T) {
 	}
 }
 
+// An empty table gets Main, unfiltered and first, once.
+func TestEnsureDefaultLibraryCreatesMainOnce(t *testing.T) {
+	s := testStore(t)
+	created, err := s.EnsureDefaultLibrary(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created {
+		t.Fatal("expected Main to be created on an empty table")
+	}
+	if created, err = s.EnsureDefaultLibrary(t.Context()); err != nil || created {
+		t.Fatalf("second run: got created=%v err=%v, want false and no error", created, err)
+	}
+	libs, err := s.ListLibraries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(libs) != 1 {
+		t.Fatalf("expected one library, got %d", len(libs))
+	}
+	main := libs[0]
+	if main.Name != "Main" || !slices.Equal(main.Views, model.DefaultLibraryViews()) ||
+		main.DefaultView != model.ViewDiscover || !main.SplitViews || main.Icon != "library_music" ||
+		len(main.Filters) != 0 || main.Position != 0 || main.HideFromArtistIndex {
+		t.Fatalf("unexpected seed: %+v", main)
+	}
+}
+
+// Any library, Main or not, means nothing is seeded.
+func TestEnsureDefaultLibrarySkipsWhenAnyExists(t *testing.T) {
+	s := testStore(t)
+	createLibraries(t, s, "Jazz")
+	created, err := s.EnsureDefaultLibrary(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatal("expected no seed when a library exists")
+	}
+	if got, want := listedNames(t, s), []string{"Jazz"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
 func TestCreateLibraryDuplicateName(t *testing.T) {
 	s := testStore(t)
 	if err := s.CreateLibrary(&model.Library{Name: "Main"}); err != nil {

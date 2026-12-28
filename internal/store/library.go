@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/aether-music-player/aether-server/internal/model"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -29,15 +30,50 @@ func (s *Store) GetLibrary(id uint) (model.Library, error) {
 // CreateLibrary stores a new library last in the order: whatever Position it
 // carries is replaced by one past the highest stored.
 func (s *Store) CreateLibrary(lib *model.Library) error {
-	return s.Transaction(func(tx *Store) error {
+	// s.db.Transaction, not s.Transaction: inside a caller's transaction this
+	// nests as a savepoint and keeps that transaction's context.
+	return s.db.Transaction(func(tx *gorm.DB) error {
 		var next int
-		if err := tx.db.Model(&model.Library{}).
+		if err := tx.Model(&model.Library{}).
 			Select("COALESCE(MAX(position) + 1, 0)").Scan(&next).Error; err != nil {
 			return err
 		}
 		lib.Position = next
-		return tx.db.Create(lib).Error
+		return tx.Create(lib).Error
 	})
+}
+
+// EnsureDefaultLibrary creates the library "Main" — no filters, so the whole
+// catalog, every default view opening on Discover, one sidebar entry per view —
+// when no library exists, and reports whether it did. Main is an ordinary
+// library: once deleted, it only comes back while the table is empty.
+func (s *Store) EnsureDefaultLibrary(ctx context.Context) (bool, error) {
+	created := false
+	err := s.TransactionContext(ctx, func(tx *Store) error {
+		var n int64
+		if err := tx.db.Model(&model.Library{}).Count(&n).Error; err != nil {
+			return err
+		}
+		if n > 0 {
+			return nil
+		}
+		main := model.Library{
+			Name:        "Main",
+			Views:       model.DefaultLibraryViews(),
+			DefaultView: model.ViewDiscover,
+			SplitViews:  true,
+			Icon:        "library_music",
+		}
+		if err := tx.CreateLibrary(&main); err != nil {
+			return err
+		}
+		created = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return created, nil
 }
 
 // OrderMismatchError is ReorderLibraries' refusal of an id list that is not an
