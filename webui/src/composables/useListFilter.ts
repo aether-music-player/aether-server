@@ -171,7 +171,10 @@ export function useQueryText(): {
     }
 
     function write(value: string): void {
-        if (value === applied.value) return
+        // The URL already reads `value`, and no write of ours is in flight to
+        // change it after us. One that is would land later and win, so it is
+        // overridden even when the URL looks right.
+        if (value === applied.value && written === null) return
         written = value
         const query = { ...route.query }
         if (value) query.q = value

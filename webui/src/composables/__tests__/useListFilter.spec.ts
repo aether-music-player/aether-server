@@ -217,6 +217,18 @@ describe('useQueryText', () => {
         expect(router.currentRoute.value.query).toEqual({})
     })
 
+    // The debounced write already started but has not landed: the URL still
+    // reads no ?q=, yet clear() must not leave that write to land afterwards.
+    it('clear() overrides a write still in flight', async () => {
+        const { api } = await host('/a')
+        api.text.value = 'bj'
+        vi.advanceTimersByTime(QUERY_TEXT_DEBOUNCE_MS)
+        api.clear()
+        await flushPromises()
+        expect(router.currentRoute.value.query).toEqual({})
+        expect(api.text.value).toBe('')
+    })
+
     // A view reused across a route change must not write the old text onto the
     // new route when its timer fires late.
     it('drops a pending write when the route changes, and resyncs the text', async () => {
