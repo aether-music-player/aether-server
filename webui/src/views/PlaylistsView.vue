@@ -186,7 +186,9 @@ const handleCreate = () => {
             />
         </template>
 
-        <div class="playlists-scroll">
+        <!-- Keyed on the applied (debounced) ?q=, like the other views'
+             scrollers: a new filter starts at the top, once per typing pause. -->
+        <div :key="filterApplied" class="playlists-scroll">
             <div v-if="isLoading" class="loading">
                 <i class="icon-spin ms-progress-activity" style="font-size: 2rem"></i>
             </div>

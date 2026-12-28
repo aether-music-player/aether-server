@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import PrimeVue from 'primevue/config'
 
 const playlists = ref<any[]>([])
@@ -11,7 +11,8 @@ vi.mock('@/composables/useSubsonicQueries', () => ({
 }))
 
 const replaceSpy = vi.fn()
-const route = { query: {} as Record<string, unknown> }
+// Reactive so a test can move ?q= under a mounted view, as the router does.
+const route = reactive({ query: {} as Record<string, unknown> })
 vi.mock('vue-router', () => ({
     useRoute: () => route,
     useRouter: () => ({ replace: replaceSpy })
@@ -274,6 +275,23 @@ describe('PlaylistsView filter bar', () => {
         expect(w.text()).not.toContain('No playlists')
         expect(summary(w)).toBe('0 of 2 playlists')
     })
+
+    // Keyed on the applied (debounced) ?q= like the other views' scrollers
+    // (AETHER-3 D22/D25): a new scroller starts at the top, once per typing
+    // pause rather than once per keystroke.
+    it.each(['grid', 'list'])(
+        'replaces the %s scroller when the applied filter changes, not on each keystroke',
+        async (view) => {
+            route.query = view === 'list' ? { view } : {}
+            const w = mountView()
+            const before = w.find('.playlists-scroll').element
+            await w.find('.scaffold-filter input').setValue('mi')
+            expect(w.find('.playlists-scroll').element).toBe(before)
+            route.query = { ...route.query, q: 'mi' }
+            await nextTick()
+            expect(w.find('.playlists-scroll').element).not.toBe(before)
+        }
+    )
 
     it('clearing the field restores the list and drops ?q= at once', async () => {
         route.query = { q: 'two' }
