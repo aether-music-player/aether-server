@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import PrimeVue from 'primevue/config'
+import Tooltip from 'primevue/tooltip'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
+import SearchField from '@/components/common/SearchField.vue'
 
 const push = vi.fn()
 vi.mock('vue-router', () => ({
@@ -290,6 +292,45 @@ describe('filter slot', () => {
             await nextTick()
             await nextTick()
             expect(w.find('.filter-probe').exists()).toBe(true)
+            w.unmount()
+        })
+
+        // The field's clear button removes itself once the text is gone, and a
+        // tap leaves focus outside the row (iOS Safari never focuses a tapped
+        // button): clearing must still keep the row open, as Escape on a field
+        // with text does.
+        it('stays open when its clear button is tapped', async () => {
+            const text = ref('kid')
+            const Host = defineComponent({
+                setup: () => () =>
+                    h(
+                        ContentScaffold,
+                        { title: 'Library', filterActive: text.value !== '' },
+                        {
+                            filter: () =>
+                                h(SearchField, {
+                                    modelValue: text.value,
+                                    'onUpdate:modelValue': (v: string) => (text.value = v),
+                                    size: 'compact',
+                                    clearOnEscape: true,
+                                    resettable: text.value !== '',
+                                    onReset: () => (text.value = '')
+                                })
+                        }
+                    )
+            })
+            const w = mount(Host, {
+                global: { plugins: [PrimeVue], directives: { tooltip: Tooltip } },
+                attachTo: document.body
+            })
+            ;(document.activeElement as HTMLElement | null)?.blur()
+            await w.find('.reset-search').trigger('click')
+            await nextTick()
+            await nextTick()
+            expect(text.value).toBe('')
+            expect(w.find('.scaffold-filter--row input').exists()).toBe(true)
+            expect(w.find('.reset-search').exists()).toBe(false)
+            expect(w.findComponent(ContentScaffold).emitted('filter-close')).toBeUndefined()
             w.unmount()
         })
 

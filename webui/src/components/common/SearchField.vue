@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
 
@@ -45,6 +46,17 @@ const emit = defineEmits<{
     (e: 'submit'): void
 }>()
 
+const wrapper = ref<HTMLElement | null>(null)
+
+// The reset button leaves as soon as nothing is left to reset, so focus goes
+// back to the input first: the clear is then the field's own, like Escape with
+// text — the phone header keeps a focused field open when the filter stops
+// applying (iOS Safari never focuses a tapped button, so it must be set here).
+function onReset(): void {
+    wrapper.value?.querySelector('input')?.focus()
+    emit('reset')
+}
+
 function onEscape(event: KeyboardEvent): void {
     if (!props.clearOnEscape || props.modelValue === '') return
     event.stopPropagation()
@@ -54,6 +66,7 @@ function onEscape(event: KeyboardEvent): void {
 
 <template>
     <span
+        ref="wrapper"
         class="search-input-wrapper"
         :class="{ 'search-input-wrapper--compact': size === 'compact' }"
     >
@@ -82,7 +95,7 @@ function onEscape(event: KeyboardEvent): void {
                 rounded
                 v-tooltip.bottom="resetLabel"
                 :aria-label="resetLabel"
-                @click="emit('reset')"
+                @click="onReset"
             />
         </span>
     </span>
