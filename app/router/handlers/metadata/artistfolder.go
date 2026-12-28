@@ -129,10 +129,9 @@ type artistImageResult struct {
 // setArtistImage writes an artist portrait as artist.jpg, converted to JPEG,
 // into the SELECTED folder. The image is either an uploaded file ("image") or
 // an online pick ("mbid" + "url") downloaded from the providers. Nothing is
-// written to the
-// index: the DB catches up through a targeted re-index of one track
-// under the folder, whose reconcile pass detects the file as the artist's
-// image (a soft fallback — a managed/DB image still wins).
+// written to the index: the DB catches up through a targeted re-index of one
+// track under the folder, whose reconcile pass detects the file as the
+// artist's image (a soft fallback — a managed/DB image still wins).
 func (h *ImagesHandler) setArtistImage(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPictureRequestBytes)
 	if err := r.ParseMultipartForm(pictureMultipartMemory); err != nil { //nolint:gosec // G120: body is bounded by http.MaxBytesReader on the previous line
