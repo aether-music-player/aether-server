@@ -107,8 +107,9 @@ func DeleteEmbeddedPicture(path, typeID string) error {
 // leftover artist.gif would keep being served in place of a new artist.jpg.
 var coverSiblingExts = []string{"jpg", "jpeg", "png", "gif", "bmp", "webp"}
 
-// WriteFolderPicture writes data to dir as <base>.<ext> (jpg or png),
-// replacing any existing <base> image in any recognised format, and returns
+// WriteFolderPicture writes data to dir as <base>.<ext> (jpg or png; the
+// editor's handlers always pass jpg with JPEG bytes), replacing any existing
+// <base> image in any recognised format, and returns
 // the written file's absolute path. The write is atomic (temp file + rename)
 // so a served picture is never partial.
 func WriteFolderPicture(dir, base, ext string, data []byte) (string, error) {

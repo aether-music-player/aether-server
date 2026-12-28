@@ -179,6 +179,13 @@ and hands the results to the same `reconcile` step 4 uses. Inadmissible paths
 are silently skipped and counted in `ScanStats.TracksSkipped`; only real
 tag-read failures land in `ScanStats.Errors`.
 
+Picture writes (`applyPicture`, `setArtistImage`) are always JPEG: the source
+goes through `libs/imageconv.ToJPEG` (JPEG byte-identical, anything else
+flattened onto white at quality 85; undecodable or above 64 MP answers 400), so
+a folder write is always `<base>.jpg` — removing a stale `cover.png` — and an
+embedded write is `image/jpeg`. Covers already on disk stay until their next
+save.
+
 The metadata editor never calls `RescanPaths` directly. Every write handler
 (`app/router/handlers/metadata`: `updateTracks`, `applyPicture`, `removals`,
 and the artist-folder `setArtistImage`/`deleteArtistImage`) writes to disk
