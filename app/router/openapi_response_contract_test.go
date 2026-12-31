@@ -719,6 +719,25 @@ func TestContractTokensCreateAndList(t *testing.T) {
 	assertJSONResponse(t, doc, "listTokens", http.StatusOK, w)
 }
 
+// --- Log out other devices: the counts body ---
+
+func TestContractLogoutOtherDevices(t *testing.T) {
+	doc := specDoc(t)
+	h, _ := newNativeAuthRouter(t)
+	_, other := doLogin(t, h, "bob", "secret")
+	doMintDevice(t, h, other, "contract-other", "Other")
+	_, attach := doLogin(t, h, "bob", "secret")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/logout-others", strings.NewReader(`{}`))
+	attach(req)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /auth/logout-others = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	assertJSONResponse(t, doc, "logoutOtherDevices", http.StatusOK, w)
+}
+
 // TestCreateTokenResultRejectsCredentialTypeMismatch proves the
 // CreateTokenResult oneOf split (aether-v0.yaml) is an enforced "iff", not
 // merely documented prose: a synthetic "apikey" body wrongly carrying

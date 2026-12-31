@@ -942,7 +942,11 @@ paths:
         bcrypt compare), so the response can never be used to enumerate
         accounts. Success sets
         the `sessionCookie` session cookie via `Set-Cookie`; the body itself
-        carries no identity.
+        carries no identity. The session lives server-side; the cookie holds
+        only a signed, encrypted session ID, so logout, a password change or
+        a disable can end it. The cookie is `Secure` only when the request
+        arrived over direct TLS; over plain HTTP (a LAN, or behind a
+        TLS-terminating proxy) it is not, so the browser keeps it.
 
 
         Unlike the rest of `/api/v0`, go-bumbu's own error body —
@@ -989,10 +993,12 @@ paths:
   /auth/logout:
     post:
       operationId: logout
-      summary: Clear the session cookie.
+      summary: End the session and clear its cookie.
       description: >
         Public and idempotent: answers 200 whether or not the caller actually
-        held a session. Owned by go-bumbu's `cookieauth.LogoutHandler`
+        held a session. It destroys the server-side session, so a copy of the
+        cookie taken earlier stops working too. Owned by go-bumbu's
+        `cookieauth.LogoutHandler`
         (`handlers/auth/auth.go`), wrapped by one aether-side addition: an
         optional `{tokenId}` body names the caller's own mintToken session
         token so the server can best-effort revoke it too. A missing or
@@ -1021,10 +1027,14 @@ paths:
         the change — a live session is not by itself authority to change the
         credential that mints it — with per-user brute-force backoff, so a
         stolen session cannot turn this into a password oracle; repeated wrong
-        guesses answer 429 with `Retry-After`. On success the caller's own
-        session cookie is cleared, so this device is signed out and the user
-        re-authenticates with the new password. Native mode only — under
-        proxy-header the IdP owns credentials and this route is unmounted.
+        guesses answer 429 with `Retry-After`. On success every session of the
+        user ends, this one included, and every PAT of the user is deleted —
+        the SPA's session tokens and the client apps' API keys and app
+        passwords alike — so a stolen cookie or token dies with the old
+        password. The caller's own session cookie is cleared, so this device
+        is signed out and the user re-authenticates with the new password.
+        Native mode only — under proxy-header the IdP owns credentials and
+        this route is unmounted.
       tags: [auth]
       requestBody:
         required: true
@@ -1054,6 +1064,51 @@ paths:
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500':
+          description: >
+            An unexpected server-side failure. When the detail reads
+            "password changed, but other sessions or tokens could not be
+            removed", the new password WAS saved and the caller's cookie was
+            cleared, but ending the other sessions or deleting the PATs
+            failed: a stolen cookie or token may still work, so the client
+            must not report a clean change. Any other 500 means nothing
+            changed. A production server masks the detail, so there a client
+            cannot tell the two apart.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /auth/logout-others:
+    post:
+      operationId: logoutOtherDevices
+      summary: Sign out every other device.
+      description: >
+        Any authenticated native user (not admin-gated: it acts only on the
+        caller's own sessions and tokens). Ends every other server-side
+        session of the caller and revokes the caller's mintToken session
+        tokens, except the one the optional `tokenId` names, so this device
+        keeps both its session and its `/rest` token. A missing, unknown or
+        foreign `tokenId`, or a client PAT's, keeps no token: every session
+        token of the caller is revoked, and this session still survives.
+        User-created client PATs (`kind: "client"`) are never touched. Both
+        steps are attempted even when one fails; a failure of either answers
+        500, and some devices may then still be signed in. Native mode only.
+      tags: [auth]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LogoutRequest' }
+      responses:
+        '200':
+          description: The other devices are signed out.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LogoutOthersResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /auth/token:
@@ -1242,7 +1297,10 @@ paths:
         "user"`), or disabling or deleting it, is refused with 409 — this
         CRUD is the only way to grant the admin role, so losing the last one
         would be an unrecoverable lockout; a no-op write (already the target
-        state) is let through.
+        state) is let through. A `password` ends every session of the user
+        and deletes every PAT of the user (session tokens and client apps'
+        API keys and app passwords alike). Disabling the user ends their
+        sessions; their PATs stay but stop working while disabled.
       tags: [users]
       parameters:
         - $ref: '#/components/parameters/UserId'
@@ -1264,7 +1322,17 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
-        '500': { $ref: '#/components/responses/InternalServerError' }
+        '500':
+          description: >
+            An unexpected server-side failure. When the detail reads
+            "password changed, but other sessions or tokens could not be
+            removed", the new password WAS saved, but ending the user's
+            sessions or deleting their PATs failed, and the rest of the
+            update (enabled, role) was not applied. A production server
+            masks the detail.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
     delete:
       operationId: deleteUser
       summary: Delete a native user account.
@@ -3497,10 +3565,26 @@ components:
       type: object
       description: >
         Aether-owned (not go-bumbu): names the caller's own mintToken
-        session token so logout can best-effort revoke it too. Entirely
-        optional — a missing or malformed body never fails the logout.
+        session token. `logout` best-effort revokes it too, and a missing
+        or malformed body never fails the logout. `logoutOtherDevices`
+        keeps it while revoking the caller's other session tokens; there a
+        malformed body is a 400.
       properties:
         tokenId: { type: string }
+
+    LogoutOthersResponse:
+      type: object
+      description: What "log out other devices" ended.
+      properties:
+        sessionsEnded:
+          type: integer
+          minimum: 0
+          description: Other server-side sessions of the caller that were ended.
+        tokensRevoked:
+          type: integer
+          minimum: 0
+          description: Session tokens (mintToken) of the caller that were revoked.
+      required: [sessionsEnded, tokensRevoked]
 
     ChangePasswordRequest:
       type: object

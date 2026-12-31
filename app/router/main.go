@@ -37,6 +37,7 @@ import (
 	"github.com/go-bumbu/userauth/service/password"
 	"github.com/go-bumbu/userauth/service/pat"
 	patdb "github.com/go-bumbu/userauth/service/pat/store/db"
+	"github.com/go-bumbu/userauth/service/session"
 	"github.com/go-bumbu/userauth/service/throttle"
 	"github.com/go-bumbu/userauth/service/user"
 	"github.com/gorilla/mux"
@@ -103,6 +104,10 @@ type Cfg struct {
 	// "native". A password change (self or admin) removes every PAT of the
 	// user through it.
 	PATStore *patdb.Store
+	// SessionRegistry is the server-side session registry behind Sessions;
+	// required when AuthMethod is "native". "Log out other devices" ends the
+	// caller's other sessions through it.
+	SessionRegistry *session.Service
 	// HeaderAuth validates proxy-injected identity headers; nil unless
 	// AuthMethod is "proxy-header". When set, every /api/v0 route except the
 	// public bootstrap set requires a trusted header identity.
@@ -144,9 +149,11 @@ type MainAppHandler struct {
 	sessions       *cookieauth.Manager
 	tokens         *pat.Service
 	patStore       *patdb.Store
-	headerAuth     *headerauth.HeaderHandler
-	adminGroup     string
-	problems       *problemjson.Writer
+	// sessionRegistry is the registry behind sessions (native mode only).
+	sessionRegistry *session.Service
+	headerAuth      *headerauth.HeaderHandler
+	adminGroup      string
+	problems        *problemjson.Writer
 }
 
 func (h *MainAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -277,33 +284,34 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	app := MainAppHandler{
-		router:         r,
-		logger:         logger,
-		taskRunner:     cfg.TaskRunner,
-		reindexBatcher: cfg.ReindexBatcher,
-		taskLogGetter:  cfg.TaskLogGetter,
-		scheduler:      cfg.Scheduler,
-		store:          cfg.Store,
-		dataDir:        cfg.DataDir,
-		scanFolders:    cfg.ScanFolders,
-		tagReader:      cfg.TagReader,
-		artistFetcher:  cfg.ArtistFetcher,
-		artistImages:   cfg.ArtistImages,
-		assets:         assetstore.New(filepath.Join(cfg.DataDir, "metadata")),
-		images:         imagecache.New(filepath.Join(cfg.DataDir, ImageCacheDir)),
-		identifier:     cfg.Identifier,
-		identifyOff:    cfg.IdentifyUnavailableReason,
-		authMethod:     cfg.AuthMethod,
-		users:          cfg.Users,
-		passwords:      cfg.Passwords,
-		loginGuard:     cfg.LoginGuard,
-		reauth:         cfg.Reauth,
-		sessions:       cfg.Sessions,
-		tokens:         cfg.Tokens,
-		patStore:       cfg.PATStore,
-		headerAuth:     cfg.HeaderAuth,
-		adminGroup:     cfg.AdminGroup,
-		problems:       problems.New(cfg.Production),
+		router:          r,
+		logger:          logger,
+		taskRunner:      cfg.TaskRunner,
+		reindexBatcher:  cfg.ReindexBatcher,
+		taskLogGetter:   cfg.TaskLogGetter,
+		scheduler:       cfg.Scheduler,
+		store:           cfg.Store,
+		dataDir:         cfg.DataDir,
+		scanFolders:     cfg.ScanFolders,
+		tagReader:       cfg.TagReader,
+		artistFetcher:   cfg.ArtistFetcher,
+		artistImages:    cfg.ArtistImages,
+		assets:          assetstore.New(filepath.Join(cfg.DataDir, "metadata")),
+		images:          imagecache.New(filepath.Join(cfg.DataDir, ImageCacheDir)),
+		identifier:      cfg.Identifier,
+		identifyOff:     cfg.IdentifyUnavailableReason,
+		authMethod:      cfg.AuthMethod,
+		users:           cfg.Users,
+		passwords:       cfg.Passwords,
+		loginGuard:      cfg.LoginGuard,
+		reauth:          cfg.Reauth,
+		sessions:        cfg.Sessions,
+		tokens:          cfg.Tokens,
+		patStore:        cfg.PATStore,
+		sessionRegistry: cfg.SessionRegistry,
+		headerAuth:      cfg.HeaderAuth,
+		adminGroup:      cfg.AdminGroup,
+		problems:        problems.New(cfg.Production),
 	}
 	app.handler = SecurityHeaders(limitBody(app.problems, r))
 	if app.authMethod == "" {
@@ -314,6 +322,9 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	}
 	if app.authMethod == "native" && app.patStore == nil {
 		return nil, fmt.Errorf("auth method native requires PATStore")
+	}
+	if app.authMethod == "native" && app.sessionRegistry == nil {
+		return nil, fmt.Errorf("auth method native requires SessionRegistry")
 	}
 	if app.authMethod == "proxy-header" &&
 		(app.headerAuth == nil || app.tokens == nil || app.users == nil || app.adminGroup == "") {

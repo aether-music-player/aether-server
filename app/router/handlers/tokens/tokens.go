@@ -91,6 +91,12 @@ func (h *Handler) caller(r *http.Request) (string, bool) {
 	return h.Caller(r)
 }
 
+// IsSPA reports whether rec is a first-party token the SPA minted for itself
+// (mintSPAToken), as opposed to a user-created client PAT.
+func IsSPA(rec pat.TokenRecord) bool {
+	return hasScope(rec, SPAScope)
+}
+
 func hasScope(rec pat.TokenRecord, scope string) bool {
 	for _, s := range rec.Scopes {
 		if s == scope {

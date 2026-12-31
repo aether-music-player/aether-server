@@ -550,7 +550,7 @@ func newRestAuthRouter(t *testing.T) (*MainAppHandler, *gorm.DB) {
 	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
 	sessions := newTestSessions(t, stores.registry)
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats,
+	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -634,7 +634,7 @@ func TestRestAuthenticatesWithApiKey(t *testing.T) {
 	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
 	sessions := newTestSessions(t, stores.registry)
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats,
+	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -683,7 +683,7 @@ func TestRestVerifierIOErrorReturnsCode0(t *testing.T) {
 	mkTestUser(t, users, "bob", "secret")
 	sessions := newTestSessions(t, stores.registry)
 	// Build router with NO logger to ensure nil-logger safety.
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats,
+	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -725,7 +725,7 @@ func TestRestApiKeyMaskedInLogs(t *testing.T) {
 	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
 	sessions := newTestSessions(t, stores.registry)
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats,
+	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -736,7 +736,7 @@ func TestRestApiKeyMaskedInLogs(t *testing.T) {
 
 	// Wrap the handler to capture RequestURI as it passes through middleware.
 	var capturedURI string
-	maskedHandler, _ := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats,
+	maskedHandler, _ := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	// Inject a test middleware at the end to capture RequestURI after masking.
 	maskedHandler.router.Use(func(next http.Handler) http.Handler {

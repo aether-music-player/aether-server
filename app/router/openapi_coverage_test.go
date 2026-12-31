@@ -65,17 +65,18 @@ func newMaximalAPIV0Router(t *testing.T) *mux.Router {
 	}
 
 	h := &MainAppHandler{
-		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
-		authMethod: "native",
-		users:      stores.users,
-		passwords:  stores.passwords,
-		sessions:   newTestSessions(t, stores.registry),
-		tokens:     stores.tokens,
-		patStore:   stores.pats,
-		store:      store.New(db),
-		taskRunner: runner,
-		tagReader:  noopTagReader{},
-		identifier: identify.New(nil, nil),
+		logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		authMethod:      "native",
+		users:           stores.users,
+		passwords:       stores.passwords,
+		sessions:        newTestSessions(t, stores.registry),
+		tokens:          stores.tokens,
+		patStore:        stores.pats,
+		sessionRegistry: stores.registry,
+		store:           store.New(db),
+		taskRunner:      runner,
+		tagReader:       noopTagReader{},
+		identifier:      identify.New(nil, nil),
 	}
 	r := mux.NewRouter()
 	h.attachApiV0(r.PathPrefix(apiV0MountPrefix).Subrouter())

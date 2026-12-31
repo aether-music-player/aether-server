@@ -36,6 +36,9 @@ type Handler struct {
 	Tokens    *pat.Service
 	// PATs removes every PAT of the user when they change their password.
 	PATs usersHandler.TokenPurger
+	// Registry is the server-side session registry behind Sessions; "log out
+	// other devices" ends the caller's other sessions through it.
+	Registry SessionRegistry
 	// Guard throttles the login flow per login identifier (brute-force
 	// backoff). Nil leaves login unguarded.
 	Guard loginflow.Guard
@@ -52,7 +55,8 @@ type Handler struct {
 // separate from the login bucket so the two backoffs never share a budget.
 const reauthMethod = "reauth"
 
-// Routes mounts POST /auth/login and POST /auth/logout.
+// Routes mounts POST /auth/login, POST /auth/logout, PUT /auth/password and
+// POST /auth/logout-others.
 //
 // Login is the library's JSON transport over a password-only flow: it takes
 // {username, password, sessionRenew} and answers {done:true} with the session
@@ -82,6 +86,7 @@ func (h *Handler) Routes(r *mux.Router) {
 	r.Path("/auth/login").Methods(http.MethodPost).Handler(j.LoginHandler())
 	r.Path("/auth/logout").Methods(http.MethodPost).Handler(h.logoutHandler(sessions))
 	r.Path("/auth/password").Methods(http.MethodPut).Handler(h.changePasswordHandler(sessions))
+	r.Path("/auth/logout-others").Methods(http.MethodPost).Handler(h.logoutOthersHandler())
 }
 
 // changePasswordRequest is the body of PUT /auth/password. The confirm-new

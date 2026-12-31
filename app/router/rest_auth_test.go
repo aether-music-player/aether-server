@@ -291,11 +291,12 @@ func TestRestNilUsersDoesNotPanicOn41Disambiguation(t *testing.T) {
 	stores := newTestAuthStores(t, db, cipher)
 	// Omit Users from the config: h.users will be nil.
 	h, err := New(Cfg{
-		AuthMethod: "native",
-		Tokens:     stores.tokens,
-		PATStore:   stores.pats,
-		Store:      store.New(db),
-		DataDir:    t.TempDir(),
+		AuthMethod:      "native",
+		Tokens:          stores.tokens,
+		PATStore:        stores.pats,
+		SessionRegistry: stores.registry,
+		Store:           store.New(db),
+		DataDir:         t.TempDir(),
 	})
 	if err != nil {
 		t.Fatal(err)

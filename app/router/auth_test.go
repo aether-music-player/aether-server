@@ -90,14 +90,15 @@ func newNativeAuthRouter(t *testing.T, opts ...routerOpt) (*MainAppHandler, *gor
 	mkTestUser(t, stores.users, "alice", "secret", usersHandler.AdminGroup)
 	mkTestUser(t, stores.users, "bob", "secret")
 	cfg := Cfg{
-		AuthMethod: "native",
-		Users:      stores.users,
-		Passwords:  stores.passwords,
-		Sessions:   newTestSessions(t, stores.registry),
-		Tokens:     stores.tokens,
-		PATStore:   stores.pats,
-		Store:      store.New(db),
-		DataDir:    t.TempDir(),
+		AuthMethod:      "native",
+		Users:           stores.users,
+		Passwords:       stores.passwords,
+		Sessions:        newTestSessions(t, stores.registry),
+		Tokens:          stores.tokens,
+		PATStore:        stores.pats,
+		SessionRegistry: stores.registry,
+		Store:           store.New(db),
+		DataDir:         t.TempDir(),
 	}
 	for _, opt := range opts {
 		opt(t, &cfg, db)
@@ -459,7 +460,7 @@ func TestNativeModeRequiresTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	stores := newTestAuthStores(t, db, nil)
-	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: nil, PATStore: stores.pats})
+	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: nil, PATStore: stores.pats, SessionRegistry: stores.registry})
 	if err == nil || !strings.Contains(err.Error(), "Tokens") {
 		t.Fatalf("New with native + nil Tokens: err = %v, want the Tokens error", err)
 	}
@@ -473,9 +474,23 @@ func TestNativeModeRequiresPATStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	stores := newTestAuthStores(t, db, nil)
-	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: stores.tokens})
+	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: stores.tokens, SessionRegistry: stores.registry})
 	if err == nil || !strings.Contains(err.Error(), "PATStore") {
 		t.Fatalf("New with native + nil PATStore: err = %v, want the PATStore error", err)
+	}
+}
+
+// Native mode without the session registry could not log out other devices,
+// so New fails closed on it too.
+func TestNativeModeRequiresSessionRegistry(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := newTestAuthStores(t, db, nil)
+	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: stores.tokens, PATStore: stores.pats})
+	if err == nil || !strings.Contains(err.Error(), "SessionRegistry") {
+		t.Fatalf("New with native + nil SessionRegistry: err = %v, want the SessionRegistry error", err)
 	}
 }
 

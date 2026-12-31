@@ -42,18 +42,20 @@ var apiV0PublicPaths = map[string]bool{
 // apiV0SessionPath reports whether the route needs a valid session but NOT
 // the admin role — the session-scoped tier between the public bootstrap set
 // and the admin default. Everything here operates strictly on the caller's
-// own data (tokens). A func, not a map like apiV0PublicPaths, because the
-// token CRUD has a {tokenId} path segment.
+// own data (tokens, password, other sessions). A func, not a map like
+// apiV0PublicPaths, because the token CRUD has a {tokenId} path segment.
 func apiV0SessionPath(path string) bool {
 	return path == "/api/v0/auth/token" ||
 		path == "/api/v0/auth/tokens" ||
 		path == "/api/v0/auth/password" ||
+		path == "/api/v0/auth/logout-others" ||
 		strings.HasPrefix(path, "/api/v0/auth/tokens/")
 }
 
 // sessionGuard enforces three tiers on /api/v0 in native mode: (1) public
 // bootstrap (health/version/me/login/logout), (2) session-scoped endpoints
-// where a valid session suffices (personal token mint + CRUD), (3) everything
+// where a valid session suffices (personal token mint + CRUD, own password,
+// log out other devices), (3) everything
 // else defaults to admin-only (users CRUD, libraries, tasks, metadata). The
 // public tier is checked first, the session-scoped tier second; if neither
 // matches the path defaults to admin-only. With auth method "none" the guard
@@ -174,6 +176,11 @@ func (h *MainAppHandler) attachApiV0(r *mux.Router) {
 	// Native auth only: login/logout and the users CRUD.
 	if h.users != nil && h.sessions != nil {
 		ah := &authHandler.Handler{Users: h.users, Passwords: h.passwords, Sessions: h.sessions, Tokens: h.tokens, PATs: h.patStore, Guard: h.loginGuard, Reauth: h.reauth, Logger: h.logger, Problems: h.problems}
+		// Guarded: a nil *session.Service in the interface field would not
+		// read as nil in the handler's check.
+		if h.sessionRegistry != nil {
+			ah.Registry = h.sessionRegistry
+		}
 		ah.Routes(r)
 	}
 	if userManagement {
