@@ -1,0 +1,16 @@
+# Keeps the SHA-pinned workflow actions and the digest-pinned container base
+# image current. Go modules and npm packages are updated by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directory: /zarf/docker
+    schedule:
+      interval: weekly

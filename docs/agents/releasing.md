@@ -28,6 +28,31 @@ yourself first.
   image.
 - **`server (macos)`**: same UI build, goreleaser with `.goreleaser-darwin.yaml`.
 
+### Workflow hardening
+
+- **Per-job permissions.** `release.yml` sets `permissions: {}` at the top;
+  `server (linux + windows)` asks for `contents: write` + `packages: write`,
+  `server (macos)` for `contents: write` only. A new job declares its own.
+- **Every `uses:` in every workflow is pinned by full commit SHA** with the tag
+  as a trailing comment (`actions/checkout@<sha> # v4.4.0`). Never pin by tag
+  or branch: a retagged or compromised action would get the job's token. To
+  bump one, resolve the tag to its commit (`git ls-remote
+  https://github.com/<owner>/<repo> 'refs/tags/<tag>*'` — the `^{}` line is the
+  commit for an annotated tag) and update SHA and comment together.
+  Dependabot (`.github/dependabot.yml`, ecosystems `github-actions` and
+  `docker` only) opens those PRs weekly.
+- **GoReleaser is pinned to an exact version** (`version:` on
+  goreleaser-action, both jobs), not `~> v2`. Bump both jobs together, and
+  check a `goreleaser release --snapshot --clean` with that version first.
+- **No caches in the release workflow**: `cache: false` on setup-go and
+  `package-manager-cache: false` on setup-node. Caches written on `main` are
+  readable from tags, so a poisoned one would run with the release token.
+  `server.yml` / `webui.yml` keep their caches. Checkout uses
+  `persist-credentials: false`; goreleaser authenticates with `GITHUB_TOKEN`.
+- **The image base is pinned by digest** (`alpine:3.22@sha256:<index
+  digest>` in `zarf/docker/Dockerfile`) — the multi-arch index digest, from
+  `docker buildx imagetools inspect alpine:3.22`, never a per-platform one.
+
 ## Build artifacts
 
 | Build id | Targets | Ships as |
@@ -110,7 +135,7 @@ context (nothing compiles in the image), and `config.yaml` is the image's
   amd64 host.
 - Tags: exact `{{.Version}}` always; `MAJOR.MINOR` and `latest` only for
   non-prerelease tags.
-- Base `alpine` + `ffmpeg` + `chromaprint` (the same two optional tools as the
+- Base `alpine` (digest-pinned) + `ffmpeg` + `chromaprint` (the same two optional tools as the
   deb's Recommends), runs as uid/gid 1000 `aether`, `DataDir` is the
   `/var/lib/aether` volume, music is expected at `/music` (one scan folder in
   the image config; more need a mounted config — `ScanFolders` is a list and
