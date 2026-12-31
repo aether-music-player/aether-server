@@ -53,13 +53,17 @@ const reauthMethod = "reauth"
 // Login is the library's JSON transport over a password-only flow: it takes
 // {username, password, sessionRenew} and answers {done:true} with the session
 // cookie set, or a uniform 401 for every credential-shaped failure (unknown
-// user, disabled user, wrong password — deliberately indistinguishable).
+// user, disabled user, wrong password — deliberately indistinguishable, in
+// status and in time: the flow's lookup is wrapped in timingSafeUsers so the
+// first two pay a bcrypt compare like the third).
 // sessionRenew is the "remember me" bit: it opts the session into rolling
 // expiry renewal instead of a fixed window.
 func (h *Handler) Routes(r *mux.Router) {
 	j := &loginhandlers.JSON{
 		Flow: &loginflow.Flow{
-			Users:   h.Users,
+			// Only the flow's lookup is wrapped; PasswordMethod resolves a
+			// user the flow already found, so it keeps the plain service.
+			Users:   mustNewTimingSafeUsers(h.Users, usersHandler.BcryptDifficulty),
 			Methods: []loginflow.Method{loginflow.PasswordMethod{Users: h.Users, Password: h.Passwords}},
 			Policy:  loginflow.RequireAny(loginflow.Chain{loginflow.MethodPassword}),
 			Session: h.Sessions, // single-factor policy: no attempt store needed

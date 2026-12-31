@@ -361,9 +361,22 @@ without locking the account out. It is an escalating delay, deliberately **not a
 hard lockout** — a lockout would let anyone who knows a login deny its owner
 access. The guard is keyed on the **raw login identifier before any credential
 work**, so submissions for unknown accounts throttle exactly like wrong
-passwords for existing ones (no account-existence oracle), and a throttled
-attempt is rendered as the same uniform 401 as a wrong password. Persisting the
+passwords for existing ones, and a throttled attempt is rendered as the same
+uniform 401 as a wrong password. Persisting the
 state means it survives a restart and cannot be reset by crashing the server.
+
+**Login timing.** The 401 alone does not hide which accounts exist: the
+userauth login flow returns before bcrypt for an unknown or disabled user, while
+a known user pays a cost-12 compare (~250 ms). Aether closes that by wrapping the
+flow's `Users` lookup (`timingSafeUsers` in `handlers/auth/usertiming.go`, wired
+in `Handler.Routes`): an unknown or disabled login runs one bcrypt compare
+against a dummy hash built once per process at `usersHandler.BcryptDifficulty`,
+then returns the lookup's own result. `PasswordMethod.Users` and the session
+guard's lookups stay unwrapped. A throttled attempt runs no dummy compare: the
+guard counts unknown logins too, so its timing is already the same for every
+account. The fix belongs upstream in userauth (`flow/login`); port it there.
+So `/api/v0/auth/login` has no account-existence oracle in status or timing;
+the one remaining, documented oracle is `/rest` error 41 (see above).
 Wired in `setupAuth` (`app/cmd/users.go`) → `router.Cfg.LoginGuard` →
 `authHandler.Handler.Guard` → the login `Flow`; native mode only (proxy-header
 delegates login to the IdP, "none" has no login). Toggle with

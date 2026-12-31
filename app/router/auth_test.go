@@ -20,6 +20,8 @@ import (
 	loginflow "github.com/go-bumbu/userauth/flow/login"
 	"github.com/go-bumbu/userauth/service/pat"
 	throttlemem "github.com/go-bumbu/userauth/service/throttle/store/memory"
+	"github.com/go-bumbu/userauth/service/user"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -166,6 +168,50 @@ func TestLoginRejectsBadCredentials(t *testing.T) {
 		w, _ := doLogin(t, h, tc.user, tc.pw)
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("login %s/%s = %d, want 401", tc.user, tc.pw, w.Code)
+		}
+	}
+}
+
+// An unknown or disabled login must cost about what a known user's wrong
+// password does (one bcrypt compare at the production cost), or response time
+// reveals which accounts exist. Without the dummy compare the unknown and
+// disabled cases answer in about 1% of the known case; the bound below only
+// asks for a quarter, so scheduling noise does not flake it.
+func TestLoginTimingHidesAccountExistence(t *testing.T) {
+	withCostlyUsers := func(t *testing.T, cfg *Cfg, _ *gorm.DB) {
+		t.Helper()
+		hash, err := bcrypt.GenerateFromPassword([]byte("carol-password"), usersHandler.BcryptDifficulty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enabled := true
+		if _, err := cfg.Users.CreateUser(user.Draft{LoginID: "carol", PasswordHash: string(hash), Enabled: &enabled}); err != nil {
+			t.Fatal(err)
+		}
+		dave, err := cfg.Users.CreateUser(user.Draft{LoginID: "dave", PasswordHash: string(hash), Enabled: &enabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Users.SetEnabled(dave.ID, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, _ := newNativeAuthRouter(t, withCostlyUsers)
+	timeLogin := func(login string) time.Duration {
+		start := time.Now()
+		w, _ := doLogin(t, h, login, "wrong-password")
+		elapsed := time.Since(start)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("login %s = %d, want 401", login, w.Code)
+		}
+		return elapsed
+	}
+
+	known := timeLogin("carol")
+	for _, login := range []string{"nobody", "dave"} {
+		if got := timeLogin(login); got < known/4 {
+			t.Errorf("login %s took %v, a known user's wrong password %v: account existence leaks through timing",
+				login, got, known)
 		}
 	}
 }

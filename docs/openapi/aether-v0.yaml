@@ -910,7 +910,9 @@ paths:
         `handlers/auth/auth.go` over a single-factor password policy — not an
         aether-authored shape. Every credential-shaped failure (unknown user,
         disabled user, wrong password) answers the identical 401, by design,
-        so the response can never be used to enumerate accounts. Success sets
+        and in about the same time (an unknown or disabled user pays a dummy
+        bcrypt compare), so the response can never be used to enumerate
+        accounts. Success sets
         the `sessionCookie` session cookie via `Set-Cookie`; the body itself
         carries no identity.
 
