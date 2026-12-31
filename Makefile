@@ -15,9 +15,9 @@ ui-test: ## run webui unit tests
 spec-lint: ## lint docs/openapi/aether-v0.yaml against .spectral.yaml (header-safe bounded-URL invariant)
 	@cd webui && npm run spec-lint
 
-lint: ## run go linter
-	# depends on https://github.com/golangci/golangci-lint
-	@golangci-lint run
+GOLANGCI_LINT_VERSION ?= v2.16.0
+lint: ## run go linter (golangci-lint pinned to GOLANGCI_LINT_VERSION, same as CI)
+	@go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run
 
 COVERAGE_THRESHOLD ?= 70
 .PHONY: coverage

@@ -17,7 +17,7 @@ The Go module is the repo root, so every target below runs from there;
 |---|---|
 | `make test` | `go test ./... -cover` — the fast Go suite |
 | `make ui-test` | `cd webui && npm test` = `vue-tsc --noEmit` + `vitest run` |
-| `make lint` | `golangci-lint run` (v2 config; CI pins v2.16.0 to avoid gosec ruleset skew) |
+| `make lint` | `go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run` (v2 config; the Makefile variable `GOLANGCI_LINT_VERSION`, v2.16.0, matches the CI pin so gosec rules do not skew and Go 1.27 typechecks; no system install needed) |
 | `make coverage` | **per-package** total over `./internal/...`, threshold **70%** each |
 | `make benchmark` | `go test -bench=. ./...` |
 | `make license-check` | `go-licence-detector` against `allowedLicenses.json` / `overrideLicenses.json` |
