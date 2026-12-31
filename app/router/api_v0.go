@@ -156,6 +156,7 @@ func (h *MainAppHandler) attachApiV0(r *mux.Router, co *http.CrossOriginProtecti
 	// The cross-origin check runs first, in every mode and before any guard,
 	// so a forged browser request is refused before a session is looked up.
 	r.Use(co.Handler)
+	r.Use(requireBodyType(h.problems))
 
 	// Identity for /me and the tokens handler comes from whichever guard the
 	// mode installs: the session cookie (native) or the proxy headers.

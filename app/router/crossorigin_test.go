@@ -133,11 +133,7 @@ func TestCrossOriginCheckInEveryAuthMode(t *testing.T) {
 		req  *http.Request
 	}{
 		{"none", newTestRouter(t), jsonRequest(http.MethodPost, "/api/v0/tasks/scan/trigger", strings.NewReader(`{}`))},
-		{"proxy", proxy, func() *http.Request {
-			r := proxyMintReq("alice")
-			r.Header.Set("Content-Type", "application/json")
-			return r
-		}()},
+		{"proxy", proxy, proxyMintReq("alice")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			crossOriginHeaders(tc.req, "https://evil.example", "cross-site")

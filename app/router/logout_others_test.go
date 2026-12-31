@@ -18,7 +18,7 @@ type logoutOthersResult struct {
 // with attach's cookie.
 func doLogoutOthers(t *testing.T, h *MainAppHandler, attach func(*http.Request), body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/logout-others", strings.NewReader(body))
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/logout-others", strings.NewReader(body))
 	if attach != nil {
 		attach(req)
 	}

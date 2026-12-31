@@ -12,7 +12,7 @@ import (
 // statusWith sends one request with attach's cookies and returns the status.
 func statusWith(t *testing.T, h *MainAppHandler, attach func(*http.Request), method, path, body string) int {
 	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req := jsonRequest(method, path, strings.NewReader(body))
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)

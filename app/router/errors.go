@@ -254,6 +254,8 @@ func errorCodeFor(status int) string {
 		return "not_found"
 	case http.StatusConflict:
 		return "conflict"
+	case http.StatusUnsupportedMediaType:
+		return "unsupported_media_type"
 	case http.StatusTooManyRequests:
 		return "rate_limited"
 	case http.StatusBadGateway:

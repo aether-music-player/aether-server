@@ -61,7 +61,7 @@ func proxyReq(method, path, user, groups string) *http.Request {
 // proxyMintReq builds the spa-token mint the SPA sends in proxy mode: a
 // proxy-authenticated request naming the browser it mints for.
 func proxyMintReq(user string) *http.Request {
-	r := httptest.NewRequest(http.MethodPost, "/api/v0/auth/token",
+	r := jsonRequest(http.MethodPost, "/api/v0/auth/token",
 		strings.NewReader(`{"deviceId":"test-browser","deviceName":"Test Browser"}`))
 	r.Header.Set("Remote-User", user)
 	return r

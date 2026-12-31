@@ -115,7 +115,7 @@ func newNativeAuthRouter(t *testing.T, opts ...routerOpt) (*MainAppHandler, *gor
 func doLogin(t *testing.T, h *MainAppHandler, username, password string) (*httptest.ResponseRecorder, func(r *http.Request)) {
 	t.Helper()
 	body := strings.NewReader(`{"username":"` + username + `","password":"` + password + `","sessionRenew":true}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/login", body)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/login", body)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	cookies := w.Result().Cookies()

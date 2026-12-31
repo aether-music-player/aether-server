@@ -255,7 +255,7 @@ func TestContractErrorShapes(t *testing.T) {
 
 	// 400: malformed JSON body (a request that never gets far enough to be
 	// "well-formed but invalid").
-	req = httptest.NewRequest(http.MethodPost, "/api/v0/libraries", strings.NewReader(`{`))
+	req = jsonRequest(http.MethodPost, "/api/v0/libraries", strings.NewReader(`{`))
 	adminAttach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -267,7 +267,7 @@ func TestContractErrorShapes(t *testing.T) {
 	// 422: well-formed but invalid — a name over LibraryWriteRequest's
 	// 200-char maxLength — itemising /name via ValidationProblem.
 	body := mustJSON(t, map[string]any{"name": strings.Repeat("x", 201)})
-	req = httptest.NewRequest(http.MethodPost, "/api/v0/libraries", bytes.NewReader(body))
+	req = jsonRequest(http.MethodPost, "/api/v0/libraries", bytes.NewReader(body))
 	adminAttach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -307,7 +307,7 @@ func TestContractLibrariesCreateAndList(t *testing.T) {
 			{"field": "scan_folder", "values": []string{"Music"}},
 		},
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/libraries", bytes.NewReader(body))
+	req := jsonRequest(http.MethodPost, "/api/v0/libraries", bytes.NewReader(body))
 	adminAttach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -364,7 +364,7 @@ func TestContractLibrariesCreateAndList(t *testing.T) {
 			{"field": "scan_folder", "values": []string{"Nope"}},
 		},
 	})
-	req = httptest.NewRequest(http.MethodPost, "/api/v0/libraries", bytes.NewReader(body))
+	req = jsonRequest(http.MethodPost, "/api/v0/libraries", bytes.NewReader(body))
 	adminAttach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -395,7 +395,7 @@ func TestContractLibrariesOrder(t *testing.T) {
 	_, adminAttach := doLogin(t, h, "alice", "secret")
 	do := func(attach func(*http.Request), method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req := jsonRequest(method, path, strings.NewReader(body))
 		attach(req)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -533,7 +533,7 @@ func TestContractLibraryFilterOptionsPreviewAndBrowse(t *testing.T) {
 	// previewLibrary, a configured scan_folder: 200, and the counts reflect
 	// the one seeded track (proving Store, not just Folders, reaches preview).
 	body := mustJSON(t, map[string]any{"filters": []map[string]any{{"field": "scan_folder", "values": []string{"Music"}}}})
-	req = httptest.NewRequest(http.MethodPost, "/api/v0/libraries/preview", bytes.NewReader(body))
+	req = jsonRequest(http.MethodPost, "/api/v0/libraries/preview", bytes.NewReader(body))
 	adminAttach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -554,7 +554,7 @@ func TestContractLibraryFilterOptionsPreviewAndBrowse(t *testing.T) {
 
 	// previewLibrary, an unconfigured scan_folder name: 422.
 	body = mustJSON(t, map[string]any{"filters": []map[string]any{{"field": "scan_folder", "values": []string{"Nope"}}}})
-	req = httptest.NewRequest(http.MethodPost, "/api/v0/libraries/preview", bytes.NewReader(body))
+	req = jsonRequest(http.MethodPost, "/api/v0/libraries/preview", bytes.NewReader(body))
 	adminAttach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -646,7 +646,7 @@ func TestContractUsersCreateAndList(t *testing.T) {
 	h, _ := newNativeAuthRouter(t)
 	_, adminAttach := doLogin(t, h, "alice", "secret")
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/users", strings.NewReader(`{"login":"contractuser","password":"s3cret-password"}`))
+	req := jsonRequest(http.MethodPost, "/api/v0/users", strings.NewReader(`{"login":"contractuser","password":"s3cret-password"}`))
 	adminAttach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -675,7 +675,7 @@ func TestContractTokensCreateAndList(t *testing.T) {
 
 	// createToken, default type "apikey": CreateTokenResult without
 	// username/password (present only for "usertoken").
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(`{"name":"contract-apikey"}`))
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(`{"name":"contract-apikey"}`))
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -686,7 +686,7 @@ func TestContractTokensCreateAndList(t *testing.T) {
 
 	// createToken, type "usertoken": the conditional username/password
 	// branch, plus expiresAt:null (omitted in the request).
-	req = httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(`{"name":"contract-usertoken","type":"usertoken"}`))
+	req = jsonRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(`{"name":"contract-usertoken","type":"usertoken"}`))
 	attach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -696,7 +696,7 @@ func TestContractTokensCreateAndList(t *testing.T) {
 	assertJSONResponse(t, doc, "createToken", http.StatusCreated, w)
 
 	// mintToken: the camelCase SPA session/device shape.
-	req = httptest.NewRequest(http.MethodPost, "/api/v0/auth/token", strings.NewReader(`{"deviceId":"contract-device"}`))
+	req = jsonRequest(http.MethodPost, "/api/v0/auth/token", strings.NewReader(`{"deviceId":"contract-device"}`))
 	attach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -728,7 +728,7 @@ func TestContractLogoutOtherDevices(t *testing.T) {
 	doMintDevice(t, h, other, "contract-other", "Other")
 	_, attach := doLogin(t, h, "bob", "secret")
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/logout-others", strings.NewReader(`{}`))
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/logout-others", strings.NewReader(`{}`))
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -827,7 +827,7 @@ func TestContractTasksListCreateGetTriggerAndExecutions(t *testing.T) {
 
 	// createTaskSchedule: the bare TaskSchedule, now carrying params — the
 	// trickiest shape in this group.
-	req = httptest.NewRequest(http.MethodPost, "/api/v0/tasks/scan/schedules",
+	req = jsonRequest(http.MethodPost, "/api/v0/tasks/scan/schedules",
 		strings.NewReader(`{"cron_expression":"0 0 0 * * *","params":{"full":true}}`))
 	attach(req)
 	w = httptest.NewRecorder()
@@ -867,7 +867,7 @@ func TestContractTasksListCreateGetTriggerAndExecutions(t *testing.T) {
 
 	// patchTaskSchedule: 200 + the updated TaskSchedule (the {name} in the
 	// path is enforced against the schedule's owner — a mismatch 404s).
-	req = httptest.NewRequest(http.MethodPatch, "/api/v0/tasks/scan/schedules/"+createdSchedule.ID,
+	req = jsonRequest(http.MethodPatch, "/api/v0/tasks/scan/schedules/"+createdSchedule.ID,
 		strings.NewReader(`{"enabled":false}`))
 	attach(req)
 	w = httptest.NewRecorder()

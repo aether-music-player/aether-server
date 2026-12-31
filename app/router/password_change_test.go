@@ -19,7 +19,7 @@ import (
 func doChangePassword(t *testing.T, h *MainAppHandler, attach func(*http.Request), current, next string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := strings.NewReader(`{"currentPassword":"` + current + `","newPassword":"` + next + `"}`)
-	req := httptest.NewRequest(http.MethodPut, "/api/v0/auth/password", body)
+	req := jsonRequest(http.MethodPut, "/api/v0/auth/password", body)
 	if attach != nil {
 		attach(req)
 	}

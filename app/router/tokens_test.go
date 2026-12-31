@@ -59,7 +59,7 @@ func mintBody(t *testing.T, h *MainAppHandler, attach func(*http.Request), paylo
 	if payload != nil {
 		reader = bytes.NewReader(payload)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/token", reader)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/token", reader)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -296,7 +296,7 @@ func TestMintRejectsMissingOrMalformedDeviceID(t *testing.T) {
 		if body != "" {
 			reader = strings.NewReader(body)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/token", reader)
+		req := jsonRequest(http.MethodPost, "/api/v0/auth/token", reader)
 		attach(req)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -397,7 +397,7 @@ func TestListTokensReportsKinds(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 	doMintDevice(t, h, attach, "browser-a", "Firefox on Linux") // creates a session token
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens",
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens",
 		strings.NewReader(`{"name":"Symfonium on phone"}`))
 	attach(req)
 	w := httptest.NewRecorder()
@@ -450,7 +450,7 @@ func TestRevokeTokenOwnerScoped(t *testing.T) {
 	h, _ := newNativeAuthRouter(t)
 	_, bobAttach := doLogin(t, h, "bob", "secret")
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens",
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens",
 		strings.NewReader(`{"name":"phone"}`))
 	bobAttach(req)
 	w := httptest.NewRecorder()
@@ -489,7 +489,7 @@ func TestCreateTokenValidation(t *testing.T) {
 		`{"name":""}`,
 		`{"name":"x","expiresAt":"2020-01-01T00:00:00Z"}`,
 	} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(body))
+		req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(body))
 		attach(req)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -506,7 +506,7 @@ func TestLogoutRevokesSpaToken(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 	minted := doMint(t, h, attach)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/logout",
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/logout",
 		strings.NewReader(`{"tokenId":"`+minted.TokenID+`"}`))
 	attach(req)
 	w := httptest.NewRecorder()
@@ -775,7 +775,7 @@ func TestCreateUserTokenReturnsCredentialPair(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 
 	body := strings.NewReader(`{"name":"phone","type":"usertoken"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", body)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", body)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -811,7 +811,7 @@ func TestCreateApikeyTokenOmitsCredentialPair(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 
 	body := strings.NewReader(`{"name":"scripted"}`) // type omitted = apikey
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", body)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", body)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -838,7 +838,7 @@ func TestCreateTokenRejectsUnknownType(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 
 	body := strings.NewReader(`{"name":"x","type":"banana"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", body)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", body)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -852,7 +852,7 @@ func TestListReportsTokenType(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 
 	for _, payload := range []string{`{"name":"a","type":"apikey"}`, `{"name":"b","type":"usertoken"}`} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(payload))
+		req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(payload))
 		attach(req)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)

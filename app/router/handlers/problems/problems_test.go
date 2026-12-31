@@ -110,3 +110,16 @@ func TestWriteTooLargeHasTitle(t *testing.T) {
 		t.Errorf("status = %d, title = %q", rr.Code, got.Title)
 	}
 }
+
+func TestWriteUnsupportedMediaTypeHasTitle(t *testing.T) {
+	rr := httptest.NewRecorder()
+	WriteUnsupportedMediaType(New(false), rr, httptest.NewRequest(http.MethodPost, "/api/v0/users", nil), "application/json")
+	var got problemjson.Details
+	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code != http.StatusUnsupportedMediaType || got.Title != "Unsupported media type" ||
+		got.Detail != "request body must be application/json" {
+		t.Errorf("status = %d, title = %q, detail = %q", rr.Code, got.Title, got.Detail)
+	}
+}

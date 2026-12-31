@@ -32,6 +32,7 @@ var titles = map[string]string{ //nolint:gosec // G101: human-readable titles, n
 	"last_admin":            "Last admin",
 	"queue_full":            "Queue full",
 	"payload_too_large":     "Payload too large",
+	"unsupported_media_type": "Unsupported media type",
 }
 
 // New returns aether's problem+json Writer. masked=true (production) emits
@@ -61,6 +62,13 @@ func New(masked bool) *problemjson.Writer {
 func WriteTooLarge(pw *problemjson.Writer, w http.ResponseWriter, r *http.Request, limit int64) {
 	pw.Write(w, r, http.StatusRequestEntityTooLarge, "payload_too_large",
 		fmt.Sprintf("request body is larger than %d bytes", limit))
+}
+
+// WriteUnsupportedMediaType answers 415 unsupported_media_type for a request
+// body that is not of the media type want.
+func WriteUnsupportedMediaType(pw *problemjson.Writer, w http.ResponseWriter, r *http.Request, want string) {
+	pw.Write(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type",
+		"request body must be "+want)
 }
 
 // WriteBodyError answers a failure to read or decode a request body: 413 when
