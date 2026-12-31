@@ -61,6 +61,9 @@ const reauthMethod = "reauth"
 // sessionRenew is the "remember me" bit: it opts the session into rolling
 // expiry renewal instead of a fixed window.
 func (h *Handler) Routes(r *mux.Router) {
+	// Every write of the session cookie goes through this wrapper, so plain
+	// HTTP gets a cookie the browser keeps (see plainHTTPSessions).
+	sessions := plainHTTPSessions{inner: h.Sessions}
 	j := &loginhandlers.JSON{
 		Flow: &loginflow.Flow{
 			// Only the flow's lookup is wrapped; PasswordMethod resolves a
@@ -68,15 +71,15 @@ func (h *Handler) Routes(r *mux.Router) {
 			Users:   mustNewTimingSafeUsers(h.Users, usersHandler.BcryptDifficulty),
 			Methods: []loginflow.Method{loginflow.PasswordMethod{Users: h.Users, Password: h.Passwords}},
 			Policy:  loginflow.RequireAny(loginflow.Chain{loginflow.MethodPassword}),
-			Session: h.Sessions, // single-factor policy: no attempt store needed
-			Guard:   h.Guard,    // nil leaves login unguarded; set to throttle brute force
+			Session: sessions, // single-factor policy: no attempt store needed
+			Guard:   h.Guard,  // nil leaves login unguarded; set to throttle brute force
 			Logger:  h.Logger,
 		},
 		Logger: h.Logger,
 	}
 	r.Path("/auth/login").Methods(http.MethodPost).Handler(j.LoginHandler())
-	r.Path("/auth/logout").Methods(http.MethodPost).Handler(h.logoutHandler())
-	r.Path("/auth/password").Methods(http.MethodPut).Handler(h.changePasswordHandler())
+	r.Path("/auth/logout").Methods(http.MethodPost).Handler(h.logoutHandler(sessions))
+	r.Path("/auth/password").Methods(http.MethodPut).Handler(h.changePasswordHandler(sessions))
 }
 
 // changePasswordRequest is the body of PUT /auth/password. The confirm-new
@@ -96,7 +99,7 @@ type changePasswordRequest struct {
 // new password. (Aether's sessions are stateless encrypted cookies, so
 // SetPasswordHash's server-side revocation is a no-op and OTHER devices' cookies
 // cannot be forced to expire early — see docs/agents/authentication.md.)
-func (h *Handler) changePasswordHandler() http.Handler {
+func (h *Handler) changePasswordHandler(sessions cookieauth.UserLogout) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, err := cookieauth.CtxGetUserData(r)
 		if err != nil || !data.IsAuthenticated {
@@ -166,7 +169,7 @@ func (h *Handler) changePasswordHandler() http.Handler {
 
 		// Clear the caller's session cookie so the 204 itself means "signed
 		// out" — the user re-logs in with the new password.
-		if err := h.Sessions.LogoutUser(r, w); err != nil {
+		if err := sessions.LogoutUser(r, w); err != nil {
 			h.logger().Warn("auth: could not clear the session cookie after a password change",
 				"user", data.UserId, "error", err)
 		}
@@ -227,8 +230,8 @@ func (h *Handler) logger() *slog.Logger {
 // the session is being destroyed either way. The one exception is a body over
 // the router's limit: no client sends one, so it is refused with 413 like on
 // every other route.
-func (h *Handler) logoutHandler() http.Handler {
-	inner := cookieauth.LogoutHandler(h.Sessions, "")
+func (h *Handler) logoutHandler(sessions cookieauth.UserLogout) http.Handler {
+	inner := cookieauth.LogoutHandler(sessions, "")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h.Tokens != nil && r.Body != nil {
 			var body struct {

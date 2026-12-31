@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	authHandler "github.com/aether-music-player/aether-server/app/router/handlers/auth"
 	"github.com/go-bumbu/userauth/auth/cookieauth"
 )
 
@@ -23,9 +24,6 @@ const (
 // sessionKeysFile holds the securecookie hash+block keys under DataDir.
 // Persisting them keeps sessions valid across server restarts.
 const sessionKeysFile = "session.keys"
-
-// sessionCookieName is the name of aether's session cookie.
-const sessionCookieName = "_aether_login"
 
 const (
 	sessionHashKeyLen  = 64
@@ -83,7 +81,7 @@ func newSessionManager(dataDir string, l *slog.Logger) (*cookieauth.Manager, err
 		SessionDur:    sessionDur,
 		MaxSessionDur: maxSessionDur,
 		AllowRenew:    true,
-		CookieName:    sessionCookieName,
+		CookieName:    authHandler.SessionCookieName,
 		Logger:        l,
 	})
 }
