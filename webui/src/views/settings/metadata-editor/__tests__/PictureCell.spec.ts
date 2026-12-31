@@ -44,6 +44,16 @@ describe('PictureCell', () => {
         expect(w.find('[data-test="meta"]').text()).toBe('1400 × 1400 · JPEG · 500 KB')
     })
 
+    // A staged pick can be a Cover Art Archive or artist-search thumbnail on a
+    // third-party host: it must not learn the SPA's URL.
+    it('loads the image without a Referer', () => {
+        const img = mountCell({ image: 'https://coverartarchive.org/release/x/front-250' }).find(
+            'img.cell-thumb'
+        )
+        expect(img.attributes('src')).toBe('https://coverartarchive.org/release/x/front-250')
+        expect(img.attributes('referrerpolicy')).toBe('no-referrer')
+    })
+
     it('flips an occupied removable cell to Change and Remove', async () => {
         const w = mountCell({ canRemove: true })
         expect(w.find('.cell-flip').exists()).toBe(true)

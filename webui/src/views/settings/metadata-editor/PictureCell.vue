@@ -76,7 +76,7 @@ const onArtTap = (): void => {
             <!-- Occupied: the image, flipping on hover/focus/tap to its controls. -->
             <div v-if="image" class="cell-flip">
                 <div class="cell-face cell-front">
-                    <img :src="image" class="cell-thumb" :alt="alt" />
+                    <img :src="image" referrerpolicy="no-referrer" class="cell-thumb" :alt="alt" />
                 </div>
                 <div class="cell-face cell-back">
                     <Button

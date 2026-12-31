@@ -93,7 +93,13 @@ const onSelect = (event: { files: File[] }): void => {
                  attribute and needs no CSS escaping — same reasoning as the
                  flip-back backdrop below. The same url is shown sharp in the cover,
                  so the browser serves both from one request. -->
-            <img v-if="coverUrl" class="hero-bg" :src="coverUrl" alt="" />
+            <img
+                v-if="coverUrl"
+                class="hero-bg"
+                :src="coverUrl"
+                referrerpolicy="no-referrer"
+                alt=""
+            />
             <div v-else class="hero-bg hero-bg--fallback"></div>
             <div class="hero-scrim"></div>
         </div>
@@ -124,6 +130,7 @@ const onSelect = (event: { files: File[] }): void => {
                             <img
                                 v-if="coverUrl"
                                 :src="coverUrl"
+                                referrerpolicy="no-referrer"
                                 :alt="eyebrow"
                                 :draggable="coverDraggable ? false : undefined"
                             />
@@ -142,7 +149,7 @@ const onSelect = (event: { files: File[] }): void => {
                                  needs no escaping. It is its own layer because the scrim
                                  has to sit between the image and the controls. -->
                             <div v-if="coverUrl" class="flip-back-image" aria-hidden="true">
-                                <img :src="coverUrl" alt="" />
+                                <img :src="coverUrl" referrerpolicy="no-referrer" alt="" />
                             </div>
                             <span class="field-label">{{ coverBackLabel }}</span>
                             <div class="cover-controls">
