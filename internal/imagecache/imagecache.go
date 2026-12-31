@@ -78,7 +78,9 @@ type Request struct {
 }
 
 // maxConcurrentDecodes bounds how many source images are loaded and decoded at
-// once. A source at imageconv.MaxPixels takes about 256 MB decoded, and
+// once. A source at imageconv.MaxPixels takes about 256 MB decoded at 8 bits
+// per channel and about 512 MB as a 16-bit PNG (NRGBA64), so the two slots can
+// hold about 1 GB, and
 // distinct derivatives (every size and format of every entity) each start
 // their own build, so the single flight alone does not bound memory.
 const maxConcurrentDecodes = 2
@@ -147,7 +149,7 @@ func (c *Cache) Path(ctx context.Context, req Request) (string, error) {
 func (c *Cache) buildOnce(ctx context.Context, path string, build func(context.Context) error) error {
 	for {
 		ch := c.flights.DoChan(path, func() (any, error) {
-			err := build(ctx)
+			err := recoverBuild(ctx, build)
 			if err != nil && ctx.Err() != nil {
 				return nil, fmt.Errorf("%w: %w", errAbandoned, err)
 			}
@@ -163,6 +165,19 @@ func (c *Cache) buildOnce(ctx context.Context, path string, build func(context.C
 			return res.Err
 		}
 	}
+}
+
+// recoverBuild runs build and turns a panic in it into an error. DoChan runs
+// the build on a goroutine of its own and re-panics there, out of reach of
+// net/http's per-request recovery, so a panic in a source loader (tag parsing
+// of a malformed file) or a decoder would otherwise take down the server.
+func recoverBuild(ctx context.Context, build func(context.Context) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("imagecache: build panicked: %v", r)
+		}
+	}()
+	return build(ctx)
 }
 
 // build renders the derivative at path and writes it to the cache. It runs

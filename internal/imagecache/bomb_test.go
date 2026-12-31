@@ -160,6 +160,32 @@ func TestPathHonorsContextWhileWaitingForDecodeSlot(t *testing.T) {
 	}
 }
 
+// A source loader or decoder that panics fails only the requests for that
+// derivative: Path returns an error instead of crashing the process, and the
+// decode slot the build held is released.
+func TestPathTurnsBuildPanicIntoError(t *testing.T) {
+	c := imagecache.New(t.TempDir())
+	for i := range 3 { // more panics than decode slots: each must free its slot
+		_, err := c.Path(t.Context(), imagecache.Request{
+			Kind: "album", Key: "panic" + strconv.Itoa(i), Name: "cover", Size: 32, Format: imagecache.FormatJPEG,
+			Load: func() ([]byte, error) { panic("malformed tag") },
+		})
+		if err == nil {
+			t.Fatalf("Path %d: err = nil, want the build's panic as an error", i)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	src := pngBytes(t, 64, 64)
+	if _, err := c.Path(ctx, imagecache.Request{
+		Kind: "album", Key: "after", Name: "cover", Size: 32, Format: imagecache.FormatJPEG,
+		Load: func() ([]byte, error) { return src, nil },
+	}); err != nil {
+		t.Fatalf("Path after the panics: %v", err)
+	}
+}
+
 // When the request that started a build gives up, a request still waiting for
 // the same derivative does not inherit that cancellation: it builds it itself.
 func TestPathWaiterOutlivesCanceledLeader(t *testing.T) {
