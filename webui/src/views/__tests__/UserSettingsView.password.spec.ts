@@ -183,7 +183,11 @@ describe('UserSettingsView change password', () => {
         await flushPromises()
         expect(logoutMutate).toHaveBeenCalled()
         expect(loginNotice.value).toContain('Your password may have changed')
-        expect(loginNotice.value).toContain('Sign out other devices')
+        // Sign out other devices keeps app passwords, so the advice points
+        // at the steps that do remove them.
+        expect(loginNotice.value).toContain('Connected apps')
+        expect(loginNotice.value).toContain('change your password again')
+        expect(loginNotice.value).not.toContain('Sign out other devices')
     })
 
     // The server answers a wrong current password with 403 (not 401), so the

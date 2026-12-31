@@ -115,7 +115,7 @@ export function useCreateUser() {
 }
 
 const PASSWORD_MAY_HAVE_CHANGED =
-    "The password may have changed, but the user's other sessions or app passwords may not have been removed, and the other changes were not saved. Save again to retry."
+    "The password may have changed, but the user's other sessions or app passwords may not have been removed, and the other changes may not have been saved. Save again to retry."
 
 export function useUpdateUser() {
     const qc = useQueryClient()

@@ -4978,7 +4978,7 @@ components:
         Auth method `none` only: the `Host` header names a host the server
         does not answer to, `host_not_allowed` (the DNS-rebinding guard). The
         server answers `localhost`, `127.0.0.1`, `::1`, its bind address and
-        `Server.AllowedHosts`; an IP literal matches in any spelling.
+        `Server.AllowedHosts`; an IPv6 literal matches in any spelling.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

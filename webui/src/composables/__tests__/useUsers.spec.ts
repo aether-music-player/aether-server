@@ -104,6 +104,7 @@ describe('a 500 from an admin password reset', () => {
         expect(toast.severity).toBe('error')
         expect(toast.detail).toContain('password may have changed')
         expect(toast.detail).toContain('Save again')
+        expect(toast.detail).toContain('may not have been saved')
         // Sticky: it stays until the admin closes it.
         expect(toast.life).toBeUndefined()
     })

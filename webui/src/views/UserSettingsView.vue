@@ -50,7 +50,7 @@ const pwSubmitting = ref(false)
 const pwError = ref('')
 
 const PASSWORD_MAY_HAVE_CHANGED =
-    'Your password may have changed, but your other sessions or app passwords may not have been removed. Sign in with your new password, then use Sign out other devices.'
+    'Your password may have changed, but your other sessions or app passwords may not have been removed. Sign in with your new password (or your old one if that is refused), then change your password again, or remove your app passwords and API keys under Connected apps.'
 
 async function onChangePassword(): Promise<void> {
     pwError.value = ''

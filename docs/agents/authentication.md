@@ -424,7 +424,13 @@ Each of these acts server-side, so it reaches every copy of the cookie:
   CLI says `password updated for "<login>", but …` (D7). In production the
   problem writer masks bodies (`problems.New(true)`), so that 500 reaches the
   client without its detail; only the server log, matched by the body's request
-  reference, says the password did change.
+  reference, says the password did change. The SPA therefore treats any 500
+  from these calls as "the password may have changed": a self change signs the
+  user out and the login view shows a notice (`loginNotice` in
+  `lib/authState.ts`) to sign in with the new password (or the old one if
+  refused) and change it again or remove app passwords under Connected apps,
+  since Sign out other devices keeps them; the admin dialog shows a sticky
+  toast to save again.
 - **Disable** ends every session of the user through the same
   `OnCredentialChange` hook. PATs stay: `pat.Verify` refuses a disabled owner's
   tokens on `/rest`.
