@@ -14,10 +14,8 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test-setup.ts'],
-    poolOptions: {
-      forks: {
-        maxForks: 4
-      }
-    }
+    // Cap the forks pool: an uncapped jsdom suite starts one process per core.
+    pool: 'forks',
+    maxWorkers: 4
   }
 })

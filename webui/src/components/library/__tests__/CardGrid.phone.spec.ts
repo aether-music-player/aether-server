@@ -45,14 +45,15 @@ describe('CardGrid phone tuning', () => {
         tier.value = 'phone'
         const style = await mountAndMeasure()
         // 350px fits two 150px columns with a 16px gap; the uncapped 200/32 fits one.
-        expect(style).toContain('grid-template-columns: repeat(2, minmax(0, 1fr))')
+        // jsdom serializes the `0` track minimum as a browser does, `0px`.
+        expect(style).toContain('grid-template-columns: repeat(2, minmax(0px, 1fr))')
         expect(style).toContain('gap: 16px')
     })
 
     it('leaves the defaults alone on desktop', async () => {
         tier.value = 'desktop'
         const style = await mountAndMeasure()
-        expect(style).toContain('grid-template-columns: repeat(1, minmax(0, 1fr))')
+        expect(style).toContain('grid-template-columns: repeat(1, minmax(0px, 1fr))')
         expect(style).toContain('gap: 32px')
     })
 })
