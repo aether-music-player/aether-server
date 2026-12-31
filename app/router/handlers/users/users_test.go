@@ -326,6 +326,32 @@ func TestUpdateUser(t *testing.T) {
 		}
 	})
 
+	// A password under MinPasswordLen is refused with 422 and the stored one
+	// stays; an empty password means "no change", not a too-short one.
+	t.Run("a too-short password is refused, an empty one changes nothing", func(t *testing.T) {
+		store, r := newTestHandler(t)
+		id := mustCreate(t, store, "alice", "old")
+		before, err := store.GetUser(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := doJSON(t, r, http.MethodPut, "/users/"+id, `{"password":"1234567"}`)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("7-character password: expected 422, got %d, body=%s", w.Code, w.Body.String())
+		}
+		w = doJSON(t, r, http.MethodPut, "/users/"+id, `{"password":""}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("empty password: expected 200, got %d, body=%s", w.Code, w.Body.String())
+		}
+		usr, err := store.GetUser(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if usr.HashPw != before.HashPw {
+			t.Error("password hash must be unchanged")
+		}
+	})
+
 	// Rename is refused, not silently ignored: per-user data (queue, stars,
 	// playlists, history) is keyed on the LOGIN string, so a rename would
 	// orphan it. See TestRenameIsRefused for the full contract.
