@@ -56,7 +56,10 @@ export function useLogoutOtherDevices() {
             const n = res.sessionsEnded
             toast.add({
                 severity: 'success',
-                summary: `Signed out ${n} other ${n === 1 ? 'session' : 'sessions'}`,
+                summary:
+                    n === 0
+                        ? 'No other devices were signed in'
+                        : `Signed out ${n} other ${n === 1 ? 'session' : 'sessions'}`,
                 life: 4000
             })
         },

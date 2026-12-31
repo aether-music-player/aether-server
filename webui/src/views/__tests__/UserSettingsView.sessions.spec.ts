@@ -132,6 +132,18 @@ describe('UserSettingsView sign out other devices', () => {
         )
     })
 
+    it('says no other device was signed in when no session ended', async () => {
+        logoutOtherDevices.mockResolvedValue({ sessionsEnded: 0, tokensRevoked: 1 })
+        const w = mountView()
+
+        await signOutButton(w)!.trigger('click')
+        await flushPromises()
+
+        expect(toastAdd).toHaveBeenCalledWith(
+            expect.objectContaining({ summary: 'No other devices were signed in' })
+        )
+    })
+
     it('shows the server error when it fails', async () => {
         logoutOtherDevices.mockRejectedValue({
             response: {
