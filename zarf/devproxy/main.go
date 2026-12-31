@@ -78,10 +78,13 @@ func main() {
 		log.Fatalf("devproxy: invalid target %q: %v", *target, err)
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	director := proxy.Director
-	proxy.Director = func(r *http.Request) {
-		director(r)
+	proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		pr.SetURL(upstream)
+		// Keep the inbound Host and X-Forwarded-For, as the Director-based
+		// NewSingleHostReverseProxy did.
+		pr.Out.Host = pr.In.Host
+		pr.SetXForwarded()
+		r := pr.Out
 		// A real proxy strips inbound identity headers unconditionally.
 		r.Header.Del(*userHeader)
 		r.Header.Del(*groupsHeader)
@@ -94,7 +97,7 @@ func main() {
 		if *groups != "" {
 			r.Header.Set(*groupsHeader, *groups)
 		}
-	}
+	}}
 
 	identity := *user
 	if *groups != "" {

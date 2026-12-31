@@ -38,7 +38,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.25.x'
+          go-version-file: 'go.mod'
           cache: true
           cache-dependency-path: go.sum
 
@@ -47,7 +47,7 @@ jobs:
         with:
           # Pin the exact version so the bundled gosec ruleset matches local
           # runs; version skew makes nolintlint flag directives inconsistently.
-          version: v2.13.2
+          version: v2.16.0
 
   license-check:
     runs-on: ubuntu-latest
@@ -56,10 +56,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Go 1.25.4
+      - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25.4'
+          go-version-file: 'go.mod'
           cache-dependency-path: go.sum
 
       - name: Install go-licence-detector

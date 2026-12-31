@@ -1,6 +1,6 @@
 module github.com/aether-music-player/aether-server
 
-go 1.25.14
+go 1.27.5
 
 require (
 	github.com/getkin/kin-openapi v0.147.0
