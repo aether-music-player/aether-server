@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { reactive, ref, type Ref } from 'vue'
 import PrimeVue from 'primevue/config'
 import ToastService from 'primevue/toastservice'
@@ -47,6 +47,7 @@ vi.mock('@/lib/api/Auth', () => ({
 }))
 
 import UserSettingsView from '@/views/UserSettingsView.vue'
+import { loginNotice } from '@/lib/authState'
 
 const mountView = () =>
     mount(UserSettingsView, {
@@ -66,6 +67,7 @@ beforeEach(() => {
     changePassword.mockReset()
     logoutMutate.mockReset()
     replace.mockClear()
+    loginNotice.value = ''
 })
 
 // Fill and submit the change-password form; returns the wrapper.
@@ -165,6 +167,23 @@ describe('UserSettingsView change password', () => {
         await submitForm(w, 'wrong', 'brand-new-pw', 'brand-new-pw')
         await w.vm.$nextTick()
         expect(logoutMutate).not.toHaveBeenCalled()
+    })
+
+    // In production every problem body is masked, so a 500 cannot say whether the
+    // password was written. The server clears the cookie when it was, so the view
+    // signs out and leaves the explanation for the login view.
+    it('signs out and leaves a may-have-changed notice for the login view on a 500', async () => {
+        currentUser.value = { login: 'bob', role: 'user' }
+        authRequired.value = true
+        changePassword.mockRejectedValue({
+            response: { status: 500, data: { title: 'Internal Server Error' } }
+        })
+        const w = mountView()
+        await submitForm(w, 'secret', 'brand-new-pw', 'brand-new-pw')
+        await flushPromises()
+        expect(logoutMutate).toHaveBeenCalled()
+        expect(loginNotice.value).toContain('Your password may have changed')
+        expect(loginNotice.value).toContain('Sign out other devices')
     })
 
     // The server answers a wrong current password with 403 (not 401), so the

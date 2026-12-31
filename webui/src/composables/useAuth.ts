@@ -5,7 +5,7 @@ import { useMe, useRestIdentity, userQueryKeys } from '@/composables/useUsers'
 import { usePlayer } from '@/composables/usePlayer'
 import { useQueueSync } from '@/composables/useQueueSync'
 import { onReconnect, reportNetworkError } from '@/composables/useConnectivity'
-import { explicitLogout, lastServerUrl, sessionExpired } from '@/lib/authState'
+import { explicitLogout, lastServerUrl, loginNotice, sessionExpired } from '@/lib/authState'
 import { DEVICE_ID_KEY } from '@/lib/deviceIdentity'
 import {
     apiKey,
@@ -42,6 +42,7 @@ let purgedThisExpiry = false
 function startFreshSession(): void {
     sessionExpired.value = false
     explicitLogout.value = false
+    loginNotice.value = ''
     purgedThisExpiry = false
     resetMintAttempts()
 }

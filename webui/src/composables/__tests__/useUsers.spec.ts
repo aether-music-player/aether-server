@@ -87,6 +87,35 @@ describe('validation errors are left for the form, not toasted', () => {
     })
 })
 
+// In production every problem body is masked, so a 500 from an update that set
+// a password cannot say whether the password was written: the toast tells the
+// admin it may have been, and to save again.
+describe('a 500 from an admin password reset', () => {
+    const serverError = { response: { status: 500, data: { title: 'Internal Server Error' } } }
+
+    it('says the password may have changed and to retry', async () => {
+        updateUserMock.mockRejectedValue(serverError)
+        const { mutation } = mountMutation(useUpdateUser)
+        await mutation
+            .mutateAsync({ id: 'uuid-1', input: { enabled: true, password: 'new-pw-123' } })
+            .catch(() => {})
+        expect(toastAdd).toHaveBeenCalledTimes(1)
+        const toast = toastAdd.mock.calls[0][0]
+        expect(toast.severity).toBe('error')
+        expect(toast.detail).toContain('password may have changed')
+        expect(toast.detail).toContain('Save again')
+        // Sticky: it stays until the admin closes it.
+        expect(toast.life).toBeUndefined()
+    })
+
+    it('keeps the plain failure toast for a 500 without a password', async () => {
+        updateUserMock.mockRejectedValue(serverError)
+        const { mutation } = mountMutation(useUpdateUser)
+        await mutation.mutateAsync({ id: 'uuid-1', input: { enabled: false } }).catch(() => {})
+        expect(toastAdd.mock.calls[0][0].detail).not.toContain('password may have changed')
+    })
+})
+
 /** Mounts useMe in a vue-query context set up the way main.ts sets it up. */
 function mountMe() {
     // main.ts retries every query three times; without the delay here the

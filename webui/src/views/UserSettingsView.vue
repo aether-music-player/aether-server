@@ -19,7 +19,8 @@ import {
     useLogoutOtherDevices
 } from '@/composables/useTokens'
 import { changePassword as apiChangePassword } from '@/lib/api/Auth'
-import { apiErrorMessage } from '@/lib/apiError'
+import { apiErrorMessage, apiErrorStatus } from '@/lib/apiError'
+import { loginNotice } from '@/lib/authState'
 import { spaTokenId } from '@/lib/subsonicSession'
 import { MIN_PASSWORD_LENGTH } from '@/types/users'
 import type { ApiToken, ApiTokenType, CreateTokenResponse } from '@/types/tokens'
@@ -48,6 +49,9 @@ const pwConfirm = ref('')
 const pwSubmitting = ref(false)
 const pwError = ref('')
 
+const PASSWORD_MAY_HAVE_CHANGED =
+    'Your password may have changed, but your other sessions or app passwords may not have been removed. Sign in with your new password, then use Sign out other devices.'
+
 async function onChangePassword(): Promise<void> {
     pwError.value = ''
     if (!pwCurrent.value || !pwNew.value) {
@@ -72,6 +76,14 @@ async function onChangePassword(): Promise<void> {
         })
         logout.mutate()
     } catch (err) {
+        if (apiErrorStatus(err) === 500) {
+            // The masked 500 cannot say whether the password was written. When
+            // it was, the server has cleared this session's cookie: sign out and
+            // tell the user on the login view, where they land either way.
+            loginNotice.value = PASSWORD_MAY_HAVE_CHANGED
+            logout.mutate()
+            return
+        }
         pwError.value = apiErrorMessage(err)
     } finally {
         pwSubmitting.value = false
