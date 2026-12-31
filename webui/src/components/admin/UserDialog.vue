@@ -182,6 +182,10 @@ function onCancel() {
                 </Message>
                 <small id="user-password-hint" class="hint">
                     At least {{ MIN_PASSWORD_LENGTH }} characters.
+                    <template v-if="isEditMode">
+                        A new password signs the user out everywhere and removes their app passwords
+                        and API keys.
+                    </template>
                 </small>
             </div>
 

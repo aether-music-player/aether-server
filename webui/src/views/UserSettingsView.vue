@@ -12,7 +12,12 @@ import Tag from 'primevue/tag'
 import ContentScaffold from '@/components/layout/ContentScaffold.vue'
 import { useTheme } from '@/composables/useTheme'
 import { useAuth } from '@/composables/useAuth'
-import { useTokens, useCreateToken, useRevokeToken } from '@/composables/useTokens'
+import {
+    useTokens,
+    useCreateToken,
+    useRevokeToken,
+    useLogoutOtherDevices
+} from '@/composables/useTokens'
 import { changePassword as apiChangePassword } from '@/lib/api/Auth'
 import { apiErrorMessage } from '@/lib/apiError'
 import { spaTokenId } from '@/lib/subsonicSession'
@@ -81,6 +86,7 @@ const sessionTokens = computed(() => tokens.value?.filter((t) => t.kind === 'ses
 const clientTokens = computed(() => tokens.value?.filter((t) => t.kind === 'client') ?? [])
 const createToken = useCreateToken()
 const revokeToken = useRevokeToken()
+const logoutOthers = useLogoutOtherDevices()
 const confirm = useConfirm()
 
 interface SettingsTab {
@@ -168,6 +174,22 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
     event.preventDefault()
     activeTab.value = tabs.value[next].id
     tablist.value?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+}
+
+// Lives on the Account tab, so it shares canChangePassword's gate: the endpoint
+// needs a native cookie session, which a key session or proxy-header lacks.
+// This device's spa token id goes along, so its own app session survives.
+function confirmLogoutOthers(): void {
+    confirm.require({
+        message:
+            'Sign out every other browser and Aether app signed in as you? This device stays signed in.',
+        header: 'Sign out other devices?',
+        icon: 'ms-warning',
+        rejectLabel: 'Cancel',
+        acceptLabel: 'Sign out',
+        acceptClass: 'p-button-danger',
+        accept: () => logoutOthers.mutate(spaTokenId.value)
+    })
 }
 
 function confirmRevoke(tok: ApiToken): void {
@@ -338,8 +360,9 @@ function lastUsed(tok: ApiToken): { text: string; tone: 'fresh' | 'stale' | 'non
                         <form class="change-password-form" @submit.prevent="onChangePassword">
                             <h3>Change password</h3>
                             <p class="setting-hint">
-                                You'll be signed out and need to sign in again with your new
-                                password.
+                                Changing your password signs you out everywhere and removes your
+                                app passwords and API keys. You'll need to sign in again with your
+                                new password.
                             </p>
                             <div class="pw-field">
                                 <label for="current-password">Current password</label>
@@ -379,6 +402,21 @@ function lastUsed(tok: ApiToken): { text: string; tone: 'fresh' | 'stale' | 'non
                                 :loading="pwSubmitting"
                             />
                         </form>
+
+                        <div class="other-devices">
+                            <h3>Other devices</h3>
+                            <p class="setting-hint">
+                                Signs out every other browser and Aether app signed in as you. This
+                                device stays signed in; app passwords and API keys keep working.
+                            </p>
+                            <Button
+                                type="button"
+                                label="Sign out other devices"
+                                severity="secondary"
+                                :loading="logoutOthers.isPending.value"
+                                @click="confirmLogoutOthers"
+                            />
+                        </div>
                     </section>
 
                     <section
@@ -803,14 +841,29 @@ function lastUsed(tok: ApiToken): { text: string; tone: 'fresh' | 'stale' | 'non
     max-width: 22rem;
 }
 
-.change-password-form h3 {
+.change-password-form h3,
+.other-devices h3 {
     margin: 0;
     font-size: 1rem;
     font-weight: 600;
 }
 
-.change-password-form .setting-hint {
+.change-password-form .setting-hint,
+.other-devices .setting-hint {
     margin: 0;
+}
+
+/* --- Other devices --------------------------------------------------------- */
+.other-devices {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    margin-top: 2rem;
+    max-width: 22rem;
+}
+
+.other-devices .p-button {
+    align-self: flex-start;
 }
 
 .pw-field {

@@ -37,7 +37,8 @@ vi.mock('@/composables/useAuth', () => ({
 vi.mock('@/composables/useTokens', () => ({
     useTokens: () => ({ data: ref([]) }),
     useCreateToken: () => ({ mutate: vi.fn(), isPending: ref(false) }),
-    useRevokeToken: () => ({ mutate: vi.fn(), isPending: ref(false), variables: ref(undefined) })
+    useRevokeToken: () => ({ mutate: vi.fn(), isPending: ref(false), variables: ref(undefined) }),
+    useLogoutOtherDevices: () => ({ mutate: vi.fn(), isPending: ref(false) })
 }))
 
 const changePassword = vi.fn()

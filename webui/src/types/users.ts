@@ -27,6 +27,14 @@ export interface LoginResponse {
     next?: string[]
 }
 
+/** POST /api/v0/auth/logout-others success body. */
+export interface LogoutOthersResponse {
+    /** Other sessions (signed-in browsers and devices) that were ended. */
+    sessionsEnded: number
+    /** Other Aether app (spa) tokens that were revoked. */
+    tokensRevoked: number
+}
+
 /**
  * The two user verticals: admins are members of the server's admin group,
  * regular users have no group membership.

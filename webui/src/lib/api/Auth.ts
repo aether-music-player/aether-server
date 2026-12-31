@@ -1,5 +1,5 @@
 import { apiClient } from '@/lib/api/client'
-import type { LoginResponse } from '@/types/users'
+import type { LoginResponse, LogoutOthersResponse } from '@/types/users'
 
 /**
  * POST /api/v0/auth/login — verifies credentials and sets the session cookie.
@@ -37,11 +37,27 @@ export async function logout(spaTokenId?: string): Promise<void> {
 }
 
 /**
+ * POST /api/v0/auth/logout-others — ends every other session of the signed-in
+ * user and revokes their Aether app (spa) tokens, keeping this one: the session
+ * making the call and the spa token whose id is passed. Without an id every spa
+ * token of the user is revoked. Third-party app passwords and API keys stay.
+ * Always posts a JSON object (`{}` without an id), never an empty body.
+ */
+export async function logoutOtherDevices(spaTokenId?: string): Promise<LogoutOthersResponse> {
+    const { data } = await apiClient.post<LogoutOthersResponse>(
+        '/auth/logout-others',
+        spaTokenId ? { tokenId: spaTokenId } : {}
+    )
+    return data
+}
+
+/**
  * PUT /api/v0/auth/password — changes the signed-in user's own password after
- * re-verifying the current one (native mode only). The server revokes every
- * session and re-issues this caller's cookie, so this device stays signed in
- * while other devices are signed out. Answers 204; a wrong current password is
- * 401, throttled attempts 429.
+ * re-verifying the current one (native mode only). The server ends every
+ * session of the user, this one included, and deletes all their app passwords
+ * and API keys, so the caller signs in again. Answers 204; a wrong current
+ * password is 403, throttled attempts 429. A 500 can mean the password did
+ * change but some sessions or keys could not be removed.
  */
 export async function changePassword(
     currentPassword: string,

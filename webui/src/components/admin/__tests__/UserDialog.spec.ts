@@ -51,6 +51,8 @@ describe('UserDialog create mode', () => {
         const hint = w.find('#user-password-hint')
         expect(hint.exists()).toBe(true)
         expect(hint.text()).toContain('8 characters')
+        // A new user has no sessions or keys to lose.
+        expect(hint.text()).not.toContain('signs the user out')
     })
 
     it('emits create with role admin when Admin is selected', async () => {
@@ -67,6 +69,16 @@ describe('UserDialog create mode', () => {
 })
 
 describe('UserDialog edit mode', () => {
+    // A reset ends the user's sessions and deletes their app passwords and API
+    // keys: the admin is told before saving one.
+    it('warns that a new password signs the user out and removes their app passwords', async () => {
+        const w = mountDialog(baseUser)
+        await flushPromises()
+        expect(w.find('#user-password-hint').text()).toContain(
+            'A new password signs the user out everywhere and removes their app passwords and API keys.'
+        )
+    })
+
     it('addresses the update by id and omits unchanged role and empty password', async () => {
         const w = mountDialog(baseUser)
         await flushPromises()
