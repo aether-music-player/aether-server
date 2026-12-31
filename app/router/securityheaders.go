@@ -18,16 +18,17 @@ const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 
 	"img-src 'self' data: blob: http: https:; media-src 'self' blob: http: https:; connect-src 'self'; " +
 	"object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 
-// securityHeaders sets the security headers on every response. It wraps the
+// SecurityHeaders sets the security headers on every response. It wraps the
 // whole router rather than going through mux's Use, which runs only on matched
 // routes and so would miss mux's own 404/405 answers. The headers are set before
-// next runs, so a handler that sets its own value replaces them.
+// next runs, so a handler that sets its own value replaces them. app/cmd wraps
+// the observability server in it too.
 //
 // Referrer-Policy is strict-origin-when-cross-origin, not no-referrer: with
 // no-referrer browsers send Origin: null on the SPA's same-origin POSTs, which
 // the cross-origin check refuses. Third-party <img> tags in the SPA carry
 // referrerpolicy="no-referrer" themselves.
-func securityHeaders(next http.Handler) http.Handler {
+func SecurityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", contentSecurityPolicy)

@@ -506,9 +506,10 @@ shape, the 504/`upstream_timeout` mapping, the `reason` field) is in
 [api-conventions.md](api-conventions.md).
 
 **Security headers on every response.** `app/router/securityheaders.go`'s
-`securityHeaders` wraps the whole mux in `New` (`MainAppHandler.handler`, which
+`SecurityHeaders` wraps the whole mux in `New` (`MainAppHandler.handler`, which
 `ServeHTTP` calls) — not `r.Use`, which runs only on matched routes and would
-miss mux's own 405. It sets, before the handler runs:
+miss mux's own 405 — and the observability server's handler too
+(`app/cmd/server.go` `obsHandler`). It sets, before the handler runs:
 `Content-Security-Policy` (`contentSecurityPolicy`: `default-src 'self'`,
 `script-src 'self'`, `style-src 'self' 'unsafe-inline'` for PrimeVue's injected
 theme, `img-src`/`media-src` also `http: https:` for radio favicons, image-search
@@ -525,7 +526,7 @@ in its own `tauri.conf.json`. A new third-party resource type in the SPA (a
 font, a worker, a fetch to another host) needs this policy widened.
 
 **Request body limit and server timeouts.** `app/router/bodylimit.go`'s
-`limitBody` sits inside `securityHeaders`, wrapping the whole mux the same way,
+`limitBody` sits inside `SecurityHeaders`, wrapping the whole mux the same way,
 and caps every request body at 1 MiB (`maxBodyBytes`) with
 `http.MaxBytesReader`. A `Content-Length` over the cap is refused before
 anything reads the body: 413 `payload_too_large` problem+json, except under

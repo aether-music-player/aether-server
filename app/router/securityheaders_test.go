@@ -18,7 +18,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// assertSecurityHeaders checks the three headers securityHeaders sets on every
+// assertSecurityHeaders checks the three headers SecurityHeaders sets on every
 // response, CSP included.
 func assertSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder) {
 	t.Helper()
@@ -80,7 +80,7 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 // A handler that sets a stricter policy of its own keeps it: the middleware
 // sets its headers before the handler runs, so the handler's Set wins.
 func TestSecurityHeadersHandlerOverrideWins(t *testing.T) {
-	h := securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	}))
 	w := httptest.NewRecorder()

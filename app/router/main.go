@@ -114,7 +114,7 @@ type Cfg struct {
 type MainAppHandler struct {
 	router *mux.Router
 	// handler is router wrapped in the middleware that must see every
-	// request, mux's own 404/405 included (see securityHeaders, limitBody).
+	// request, mux's own 404/405 included (see SecurityHeaders, limitBody).
 	handler        http.Handler
 	logger         *slog.Logger
 	taskRunner     *taskrunner.Runner
@@ -298,7 +298,7 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 		adminGroup:     cfg.AdminGroup,
 		problems:       problems.New(cfg.Production),
 	}
-	app.handler = securityHeaders(limitBody(app.problems, r))
+	app.handler = SecurityHeaders(limitBody(app.problems, r))
 	if app.authMethod == "" {
 		app.authMethod = "none"
 	}

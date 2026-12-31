@@ -54,7 +54,7 @@ func isUploadRoute(r *http.Request) bool {
 // limitBody caps every request body at maxBodyBytes, except on the upload
 // routes. A declared length over the cap is refused before anything reads the
 // body; a chunked body trips the cap while a handler reads it, and the handler
-// maps the *http.MaxBytesError (problems.WriteBodyError). Like securityHeaders
+// maps the *http.MaxBytesError (problems.WriteBodyError). Like SecurityHeaders
 // it wraps the whole router, so no route escapes it.
 //
 // /api/v0 and everything else answer 413 problem+json; /rest answers HTTP 200

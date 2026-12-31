@@ -292,7 +292,7 @@ func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server,
 	g.Go(func() error { return serveHTTP(gctx, mainSrv, l, "server") })
 	// The observability server (health, Prometheus metrics) is opt-in.
 	if obs.Enabled {
-		obsSrv := newHTTPServer(obs.Addr(), handlers.Admin())
+		obsSrv := newHTTPServer(obs.Addr(), obsHandler())
 		g.Go(func() error { return serveHTTP(gctx, obsSrv, l, "observability") })
 	} else {
 		l.Info("observability server disabled", slog.String("component", "observability"))
@@ -315,6 +315,12 @@ func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server,
 	}()
 
 	return g.Wait()
+}
+
+// obsHandler is the observability server's handler: the metrics index and
+// /metrics, with the main server's security headers.
+func obsHandler() http.Handler {
+	return router.SecurityHeaders(handlers.Admin())
 }
 
 // buildArtistFetcher assembles the artist-image provider chain from whatever
