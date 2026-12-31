@@ -36,7 +36,7 @@ info:
     body needs no `Content-Type`. With auth method `none` the server also
     checks the `Host` header against `localhost`, `127.0.0.1`, `::1`, its
     bind address and `Server.AllowedHosts`, and answers any other host 421
-    `host_not_allowed` (DNS rebinding).
+    `host_not_allowed` (DNS rebinding; the `MisdirectedRequest` response).
 servers:
   - url: /api/v0
     description: >
@@ -115,6 +115,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -238,6 +239,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -285,6 +287,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -320,6 +323,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -358,6 +362,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -397,6 +402,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -441,6 +447,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /metadata/tracks:
@@ -463,6 +470,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     put:
       operationId: updateTracks
@@ -513,6 +521,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -549,6 +558,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429':
           description: >
@@ -580,6 +590,7 @@ paths:
               schema: { $ref: '#/components/schemas/MetadataCapabilities' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /metadata/identify:
     post:
@@ -612,6 +623,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -653,6 +665,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -688,6 +701,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /metadata/artist-image:
@@ -743,6 +757,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
     post:
       operationId: setArtistImage
       summary: Write an artist portrait into the selected folder, from an upload or an online pick.
@@ -778,6 +793,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/UpstreamError' }
@@ -814,6 +830,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /metadata/artist-image/candidate-info:
@@ -860,6 +877,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/UpstreamError' }
@@ -903,6 +921,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/ImageFetchFailed' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -920,6 +939,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HealthStatus' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /version:
     get:
@@ -934,6 +954,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/VersionInfo' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /me:
     get:
@@ -952,6 +973,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MeResponse' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /auth/login:
     post:
@@ -1020,6 +1042,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /auth/logout:
     post:
@@ -1050,6 +1073,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /auth/password:
     put:
@@ -1097,6 +1121,7 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500':
@@ -1145,6 +1170,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /auth/token:
@@ -1180,6 +1206,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /auth/tokens:
@@ -1201,6 +1228,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/TokenList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     post:
       operationId: createToken
@@ -1232,6 +1260,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '501':
           description: >
@@ -1264,6 +1293,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /users:
@@ -1287,6 +1317,7 @@ paths:
               schema: { $ref: '#/components/schemas/UserList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     post:
       operationId: createUser
@@ -1319,6 +1350,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1364,6 +1396,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500':
           description: >
@@ -1392,6 +1425,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /scan-folders:
@@ -1417,6 +1451,7 @@ paths:
               schema: { $ref: '#/components/schemas/ScanFolderList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /libraries:
@@ -1434,6 +1469,7 @@ paths:
               schema: { $ref: '#/components/schemas/LibraryList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     post:
       operationId: createLibrary
@@ -1477,6 +1513,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1500,6 +1537,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     put:
       operationId: updateLibrary
@@ -1552,6 +1590,7 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     delete:
@@ -1572,6 +1611,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /libraries/browse:
@@ -1630,6 +1670,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1655,6 +1696,7 @@ paths:
               schema: { $ref: '#/components/schemas/LibraryFilterOptions' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /libraries/preview:
@@ -1688,6 +1730,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1722,6 +1765,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1760,6 +1804,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1810,6 +1855,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '502': { $ref: '#/components/responses/ImageFetchFailed' }
 
   /musicbrainz/search:
@@ -1849,6 +1895,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1887,6 +1934,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1917,6 +1965,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1948,6 +1997,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1973,6 +2023,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     put:
       operationId: setArtistMBID
@@ -2006,6 +2057,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /artists/{id}/image-source:
@@ -2031,6 +2083,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /artists/image-candidates:
@@ -2074,6 +2127,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -2118,6 +2172,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/UpstreamError' }
@@ -2142,6 +2197,7 @@ paths:
               schema: { $ref: '#/components/schemas/WishlistItemList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     post:
       operationId: addWishlistItems
@@ -2178,6 +2234,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -2222,6 +2279,7 @@ paths:
               schema: { $ref: '#/components/schemas/WishlistSearchResults' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -2246,6 +2304,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     put:
       operationId: updateWishlistItem
@@ -2279,6 +2338,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     delete:
@@ -2295,6 +2355,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /tasks:
@@ -2325,6 +2386,7 @@ paths:
               schema: { $ref: '#/components/schemas/TaskList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /tasks/{name}:
@@ -2358,6 +2420,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /tasks/{name}/schedules:
@@ -2392,6 +2455,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -2424,6 +2488,7 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
     delete:
@@ -2441,6 +2506,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -2478,6 +2544,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429':
           description: >
             The run queue is full. Unlike every other Problem on this
@@ -2507,6 +2574,7 @@ paths:
               schema: { $ref: '#/components/schemas/TaskExecutionList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /tasks/executions/{id}/cancel:
     post:
@@ -2535,6 +2603,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /tasks/executions/{id}/logs:
     get:
@@ -2567,6 +2636,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -4900,6 +4970,15 @@ components:
         (`POST /metadata/pictures`, `POST /metadata/artist-image`), which take
         `multipart/form-data` only. A request without a body needs no
         `Content-Type`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    MisdirectedRequest:
+      description: >
+        Auth method `none` only: the `Host` header names a host the server
+        does not answer to, `host_not_allowed` (the DNS-rebinding guard). The
+        server answers `localhost`, `127.0.0.1`, `::1`, its bind address and
+        `Server.AllowedHosts`; an IP literal matches in any spelling.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
