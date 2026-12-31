@@ -56,6 +56,13 @@ func WriteBodyTooLarge(w http.ResponseWriter) {
 	writeError(w, 0, bodyTooLargeMessage)
 }
 
+// WriteHostNotAllowed answers a request whose Host header the server does not
+// answer to (auth none's Host check) the Subsonic way: HTTP 200 with a failed
+// envelope, error code 0.
+func WriteHostNotAllowed(w http.ResponseWriter) {
+	writeError(w, 0, "host not allowed")
+}
+
 // parseCoverForm parses a multipart cover upload, capped at
 // maxCoverRequestBytes, and answers error code 0 when it cannot: "request body
 // too large" over the cap, "invalid multipart body" otherwise. It reports

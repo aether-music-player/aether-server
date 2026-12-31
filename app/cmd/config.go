@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -140,6 +141,11 @@ type serverCfg struct {
 	// X-Forwarded-For believed when the login throttle keys on the client IP;
 	// empty means the TCP peer is the client.
 	TrustedProxies []string
+	// AllowedHosts are extra host names (or IP literals, no port) the server
+	// answers to in auth none, besides localhost, 127.0.0.1, ::1 and BindIp:
+	// e.g. its LAN name, or the name a proxy forwards. Any other Host header is
+	// refused (DNS rebinding). Ignored in the other auth modes.
+	AllowedHosts []string
 }
 
 func (c serverCfg) Addr() string {
@@ -282,8 +288,8 @@ func getAppCfg(file string, mandatory bool) (AppCfg, error) {
 	if _, err := scanFolderSet(cfg.ScanFolders); err != nil {
 		return cfg, err
 	}
-	if _, err := parseTrustedProxies(cfg.Server.TrustedProxies); err != nil {
-		return cfg, fmt.Errorf("config Server.TrustedProxies: %w", err)
+	if err := checkServerCfg(&cfg.Server); err != nil {
+		return cfg, err
 	}
 
 	cfg.Auth.Method = strings.ToLower(strings.TrimSpace(cfg.Auth.Method))
@@ -349,6 +355,75 @@ func isWildcardBind(s string) bool {
 		return false
 	}
 	return addr.IsUnspecified()
+}
+
+// checkServerCfg validates the Server lists at config load: TrustedProxies
+// must parse, and every AllowedHosts entry is normalised in place (see
+// normalizeHost) or refused.
+func checkServerCfg(s *serverCfg) error {
+	if _, err := parseTrustedProxies(s.TrustedProxies); err != nil {
+		return fmt.Errorf("config Server.TrustedProxies: %w", err)
+	}
+	for i, h := range s.AllowedHosts {
+		host, err := normalizeHost(h)
+		if err != nil {
+			return fmt.Errorf("config Server.AllowedHosts: %w", err)
+		}
+		s.AllowedHosts[i] = host
+	}
+	return nil
+}
+
+// normalizeHost turns an AllowedHosts entry into the form the Host check
+// compares: trimmed, lowercase, IPv6 brackets and one trailing dot dropped. It
+// refuses an empty entry, a scheme, a path, a wildcard, user info and a port:
+// the entries are exact host names and IP literals.
+func normalizeHost(s string) (string, error) {
+	h := strings.ToLower(strings.TrimSpace(s))
+	if strings.ContainsAny(h, "/*@") {
+		return "", fmt.Errorf("invalid host %q: want a bare host name or IP literal", s)
+	}
+	if _, _, err := net.SplitHostPort(h); err == nil {
+		return "", fmt.Errorf("invalid host %q: must not carry a port", s)
+	}
+	bracketed := strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]")
+	if bracketed {
+		h = h[1 : len(h)-1]
+	}
+	h = strings.TrimSuffix(h, ".")
+	if h == "" {
+		return "", fmt.Errorf("invalid host %q: empty", s)
+	}
+	if bracketed || strings.Contains(h, ":") {
+		if addr, err := netip.ParseAddr(h); err != nil || !addr.Is6() {
+			return "", fmt.Errorf("invalid host %q: want a bare host name or IP literal", s)
+		}
+	}
+	return h, nil
+}
+
+// allowedHosts is the Host check's list: in auth none the loopback names, the
+// bind address and Server.AllowedHosts, de-duplicated; nil in the other modes,
+// where the session cookie or the proxy protects the surface and the router
+// skips the check. Never empty in auth none, which would switch the check off.
+func (c AppCfg) allowedHosts() []string {
+	if c.Auth.Method != AuthMethodNone {
+		return nil
+	}
+	hosts := []string{"localhost", "127.0.0.1", "::1"}
+	if bind, err := normalizeHost(c.Server.BindIp); err == nil {
+		hosts = append(hosts, bind)
+	}
+	hosts = append(hosts, c.Server.AllowedHosts...)
+	out := hosts[:0]
+	seen := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // parseTrustedProxies parses the configured CIDR list. A bare IP is accepted

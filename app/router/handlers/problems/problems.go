@@ -25,14 +25,15 @@ const baseURI = "https://aether.local/probs"
 // rate_limited, unavailable, upstream_error, upstream_rate_limited,
 // upstream_timeout) already ship with problemjson and must NOT be repeated.
 var titles = map[string]string{ //nolint:gosec // G101: human-readable titles, not credentials
-	"identify_unavailable":  "Identification unavailable",
-	"too_many_tokens":       "Too many tokens",
-	"usertoken_unavailable": "User token unavailable",
-	"not_configured":        "Not configured",
-	"last_admin":            "Last admin",
-	"queue_full":            "Queue full",
-	"payload_too_large":     "Payload too large",
+	"identify_unavailable":   "Identification unavailable",
+	"too_many_tokens":        "Too many tokens",
+	"usertoken_unavailable":  "User token unavailable",
+	"not_configured":         "Not configured",
+	"last_admin":             "Last admin",
+	"queue_full":             "Queue full",
+	"payload_too_large":      "Payload too large",
 	"unsupported_media_type": "Unsupported media type",
+	"host_not_allowed":       "Host not allowed",
 }
 
 // New returns aether's problem+json Writer. masked=true (production) emits

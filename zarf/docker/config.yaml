@@ -14,6 +14,9 @@ Server:
   # Behind a reverse proxy, list its address here so the login throttle
   # keys on the client from X-Forwarded-For instead of on the proxy.
   TrustedProxies: []
+  # Auth "none" only: extra host names (or IPs, no port) the server answers
+  # to, besides localhost, 127.0.0.1, ::1 and BindIp; any other Host gets 421.
+  AllowedHosts: []
 
 Observability:
   Enabled: false

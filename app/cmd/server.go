@@ -248,7 +248,9 @@ func runServer(configFile string) error {
 		HeaderAuth:      auth.HeaderAuth,
 		AdminGroup:      cfg.Auth.ProxyHeader.AdminGroup,
 		Production:      cfg.Env.Production,
+		AllowedHosts:    cfg.allowedHosts(),
 	}
+	logAllowedHosts(l, cfg)
 	if identifier != nil {
 		routerCfg.Identifier = identifier
 	} else {
@@ -269,6 +271,21 @@ func runServer(configFile string) error {
 	}
 
 	return serveWithGracefulShutdown(l, cfg.Obs, mainSrv, scheduler, runner, jobs...)
+}
+
+// logAllowedHosts logs the Host names the server answers to in auth none, so
+// an operator who reaches it by another name sees why it answers 421, and says
+// that Server.AllowedHosts is ignored when set in another mode.
+func logAllowedHosts(l *slog.Logger, cfg AppCfg) {
+	if hosts := cfg.allowedHosts(); hosts != nil {
+		l.Info("auth none: answering only to these hosts; add others under Server.AllowedHosts",
+			slog.String("component", "startup"), slog.Any("hosts", hosts))
+		return
+	}
+	if len(cfg.Server.AllowedHosts) > 0 {
+		l.Info("Server.AllowedHosts is ignored: the Host check runs only in auth none",
+			slog.String("component", "startup"), slog.String("auth_method", cfg.Auth.Method))
+	}
 }
 
 // seedDefaultLibrary gives a server with no library the unfiltered "Main", so

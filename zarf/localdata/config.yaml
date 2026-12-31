@@ -8,6 +8,9 @@ Server:
   # Reverse proxies whose X-Forwarded-For the login throttle believes (see
   # zarf/packaging/config.yaml). Empty: the connecting peer is the client.
   TrustedProxies: []
+  # Auth "none" only: extra host names the server answers to, besides
+  # localhost, 127.0.0.1, ::1 and BindIp (see zarf/packaging/config.yaml).
+  AllowedHosts: []
 
 # Observability endpoints (health, Prometheus metrics) on a separate server.
 # Disabled by default; set Enabled to true to start it.

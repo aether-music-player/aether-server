@@ -24,6 +24,10 @@ Server:
   # TrustedProxies:
   #   - 127.0.0.1
   #   - ::1
+  # Auth "none" only: extra host names (or IPs, no port) the server answers
+  # to, besides localhost, 127.0.0.1, ::1 and BindIp; any other Host gets 421.
+  # List the LAN name, or the public name a proxy forwards, e.g. music.lan.
+  AllowedHosts: []
 
 # Observability endpoints (health, metrics). Off by default; when enabled, keep
 # it off the public interface.

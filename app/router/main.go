@@ -119,12 +119,16 @@ type Cfg struct {
 	// status + instance + reference only, no internal detail/title/type. Sourced
 	// from Env.Production; default false → verbose (ModeDev).
 	Production bool
+	// AllowedHosts are the Host names the server answers to; empty skips the
+	// Host check. Set in auth none only, where no credential protects the
+	// surface from a DNS-rebound page (see hostGuard).
+	AllowedHosts []string
 }
 
 type MainAppHandler struct {
 	router *mux.Router
 	// handler is router wrapped in the middleware that must see every
-	// request, mux's own 404/405 included (see SecurityHeaders, limitBody).
+	// request, mux's own 404/405 included (see wrapRouter).
 	handler        http.Handler
 	logger         *slog.Logger
 	taskRunner     *taskrunner.Runner
@@ -313,7 +317,7 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 		adminGroup:      cfg.AdminGroup,
 		problems:        problems.New(cfg.Production),
 	}
-	app.handler = SecurityHeaders(limitBody(app.problems, r))
+	app.handler = app.wrapRouter(r, cfg.AllowedHosts)
 	if app.authMethod == "" {
 		app.authMethod = "none"
 	}
@@ -391,6 +395,17 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	}
 
 	return &app, nil
+}
+
+// wrapRouter wraps the router in the middleware that must see every request,
+// mux's own 404/405 included: SecurityHeaders(hostGuard(limitBody(r))), the
+// Host check only when allowedHosts is set (auth none).
+func (h *MainAppHandler) wrapRouter(r http.Handler, allowedHosts []string) http.Handler {
+	inner := limitBody(h.problems, r)
+	if len(allowedHosts) > 0 {
+		inner = hostGuard(h.problems, allowedHosts, inner)
+	}
+	return SecurityHeaders(inner)
 }
 
 // checkAuthDeps fails closed when the auth method lacks a dependency it needs:
