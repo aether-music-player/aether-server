@@ -367,6 +367,25 @@ func TestAlbumMatrix_FolderArtSkipsSymlinkOutOfRoot(t *testing.T) {
 	}
 }
 
+// TestAlbumMatrix_FolderArtOffersSymlinkInsideRoot: a folder picture that is a
+// symlink staying inside the scan root is still offered (AETHER-79).
+func TestAlbumMatrix_FolderArtOffersSymlinkInsideRoot(t *testing.T) {
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "art"))
+	mustWrite(t, filepath.Join(root, "art", "front.png"), "img")
+	mustWrite(t, filepath.Join(root, "01.flac"), "a")
+	if err := os.Symlink(filepath.Join(root, "art", "front.png"), filepath.Join(root, "cover.png")); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+	al, err := metadataedit.ResolveAlbum(root, []string{"01.flac"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if front := findSlot(al.Matrix(context.Background(), nopReader{}), "Front Cover", "folder"); front == nil {
+		t.Fatal("in-root symlinked cover not offered, want a folder slot")
+	}
+}
+
 // TestAlbumMatrix_FolderArtRepresentativeSkipsUnreadableFirstDir confirms that
 // when the first disc directory names a cover that cannot be read (present on
 // disk but its bytes fail to open), the album's representative folder art is

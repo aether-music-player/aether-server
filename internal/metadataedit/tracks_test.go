@@ -158,6 +158,33 @@ func TestListTracks_SkipsSymlinkOutOfRoot(t *testing.T) {
 	}
 }
 
+// TestListTracks_ListsSymlinkInsideRoot: a track that is a symlink staying
+// inside the scan root is still listed; only links that leave it are dropped
+// (AETHER-79).
+func TestListTracks_ListsSymlinkInsideRoot(t *testing.T) {
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "real"))
+	touch(t, filepath.Join(root, "real", "x.flac"))
+	if err := os.Symlink(filepath.Join(root, "real", "x.flac"), filepath.Join(root, "song.flac")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	reader := stubReader{byPath: map[string]tags.Metadata{
+		filepath.Join(root, "real", "x.flac"): {Title: "Real"},
+		filepath.Join(root, "song.flac"):      {Title: "Linked"},
+	}}
+	got, err := metadataedit.ListTracks(context.Background(), root, root, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, tr := range got {
+		listed[tr.Path] = true
+	}
+	if !listed["song.flac"] {
+		t.Fatalf("want the in-root symlink song.flac listed, got %+v", got)
+	}
+}
+
 func mustMkdir(t *testing.T, p string) {
 	t.Helper()
 	if err := os.MkdirAll(p, 0o755); err != nil {

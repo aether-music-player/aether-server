@@ -241,6 +241,24 @@ func TestArtistFolder_IgnoresImageOutOfRoot(t *testing.T) {
 	}
 }
 
+// An artist image that is a symlink staying inside the root is still
+// described: the pathguard check refuses only links that leave it (AETHER-79).
+func TestArtistFolder_DescribesSymlinkInsideRoot(t *testing.T) {
+	root := t.TempDir()
+	mkAlbumTrack(t, root, "Artist", "Album")
+	target := filepath.Join(root, "Artist", "Album", "portrait.jpg")
+	writeFile(t, target, jpegBytes(t))
+	symlinkOrSkip(t, target, filepath.Join(root, "Artist", "artist.jpg"))
+	r, folder := newArtistImageHandler(t, root, taggedReader{"Artist"}, nil, nil)
+	w, body := fetchArtistFolder(t, r, folder.Name, "Artist")
+	if w.Code != http.StatusOK || !body.Eligible {
+		t.Fatalf("status = %d, body %+v, want 200 eligible", w.Code, body)
+	}
+	if body.CurrentImage != "artist.jpg" || body.CurrentImageMeta == nil {
+		t.Errorf("in-root image not described: current_image %q, meta %+v", body.CurrentImage, body.CurrentImageMeta)
+	}
+}
+
 // D5: artist.jpg holding HTML or SVG bytes is not an image, so it answers 404.
 func TestArtistImage_RefusesNonImage(t *testing.T) {
 	for name, data := range map[string][]byte{"html": htmlPayload, "svg": svgPayload} {
