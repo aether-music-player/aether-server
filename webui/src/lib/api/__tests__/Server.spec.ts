@@ -315,6 +315,7 @@ describe('probeServer timeout', () => {
     })
 
     afterEach(() => {
+        vi.restoreAllMocks()
         vi.useRealTimers()
     })
 
@@ -333,7 +334,6 @@ describe('probeServer timeout', () => {
 
         const { before, after } = await outcomeOverTime()
         expect(timeout).toHaveBeenCalledWith(10_000)
-        timeout.mockRestore()
 
         expect(before).toBe('pending')
         expect(after).toBeInstanceOf(ServerUnreachableError)
