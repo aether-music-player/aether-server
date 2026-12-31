@@ -261,7 +261,14 @@ func runServer(configFile string) error {
 
 	mainSrv := newHTTPServer(cfg.Server.Addr(), mainAppHandler)
 
-	return serveWithGracefulShutdown(l, cfg.Obs, mainSrv, scheduler, runner)
+	var jobs []func(context.Context)
+	if auth.SessionRegistry != nil {
+		jobs = append(jobs, func(ctx context.Context) {
+			runSessionJanitor(ctx, auth.SessionRegistry, sessionPurgeInterval, l)
+		})
+	}
+
+	return serveWithGracefulShutdown(l, cfg.Obs, mainSrv, scheduler, runner, jobs...)
 }
 
 // seedDefaultLibrary gives a server with no library the unfiltered "Main", so
@@ -281,8 +288,10 @@ func seedDefaultLibrary(l *slog.Logger, s *store.Store) error {
 
 // serveWithGracefulShutdown runs the main HTTP server (and the optional
 // observability server) until a signal or a server error, then stops the
-// scheduler and drains the task runner within a bounded shutdown window.
-func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server, scheduler *taskrunner.Scheduler, runner *taskrunner.Runner) error {
+// scheduler and drains the task runner within a bounded shutdown window. Each
+// job runs alongside the servers until shutdown cancels its context; it must
+// return then.
+func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server, scheduler *taskrunner.Scheduler, runner *taskrunner.Runner, jobs ...func(context.Context)) error {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
@@ -298,6 +307,9 @@ func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server,
 		g.Go(func() error { return serveHTTP(gctx, obsSrv, l, "observability") })
 	} else {
 		l.Info("observability server disabled", slog.String("component", "observability"))
+	}
+	for _, job := range jobs {
+		g.Go(func() error { job(gctx); return nil })
 	}
 	g.Go(func() error {
 		<-gctx.Done()
