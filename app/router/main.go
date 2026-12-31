@@ -317,18 +317,8 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	if app.authMethod == "" {
 		app.authMethod = "none"
 	}
-	if app.authMethod == "native" && app.tokens == nil {
-		return nil, fmt.Errorf("auth method native requires Tokens")
-	}
-	if app.authMethod == "native" && app.patStore == nil {
-		return nil, fmt.Errorf("auth method native requires PATStore")
-	}
-	if app.authMethod == "native" && app.sessionRegistry == nil {
-		return nil, fmt.Errorf("auth method native requires SessionRegistry")
-	}
-	if app.authMethod == "proxy-header" &&
-		(app.headerAuth == nil || app.tokens == nil || app.users == nil || app.adminGroup == "") {
-		return nil, fmt.Errorf("auth method proxy-header requires HeaderAuth, Tokens, Users and AdminGroup")
+	if err := app.checkAuthDeps(); err != nil {
+		return nil, err
 	}
 
 	obs, err := metrics.NewObserver(metrics.Cfg{})
@@ -397,6 +387,29 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	}
 
 	return &app, nil
+}
+
+// checkAuthDeps fails closed when the auth method lacks a dependency it needs:
+// without them /rest would silently open, or a password change, a disable or
+// "log out other devices" could not end what it must.
+func (h *MainAppHandler) checkAuthDeps() error {
+	switch h.authMethod {
+	case "native":
+		if h.tokens == nil {
+			return fmt.Errorf("auth method native requires Tokens")
+		}
+		if h.patStore == nil {
+			return fmt.Errorf("auth method native requires PATStore")
+		}
+		if h.sessionRegistry == nil {
+			return fmt.Errorf("auth method native requires SessionRegistry")
+		}
+	case "proxy-header":
+		if h.headerAuth == nil || h.tokens == nil || h.users == nil || h.adminGroup == "" {
+			return fmt.Errorf("auth method proxy-header requires HeaderAuth, Tokens, Users and AdminGroup")
+		}
+	}
+	return nil
 }
 
 func (h *MainAppHandler) attachSpa(r *mux.Router, path string) error {
