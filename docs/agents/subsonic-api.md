@@ -29,6 +29,11 @@ All responses go through `writeResponse` / `writeError` (`response.go`),
 which wrap payloads in `{"subsonic-response": {status, version: "1.16.1",
 type: "Aether", serverVersion, openSubsonic: true, ...}}`. Do not write JSON
 directly from a handler. Errors use Subsonic numeric codes via `writeError`.
+A request body over a limit is no exception: HTTP 200, status failed, error
+code 0, "request body too large" — from the router's global 1 MiB limit
+(`WriteBodyTooLarge`, the one exported writer) and from the cover uploads' own
+cap (`parseCoverForm`). Only the cover-upload endpoints skip the global limit
+(the router's `restUploadEndpoints`).
 
 ## The ID scheme (load-bearing)
 

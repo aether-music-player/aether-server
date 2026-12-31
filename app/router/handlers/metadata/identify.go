@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"sync"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/identify"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
@@ -138,7 +139,7 @@ func (h *IdentifyHandler) identify(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxSelectionBodyBytes)
 	var body identifyRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, maxIdentifyPaths, h.Problems)

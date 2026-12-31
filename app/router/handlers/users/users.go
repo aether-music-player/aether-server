@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/store"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/go-bumbu/userauth"
@@ -282,7 +283,7 @@ func writePasswordErr(w http.ResponseWriter, r *http.Request, err error, pw *pro
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	var in createInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	in.Login = strings.TrimSpace(in.Login)
@@ -369,7 +370,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 
 	var in updateInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	// Everything is validated before the store is touched: the mutations below

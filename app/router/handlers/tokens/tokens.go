@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/go-bumbu/userauth/service/cipher"
 	"github.com/go-bumbu/userauth/service/pat"
@@ -155,7 +156,7 @@ func (h *Handler) mintSPAToken(w http.ResponseWriter, r *http.Request) {
 	var in mintInput
 	if r.Body != nil {
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-			h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+			problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 			return
 		}
 	}
@@ -332,7 +333,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	var in createInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	if in.Type == "" {

@@ -119,16 +119,22 @@ codes inside a 200 `subsonic-response`; see
 [subsonic-api.md](subsonic-api.md)) and must never speak problem+json.
 
 **`app/router/handlers/problems` owns what aether must own, and nothing
-more.** It exposes a single constructor, `New(masked bool)
-*problemjson.Writer` — no package-level write funcs, since that would make
-the Writer a hidden global; it is built once in `router.New` and passed
-explicitly from there. It configures only:
+more.** It exposes a constructor, `New(masked bool)
+*problemjson.Writer` — no package-level Writer, since that would make it a
+hidden global; it is built once in `router.New` and passed explicitly from
+there — and two body-error helpers that take that Writer:
+`WriteBodyError(pw, w, r, err, what)`, the one way a handler answers a body it
+could not read or decode (413 `payload_too_large` when `err` is an
+`*http.MaxBytesError`, from the router's 1 MiB limit or the handler's own,
+otherwise 400 `validation_error` "what: err"), and `WriteTooLarge`, the 413
+itself. See architecture.md, "Request body limit and server timeouts". It
+configures only:
 - the stable, **never-fetched** base URI every problem's `type` is built
   from, `https://aether.local/probs` — unchanged from the original ad hoc
   error package, so every `type` URI is byte-identical across the migration;
-- the human titles for aether's own six slugs —
+- the human titles for aether's own seven slugs —
   `identify_unavailable`, `too_many_tokens`, `usertoken_unavailable`,
-  `not_configured`, `last_admin`, `queue_full` — the
+  `not_configured`, `last_admin`, `queue_full`, `payload_too_large` — the
   generic slugs (`not_found`, `validation_error`, `internal`,
   `unauthorized`, `forbidden`, `conflict`, `rate_limited`, `unavailable`,
   `upstream_error`, `upstream_rate_limited`, `upstream_timeout`) ship as

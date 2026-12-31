@@ -83,9 +83,7 @@ func (h *Handler) createRadioQueryString(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) createRadioMultipart(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxCoverRequestBytes)
-	if err := r.ParseMultipartForm(coverMultipartMemory); err != nil {
-		writeError(w, 0, "invalid multipart body")
+	if !parseCoverForm(w, r) {
 		return
 	}
 	name := r.Form.Get("name")
@@ -164,9 +162,7 @@ func (h *Handler) updateRadioQueryString(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) updateRadioMultipart(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxCoverRequestBytes)
-	if err := r.ParseMultipartForm(coverMultipartMemory); err != nil {
-		writeError(w, 0, "invalid multipart body")
+	if !parseCoverForm(w, r) {
 		return
 	}
 	idStr := r.Form.Get("id")

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/libraryfilter"
 	"github.com/aether-music-player/aether-server/internal/model"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
@@ -297,7 +298,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLibraryBodyBytes)
 	var in libraryWriteDTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	if !validateDTO(w, r, in, h.Problems) {
@@ -364,7 +365,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLibraryBodyBytes)
 	var in libraryWriteDTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	if !validateDTO(w, r, in, h.Problems) {
@@ -460,7 +461,7 @@ func (h *Handler) reorder(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLibraryBodyBytes)
 	var in orderDTO
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	if in.IDs == nil {

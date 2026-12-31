@@ -257,11 +257,7 @@ func runServer(configFile string) error {
 		return fmt.Errorf("unable to initialize main app handler: %v", err)
 	}
 
-	mainSrv := &http.Server{
-		Addr:              cfg.Server.Addr(),
-		Handler:           mainAppHandler,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	mainSrv := newHTTPServer(cfg.Server.Addr(), mainAppHandler)
 
 	return serveWithGracefulShutdown(l, cfg.Obs, mainSrv, scheduler, runner)
 }
@@ -296,11 +292,7 @@ func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server,
 	g.Go(func() error { return serveHTTP(gctx, mainSrv, l, "server") })
 	// The observability server (health, Prometheus metrics) is opt-in.
 	if obs.Enabled {
-		obsSrv := &http.Server{
-			Addr:              obs.Addr(),
-			Handler:           handlers.Admin(),
-			ReadHeaderTimeout: 5 * time.Second,
-		}
+		obsSrv := newHTTPServer(obs.Addr(), handlers.Admin())
 		g.Go(func() error { return serveHTTP(gctx, obsSrv, l, "observability") })
 	} else {
 		l.Info("observability server disabled", slog.String("component", "observability"))
@@ -341,6 +333,22 @@ func buildArtistFetcher(cfg ArtistImagesCfg) *artistimage.Chain {
 		return nil
 	}
 	return artistimage.NewChain(providers...)
+}
+
+// newHTTPServer builds the main and the observability server with the same
+// timeouts. ReadTimeout bounds the whole request, body included, so a slow body
+// cannot hold a connection open; 2 minutes fits a 12 MiB picture upload on a
+// slow link. net/http lifts that read deadline once the request is read, so it
+// never cuts a response. IdleTimeout closes idle keep-alive connections. There
+// is deliberately no WriteTimeout: it would cut every stream longer than it.
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
 }
 
 func serveHTTP(ctx context.Context, srv *http.Server, l *slog.Logger, component string) error {

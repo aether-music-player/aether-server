@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/coverart"
 	"github.com/aether-music-player/aether-server/internal/dlcache"
 	"github.com/aether-music-player/aether-server/internal/imagecache"
@@ -452,7 +453,7 @@ type applyPictureResult struct {
 func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPictureRequestBytes)
 	if err := r.ParseMultipartForm(pictureMultipartMemory); err != nil { //nolint:gosec // G120: body is bounded by http.MaxBytesReader on the previous line
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid multipart form: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid multipart form")
 		return
 	}
 	name := r.FormValue("scan_folder")

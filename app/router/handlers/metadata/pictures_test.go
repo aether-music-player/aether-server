@@ -1702,11 +1702,11 @@ func TestInventory_OversizedBodyIsRejected(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for an over-cap body, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for an over-cap body, got %d: %s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "too large") {
-		t.Fatalf("expected a body-too-large message, got: %s", w.Body.String())
+	if !strings.Contains(w.Body.String(), "payload_too_large") {
+		t.Fatalf("expected a payload_too_large problem, got: %s", w.Body.String())
 	}
 }
 

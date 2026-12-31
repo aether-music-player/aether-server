@@ -524,6 +524,27 @@ no `<meta>` CSP in `webui/index.html`: the desktop player sets its window's CSP
 in its own `tauri.conf.json`. A new third-party resource type in the SPA (a
 font, a worker, a fetch to another host) needs this policy widened.
 
+**Request body limit and server timeouts.** `app/router/bodylimit.go`'s
+`limitBody` sits inside `securityHeaders`, wrapping the whole mux the same way,
+and caps every request body at 1 MiB (`maxBodyBytes`) with
+`http.MaxBytesReader`. A `Content-Length` over the cap is refused before
+anything reads the body: 413 `payload_too_large` problem+json, except under
+`/rest`, which answers HTTP 200 with the Subsonic envelope, error code 0
+(`subsonic.WriteBodyTooLarge`), because Subsonic clients read any other status
+as a transport failure. A chunked body trips the cap while a handler decodes
+it; every `/api/v0` decode maps the error through
+`problems.WriteBodyError` (413 for `*http.MaxBytesError`, 400 otherwise), and
+the `/rest` cover uploads through `parseCoverForm`. The upload routes —
+`uploadRoutes`, one list (`apiV0UploadPaths`, `restUploadEndpoints`) — skip the
+global cap and keep their own: 12 MiB for the metadata editor's pictures and
+artist images, about 6 MB for the `/rest` cover uploads. A new upload route must
+join that list and cap its body itself; until it does, it fails closed at
+1 MiB. Both `http.Server`s (`app/cmd/server.go` `newHTTPServer`) set
+`ReadHeaderTimeout` 5s, `ReadTimeout` 2m (a 12 MiB upload on a slow link) and
+`IdleTimeout` 2m, and deliberately no `WriteTimeout`, which would cut audio
+streams. `ReadTimeout` never cuts a response: net/http lifts the read deadline
+once the request is read, so the stream handlers need nothing of their own.
+
 **`middleware.Cfg.JsonErrors` must stay `false`.** It wraps *every* error body
 blindly, escaping our JSON into a string field — the client then receives a
 document where it expects a sentence. The go-bumbu middleware is still wired for

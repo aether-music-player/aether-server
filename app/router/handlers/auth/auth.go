@@ -7,12 +7,14 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	usersHandler "github.com/aether-music-player/aether-server/app/router/handlers/users"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/go-bumbu/userauth"
@@ -105,7 +107,7 @@ func (h *Handler) changePasswordHandler() http.Handler {
 
 		var in changePasswordRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+			problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 			return
 		}
 		if strings.TrimSpace(in.CurrentPassword) == "" {
@@ -222,7 +224,9 @@ func (h *Handler) logger() *slog.Logger {
 // logoutHandler clears the session like the library's LogoutHandler, but
 // first best-effort revokes the SPA's short-lived token when the client
 // names it ({tokenId} body). The revocation must never fail the logout:
-// the session is being destroyed either way.
+// the session is being destroyed either way. The one exception is a body over
+// the router's limit: no client sends one, so it is refused with 413 like on
+// every other route.
 func (h *Handler) logoutHandler() http.Handler {
 	inner := cookieauth.LogoutHandler(h.Sessions, "")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +234,12 @@ func (h *Handler) logoutHandler() http.Handler {
 			var body struct {
 				TokenID string `json:"tokenId"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.TokenID != "" {
+			err := json.NewDecoder(r.Body).Decode(&body)
+			if tooBig, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				problems.WriteTooLarge(h.Problems, w, r, tooBig.Limit)
+				return
+			}
+			if err == nil && body.TokenID != "" {
 				if data, err := h.Sessions.GetSessData(r); err == nil && data.IsAuthenticated {
 					_ = h.Tokens.Revoke(data.UserId, body.TokenID)
 				}

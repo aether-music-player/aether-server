@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/artistimage"
 	"github.com/aether-music-player/aether-server/internal/imageinfo"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
@@ -139,7 +140,7 @@ type artistImageResult struct {
 func (h *ImagesHandler) setArtistImage(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPictureRequestBytes)
 	if err := r.ParseMultipartForm(pictureMultipartMemory); err != nil { //nolint:gosec // G120: body is bounded by http.MaxBytesReader on the previous line
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid multipart form: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid multipart form")
 		return
 	}
 	if strings.Trim(strings.TrimSpace(r.FormValue("path")), "/") == "" {

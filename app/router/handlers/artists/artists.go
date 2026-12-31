@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/artistimage"
 	"github.com/aether-music-player/aether-server/internal/assetkey"
 	"github.com/aether-music-player/aether-server/internal/assetstore"
@@ -326,7 +327,7 @@ func (h *Handler) setImageFromSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var in imageFromSearchRequest
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	if !mbidRe.MatchString(in.MBID) {
@@ -396,7 +397,7 @@ func (h *Handler) setMBID(w http.ResponseWriter, r *http.Request) {
 	}
 	var in setMBIDRequest
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	if in.MBID != "" && !mbidRe.MatchString(in.MBID) {
