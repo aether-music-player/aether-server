@@ -16,7 +16,6 @@ import (
 	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/glebarez/sqlite"
 	"github.com/go-bumbu/http/problemjson"
-	"github.com/go-bumbu/userauth/auth/cookieauth"
 	loginflow "github.com/go-bumbu/userauth/flow/login"
 	"github.com/go-bumbu/userauth/service/pat"
 	throttlemem "github.com/go-bumbu/userauth/service/throttle/store/memory"
@@ -87,29 +86,15 @@ func newNativeAuthRouter(t *testing.T, opts ...routerOpt) (*MainAppHandler, *gor
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, cipher)
-	mkTestUser(t, users, "alice", "secret", usersHandler.AdminGroup)
-	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{
-		Store:         cookieStore,
-		SessionDur:    time.Hour,
-		MaxSessionDur: 24 * time.Hour,
-		AllowRenew:    true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	stores := newTestAuthStores(t, db, cipher)
+	mkTestUser(t, stores.users, "alice", "secret", usersHandler.AdminGroup)
+	mkTestUser(t, stores.users, "bob", "secret")
 	cfg := Cfg{
 		AuthMethod: "native",
-		Users:      users,
-		Passwords:  passwords,
-		Sessions:   sessions,
-		Tokens:     tokens,
+		Users:      stores.users,
+		Passwords:  stores.passwords,
+		Sessions:   newTestSessions(t, stores.registry),
+		Tokens:     stores.tokens,
 		Store:      store.New(db),
 		DataDir:    t.TempDir(),
 	}
@@ -388,8 +373,10 @@ func TestSessionOfDeletedUserIsAnonymous(t *testing.T) {
 // Disabling a user is aether's kill-switch, so it must also close the sessions
 // that user already holds — otherwise an open admin session survives the disable
 // and can re-enable the account through the very API it should have lost. The
-// proxy-header guard has always enforced this (TestProxyDisabledUser); the
-// native guard must match.
+// disable revokes every session of the user in the registry, so the old cookie
+// is no session at all (401). The Enabled check in sessionGuard (403) stays as
+// belt and braces; the proxy-header guard enforces the same
+// (TestProxyDisabledUser).
 func TestSessionGuardBlocksDisabledUser(t *testing.T) {
 	h, _ := newNativeAuthRouter(t)
 	_, attach := doLogin(t, h, "alice", "secret")
@@ -416,8 +403,8 @@ func TestSessionGuardBlocksDisabledUser(t *testing.T) {
 	attach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("disabled user on an admin route = %d, want 403", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled user on an admin route = %d, want 401 (session revoked)", w.Code)
 	}
 
 	// The session-scoped tier is guarded too: a disabled user must not be able
@@ -426,8 +413,8 @@ func TestSessionGuardBlocksDisabledUser(t *testing.T) {
 	attach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("disabled user minting a token = %d, want 403", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled user minting a token = %d, want 401 (session revoked)", w.Code)
 	}
 }
 
@@ -470,21 +457,8 @@ func TestNativeModeRequiresTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, _, _ := newTestAuthStores(t, db, nil)
-	store, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	store.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{
-		Store:         store,
-		SessionDur:    time.Hour,
-		MaxSessionDur: 24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = New(Cfg{AuthMethod: "native", Users: users, Sessions: sessions, Tokens: nil})
+	stores := newTestAuthStores(t, db, nil)
+	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: nil})
 	if err == nil {
 		t.Fatal("New with native + nil Tokens succeeded, want error")
 	}

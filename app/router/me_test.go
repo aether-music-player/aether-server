@@ -50,8 +50,8 @@ func TestMeWithNativeAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, _, tokens := newTestAuthStores(t, db, nil)
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Tokens: tokens})
+	stores := newTestAuthStores(t, db, nil)
+	h, err := New(Cfg{AuthMethod: "native", Users: stores.users, Tokens: stores.tokens})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -78,7 +78,7 @@ func TestBootstrapAdmin(t *testing.T) {
 }
 
 func testBootstrapSeedsPlaintext(t *testing.T) {
-	users, err := newUserStore(openTestDB(t), nil)
+	users, err := newUserStore(openTestDB(t), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func testBootstrapSeedsPlaintext(t *testing.T) {
 }
 
 func testBootstrapRefusesShortPassword(t *testing.T) {
-	users, err := newUserStore(openTestDB(t), nil)
+	users, err := newUserStore(openTestDB(t), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func testBootstrapRefusesShortPassword(t *testing.T) {
 }
 
 func testBootstrapRefusesMissingPassword(t *testing.T) {
-	users, err := newUserStore(openTestDB(t), nil)
+	users, err := newUserStore(openTestDB(t), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func testBootstrapRefusesMissingPassword(t *testing.T) {
 }
 
 func testBootstrapNeedsNoPasswordWithUsers(t *testing.T) {
-	users, err := newUserStore(openTestDB(t), nil)
+	users, err := newUserStore(openTestDB(t), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func testBootstrapNeedsNoPasswordWithUsers(t *testing.T) {
 }
 
 func testBootstrapStoresPrehashed(t *testing.T) {
-	users, err := newUserStore(openTestDB(t), nil)
+	users, err := newUserStore(openTestDB(t), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func testBootstrapStoresPrehashed(t *testing.T) {
 }
 
 func testBootstrapNoopWithUsers(t *testing.T) {
-	users, err := newUserStore(openTestDB(t), nil)
+	users, err := newUserStore(openTestDB(t), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestSetupAuthLoginThrottle(t *testing.T) {
 		if _, err := setupAuth(db, t.TempDir(), cfg, nil, logger); !errors.Is(err, errAdminPasswordRequired) {
 			t.Fatalf("expected errAdminPasswordRequired, got %v", err)
 		}
-		users, err := newUserStore(db, nil)
+		users, err := newUserStore(db, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,6 +248,9 @@ func TestSetupAuthLoginThrottle(t *testing.T) {
 		}
 		if deps.LoginGuard == nil {
 			t.Fatal("login throttle defaults to on, want a non-nil guard")
+		}
+		if deps.SessionRegistry == nil {
+			t.Fatal("native mode must run the server-side session registry")
 		}
 	})
 
@@ -337,7 +340,7 @@ func usersAt(t *testing.T, dataDir string) *user.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, err := newUserStore(db, nil)
+	users, err := newUserStore(db, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

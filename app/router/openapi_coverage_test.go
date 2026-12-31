@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aether-music-player/aether-server/internal/identify"
 	"github.com/aether-music-player/aether-server/internal/model"
@@ -20,7 +19,6 @@ import (
 	"github.com/aether-music-player/aether-server/internal/tags"
 	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/glebarez/sqlite"
-	"github.com/go-bumbu/userauth/auth/cookieauth"
 	"github.com/go-bumbu/userauth/service/pat"
 	"github.com/gorilla/mux"
 	"gopkg.in/yaml.v3"
@@ -56,24 +54,11 @@ func newMaximalAPIV0Router(t *testing.T) *mux.Router {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{
-		Store:         cookieStore,
-		SessionDur:    time.Hour,
-		MaxSessionDur: 24 * time.Hour,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	cipher, err := pat.NewAESGCMCipher(bytes.Repeat([]byte{0x42}, 32), "k1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, cipher)
+	stores := newTestAuthStores(t, db, cipher)
 	runner, err := taskrunner.NewRunner(taskrunner.Cfg{DB: db})
 	if err != nil {
 		t.Fatal(err)
@@ -82,10 +67,10 @@ func newMaximalAPIV0Router(t *testing.T) *mux.Router {
 	h := &MainAppHandler{
 		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		authMethod: "native",
-		users:      users,
-		passwords:  passwords,
-		sessions:   sessions,
-		tokens:     tokens,
+		users:      stores.users,
+		passwords:  stores.passwords,
+		sessions:   newTestSessions(t, stores.registry),
+		tokens:     stores.tokens,
 		store:      store.New(db),
 		taskRunner: runner,
 		tagReader:  noopTagReader{},

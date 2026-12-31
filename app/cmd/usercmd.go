@@ -54,7 +54,7 @@ func openUsersStore(cfg AppCfg) (*user.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	users, err := newUserStore(db, nil)
+	users, err := newUserStore(db, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("user store: %w", err)
 	}

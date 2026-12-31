@@ -25,7 +25,8 @@ func newProxyAuthRouter(t *testing.T, trusted []netip.Prefix) (*MainAppHandler, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, _, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, tokens := stores.users, stores.tokens
 	headerAuth := headerauth.New(headerauth.Cfg{
 		UserHeader:     "Remote-User",
 		GroupsHeader:   "Remote-Groups",

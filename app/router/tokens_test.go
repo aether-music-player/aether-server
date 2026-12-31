@@ -16,7 +16,6 @@ import (
 	"github.com/aether-music-player/aether-server/internal/model"
 	"github.com/aether-music-player/aether-server/internal/store"
 	"github.com/glebarez/sqlite"
-	"github.com/go-bumbu/userauth/auth/cookieauth"
 	"github.com/go-bumbu/userauth/service/pat"
 	"gorm.io/gorm"
 )
@@ -547,17 +546,10 @@ func newRestAuthRouter(t *testing.T) (*MainAppHandler, *gorm.DB) {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{Store: cookieStore, SessionDur: time.Hour, MaxSessionDur: 24 * time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sessions := newTestSessions(t, stores.registry)
 	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
@@ -638,17 +630,10 @@ func TestRestAuthenticatesWithApiKey(t *testing.T) {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{Store: cookieStore, SessionDur: time.Hour, MaxSessionDur: 24 * time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sessions := newTestSessions(t, stores.registry)
 	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
@@ -693,17 +678,10 @@ func TestRestVerifierIOErrorReturnsCode0(t *testing.T) {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{Store: cookieStore, SessionDur: time.Hour, MaxSessionDur: 24 * time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sessions := newTestSessions(t, stores.registry)
 	// Build router with NO logger to ensure nil-logger safety.
 	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
 		Store: store.New(db), DataDir: t.TempDir()})
@@ -743,17 +721,10 @@ func TestRestApiKeyMaskedInLogs(t *testing.T) {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{Store: cookieStore, SessionDur: time.Hour, MaxSessionDur: 24 * time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sessions := newTestSessions(t, stores.registry)
 	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
