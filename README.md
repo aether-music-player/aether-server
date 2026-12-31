@@ -13,13 +13,14 @@ Vue 3 web player embedded.
 
 ```sh
 docker run -d --name aether -p 8075:8075 \
-  -e AETHER_AUTH_ADMINBOOTSTRAP_PW='change-me' \
+  -e AETHER_AUTH_ADMINBOOTSTRAP_PW='<choose-a-password>' \
   -v aether-data:/var/lib/aether \
   -v /path/to/music:/music:ro \
   ghcr.io/aether-music-player/aether-server:latest
 ```
 
-The first start needs `AETHER_AUTH_ADMINBOOTSTRAP_PW` (at least 8 characters):
+Replace `<choose-a-password>` with a password of your own, at least 8
+characters long. The first start needs `AETHER_AUTH_ADMINBOOTSTRAP_PW`:
 without it the server refuses to start rather than create an admin with a
 known password. Open <http://localhost:8075>, sign in as `admin` with that
 password, and run a scan under **Settings → Tasks**.
