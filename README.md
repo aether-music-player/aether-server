@@ -19,8 +19,10 @@ docker run -d --name aether -p 8075:8075 \
   ghcr.io/aether-music-player/aether-server:latest
 ```
 
-Open <http://localhost:8075>, sign in as `admin` with the password above, and
-run a scan under **Settings → Tasks**.
+The first start needs `AETHER_AUTH_ADMINBOOTSTRAP_PW` (at least 8 characters):
+without it the server refuses to start rather than create an admin with a
+known password. Open <http://localhost:8075>, sign in as `admin` with that
+password, and run a scan under **Settings → Tasks**.
 
 For the Debian package, the plain binary and the container's options, see
 [Installation](https://andresbott.github.io/aether/docs/getting-started/installation/).

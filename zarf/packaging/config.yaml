@@ -101,9 +101,10 @@ DataDir: "/var/lib/aether"
 #
 # --- Method "native": AdminBootstrap seeds the initial admin, only while the
 # user store is empty (idempotent bootstrap) — changing it later has no effect
-# on an already-seeded store. Prefer a bcrypt hash over a plaintext password in
-# this world-readable file (generate one with `aether user hash`), or reference
-# a root-only file. ---
+# on an already-seeded store. Pw has no default: on an empty store the server
+# refuses to start without it. Prefer a bcrypt hash over a plaintext password
+# (at least 8 characters) in this world-readable file (generate one with
+# `aether user hash`), or reference a root-only file. ---
 #
 # Auth:
 #   Method: "native"
@@ -140,7 +141,6 @@ Auth:
   Method: "none"
   AdminBootstrap:
     User: "admin"
-    Pw: "admin"
 
 Env:
   LogLevel: "info"

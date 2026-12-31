@@ -77,12 +77,14 @@ func (c LoginThrottleCfg) enabled() bool {
 	return c.Enabled == nil || *c.Enabled
 }
 
-// AdminBootstrapCfg seeds the initial admin user for method "native". Pw may
-// be plaintext or a bcrypt hash (recognized by its "$2" prefix); like every
-// config value it can come from config.yaml, env vars, or an "@<path>" file
-// reference. The admin is only created while the user store is empty
-// (idempotent bootstrap), so changing these values later has no effect on an
-// already-seeded store.
+// AdminBootstrapCfg seeds the initial admin user for method "native". User
+// defaults to "admin"; Pw has no default and may be plaintext (at least 8
+// characters) or a bcrypt hash (recognized by its "$2" prefix); like every
+// config value it can come from config.yaml, env vars
+// (AETHER_AUTH_ADMINBOOTSTRAP_PW), or an "@<path>" file reference. The admin
+// is only created while the user store is empty (idempotent bootstrap), and
+// a native server refuses to start on an empty store without Pw; once seeded,
+// Pw is unused, so changing or removing it has no effect.
 type AdminBootstrapCfg struct {
 	User string
 	Pw   string
@@ -218,9 +220,10 @@ var defaultCfg = AppCfg{
 	Identify: IdentifyCfg{FingerprintWorkers: 0},
 	Auth: AuthCfg{
 		Method: AuthMethodNone,
+		// No default password: bootstrapAdmin refuses to seed the first
+		// admin until one is configured.
 		AdminBootstrap: AdminBootstrapCfg{
 			User: "admin",
-			Pw:   "admin",
 		},
 		ProxyHeader: ProxyHeaderCfg{
 			UserHeader:   "Remote-User",
@@ -287,9 +290,8 @@ func getAppCfg(file string, mandatory bool) (AppCfg, error) {
 		if cfg.Auth.AdminBootstrap.User == "" {
 			return cfg, fmt.Errorf("auth method %q requires AdminBootstrap.User", AuthMethodNative)
 		}
-		if cfg.Auth.AdminBootstrap.Pw == "" {
-			return cfg, fmt.Errorf("auth method %q requires AdminBootstrap.Pw", AuthMethodNative)
-		}
+		// Pw is checked by bootstrapAdmin, and only while the user store is
+		// empty: a seeded server runs without it.
 	}
 	if cfg.Auth.Method == AuthMethodProxyHeader {
 		ph := &cfg.Auth.ProxyHeader

@@ -117,7 +117,8 @@ context (nothing compiles in the image), and `config.yaml` is the image's
   cannot be expressed as flat `AETHER_*` vars).
 - Binds `0.0.0.0`, so the image defaults to `Auth.Method: native`: the server
   refuses `none` on a wildcard bind. The admin password comes from
-  `AETHER_AUTH_ADMINBOOTSTRAP_PW` on first start.
+  `AETHER_AUTH_ADMINBOOTSTRAP_PW` on first start; there is no default, so the
+  first start (empty user store) exits until it is set.
 - The first push creates a **private** ghcr package; making it public is a
   one-time manual step in the package settings.
 - Test locally without publishing: `goreleaser release --snapshot --clean`

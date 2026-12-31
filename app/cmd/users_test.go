@@ -115,6 +115,45 @@ func TestBootstrapAdmin(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses to seed an empty store without a password", func(t *testing.T) {
+		users, err := newUserStore(openTestDB(t), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin"}}
+
+		seeded, err := bootstrapAdmin(users, cfg)
+		if !errors.Is(err, errAdminPasswordRequired) {
+			t.Fatalf("expected errAdminPasswordRequired, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "AETHER_AUTH_ADMINBOOTSTRAP_PW") {
+			t.Errorf("the error must name the env var to set, got %q", err)
+		}
+		if seeded {
+			t.Error("a refused bootstrap must not report a seeded store")
+		}
+		if empty, err := users.IsEmpty(); err != nil || !empty {
+			t.Errorf("a refused bootstrap must leave the store empty (empty=%v, err=%v)", empty, err)
+		}
+	})
+
+	t.Run("needs no password once users exist", func(t *testing.T) {
+		users, err := newUserStore(openTestDB(t), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		createUser(t, users, "someone", "pw")
+		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin"}}
+
+		seeded, err := bootstrapAdmin(users, cfg)
+		if err != nil {
+			t.Fatalf("a seeded store must start without a bootstrap password, got %v", err)
+		}
+		if seeded {
+			t.Error("bootstrap must be a no-op while any user exists")
+		}
+	})
+
 	t.Run("stores a pre-hashed password as-is", func(t *testing.T) {
 		users, err := newUserStore(openTestDB(t), nil)
 		if err != nil {
@@ -178,6 +217,22 @@ func TestSetupAuthLoginThrottle(t *testing.T) {
 	baseCfg := func() AuthCfg {
 		return AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: testAdminPw}}
 	}
+
+	t.Run("native startup on an empty store fails without a password", func(t *testing.T) {
+		cfg := baseCfg()
+		cfg.AdminBootstrap.Pw = ""
+		db := openTestDB(t)
+		if _, err := setupAuth(db, t.TempDir(), cfg, logger); !errors.Is(err, errAdminPasswordRequired) {
+			t.Fatalf("expected errAdminPasswordRequired, got %v", err)
+		}
+		users, err := newUserStore(db, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := users.GetUserByLogin("admin"); err == nil {
+			t.Error("no admin may be created without a password")
+		}
+	})
 
 	t.Run("enabled by default", func(t *testing.T) {
 		deps, err := setupAuth(openTestDB(t), t.TempDir(), baseCfg(), logger)
@@ -441,7 +496,7 @@ func loadAuthCfg(t *testing.T, yaml string) (AppCfg, error) {
 func TestAuthConfigValidation(t *testing.T) {
 	load := loadAuthCfg
 
-	t.Run("defaults to none with admin:admin", func(t *testing.T) {
+	t.Run("defaults to none with login admin and no password", func(t *testing.T) {
 		cfg, err := load(t, "DataDir: ./data\n")
 		if err != nil {
 			t.Fatal(err)
@@ -449,8 +504,8 @@ func TestAuthConfigValidation(t *testing.T) {
 		if cfg.Auth.Method != AuthMethodNone {
 			t.Errorf("default method = %q, want %q", cfg.Auth.Method, AuthMethodNone)
 		}
-		if cfg.Auth.AdminBootstrap.User != "admin" || cfg.Auth.AdminBootstrap.Pw != "admin" {
-			t.Errorf("default admin = %q:%q, want admin:admin",
+		if cfg.Auth.AdminBootstrap.User != "admin" || cfg.Auth.AdminBootstrap.Pw != "" {
+			t.Errorf("default admin = %q:%q, want login admin with no password",
 				cfg.Auth.AdminBootstrap.User, cfg.Auth.AdminBootstrap.Pw)
 		}
 	})
@@ -472,13 +527,24 @@ func TestAuthConfigValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("native requires a non-empty admin password", func(t *testing.T) {
-		_, err := load(t, "Auth:\n  Method: native\n  AdminBootstrap:\n    Pw: \" \"\n")
-		if err == nil || !strings.Contains(err.Error(), "AdminBootstrap.Pw") {
-			t.Errorf("expected AdminBootstrap.Pw error, got %v", err)
+	// The password is only needed to seed an empty store, which bootstrapAdmin
+	// checks; a native config without one loads.
+	t.Run("native loads without an admin password", func(t *testing.T) {
+		cfg, err := load(t, "Auth:\n  Method: native\n  AdminBootstrap:\n    Pw: \" \"\n")
+		if err != nil {
+			t.Fatalf("native config without a password: %v", err)
+		}
+		if cfg.Auth.AdminBootstrap.Pw != "" {
+			t.Errorf("blank Pw = %q, want it trimmed to empty", cfg.Auth.AdminBootstrap.Pw)
 		}
 	})
 
+	t.Run("native requires an admin login", func(t *testing.T) {
+		_, err := load(t, "Auth:\n  Method: native\n  AdminBootstrap:\n    User: \" \"\n")
+		if err == nil || !strings.Contains(err.Error(), "AdminBootstrap.User") {
+			t.Errorf("expected AdminBootstrap.User error, got %v", err)
+		}
+	})
 }
 
 func TestProxyHeaderConfigValidation(t *testing.T) {

@@ -478,8 +478,15 @@ TODO.md, not settled policy.
 
 Native extras under `Auth.AdminBootstrap`: `User` / `Pw` seed the initial
 admin while the user store is empty (idempotent — `bootstrapAdmin` in
-`app/cmd/users.go`). `Pw` may be plaintext or a bcrypt hash (`$2` prefix,
-from `aether user hash`). Ignored in the other modes.
+`app/cmd/users.go`). `User` defaults to `admin`; `Pw` has **no default** and
+may be plaintext (the password rule above) or a bcrypt hash (`$2` prefix, from
+`aether user hash`). On an empty store with no `Pw`, `bootstrapAdmin` refuses
+to seed and startup exits with an error naming
+`AETHER_AUTH_ADMINBOOTSTRAP_PW` — never a known default credential (the
+container binds `0.0.0.0`). The check lives in `bootstrapAdmin`, not config
+load: once the store has users, `Pw` is unused and a native server starts
+without it. No password change is forced on first login: the operator chose
+the password. Ignored in the other modes.
 
 `Auth.LoginThrottle.Enabled` toggles the brute-force backoff on native login
 (see "Brute-force backoff" above). It is a pointer bool: **omitted means on** —

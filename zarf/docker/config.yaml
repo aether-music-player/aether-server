@@ -27,15 +27,15 @@ ScanFolders:
     Path: "/music"
 
 # "native": the server refuses auth method "none" on a wildcard bind. The admin
-# is seeded only on first start (empty user store) — set the password before
-# that with AETHER_AUTH_ADMINBOOTSTRAP_PW (plaintext or a bcrypt hash from
-# `aether user hash`); the "admin" fallback is for a quick local try only.
+# is seeded only on first start (empty user store), and there is no default
+# password: the first start refuses to run until AETHER_AUTH_ADMINBOOTSTRAP_PW
+# is set (plaintext of at least 8 characters, or a bcrypt hash from
+# `aether user hash`). Once seeded, the variable is no longer needed.
 # Behind an authenticating proxy, use "proxy-header" (mount your own config).
 Auth:
   Method: "native"
   AdminBootstrap:
     User: "admin"
-    Pw: "admin"
 
 Env:
   LogLevel: "info"

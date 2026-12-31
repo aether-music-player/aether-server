@@ -6,7 +6,7 @@ import "testing"
 // brute-force guard off. An omitted, blank or null key must keep the default,
 // so the check goes through the real loader, not a hand-built AuthCfg.
 func TestLoginThrottleEnabledFromConfig(t *testing.T) {
-	const native = "Auth:\n  Method: \"native\"\n  AdminBootstrap:\n    User: \"admin\"\n    Pw: \"admin\"\n"
+	const native = "Auth:\n  Method: \"native\"\n  AdminBootstrap:\n    User: \"admin\"\n    Pw: \"admin-password\"\n"
 	for name, tc := range map[string]struct {
 		body string
 		want bool

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -39,14 +40,23 @@ func newUserStore(db *gorm.DB, l *slog.Logger, purgers ...user.Purger) (*user.Se
 	})
 }
 
+// errAdminPasswordRequired refuses to seed the first admin without an explicit
+// password: there is no default, so a fresh server never ships a known
+// credential.
+var errAdminPasswordRequired = errors.New("no users exist yet and no admin password is configured: " +
+	"set AETHER_AUTH_ADMINBOOTSTRAP_PW (or Auth.AdminBootstrap.Pw in the config) to the first admin's " +
+	"password, at least 8 characters, or to a bcrypt hash from `aether user hash`")
+
 // bootstrapAdmin seeds the initial admin from config. It relies on
 // Service.Bootstrap being idempotent: the admin is only created while the store
 // has no users at all, so it is safe to call on every startup and stale config
 // never resurrects deleted accounts. The configured password may be a bcrypt
 // hash (e.g. produced by `aether user hash`) instead of plaintext; a plaintext
 // value must pass the shared password rule and is hashed here, since the
-// identity service only stores hashes. Once users exist the configured
-// password is not used, so it is neither checked nor hashed.
+// identity service only stores hashes. An empty store with no password is
+// refused (errAdminPasswordRequired) rather than seeded with a default. Once
+// users exist the configured password is not used, so it is neither required,
+// checked nor hashed.
 func bootstrapAdmin(users *user.Service, cfg AuthCfg) (bool, error) {
 	if cfg.AdminBootstrap.User == "" {
 		// Nothing to seed: an operator who configured no admin gets an empty
@@ -59,6 +69,9 @@ func bootstrapAdmin(users *user.Service, cfg AuthCfg) (bool, error) {
 	}
 	if !empty {
 		return false, nil
+	}
+	if cfg.AdminBootstrap.Pw == "" {
+		return false, errAdminPasswordRequired
 	}
 	hash := cfg.AdminBootstrap.Pw
 	if !isBcryptHash(hash) {
