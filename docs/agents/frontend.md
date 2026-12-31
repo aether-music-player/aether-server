@@ -415,6 +415,20 @@ play/pause/previoustrack/nexttrack/seekto actions, and updates `setPositionState
 on duration/seek changes — not on every `currentTime` tick (the browser
 extrapolates between updates).
 
+## Content Security Policy and third-party images
+
+The server sends a CSP on every response (`app/router/securityheaders.go`, see
+[architecture.md](architecture.md)): the SPA's own scripts only (no inline
+`<script>`, no `eval`/`new Function`), inline styles allowed, images and media
+from anywhere over http/https plus `data:`/`blob:`, `fetch`/XHR to the same
+origin only, and no framing. Keep `webui/index.html` free of inline script and
+of a `<meta>` CSP. An `<img>` whose `src` can be a third-party URL — radio
+favicons (`StationSearchDialog`), image-search thumbs
+(`ArtistImageSearchDialog`), Cover Art Archive candidates and the chosen thumb
+(`PicturePickerDialog`) — carries `referrerpolicy="no-referrer"`, so the host
+never learns even the server's origin; the global
+`strict-origin-when-cross-origin` is the floor for everything else.
+
 ## Desktop app mode (`lib/host/`)
 
 Inside the desktop player the SPA runs from a `tauri://localhost` /

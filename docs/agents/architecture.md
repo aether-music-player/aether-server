@@ -484,6 +484,25 @@ first in the router's middleware chain. Full behavior (dev vs. masked body
 shape, the 504/`upstream_timeout` mapping, the `reason` field) is in
 [api-conventions.md](api-conventions.md).
 
+**Security headers on every response.** `app/router/securityheaders.go`'s
+`securityHeaders` wraps the whole mux in `New` (`MainAppHandler.handler`, which
+`ServeHTTP` calls) — not `r.Use`, which runs only on matched routes and would
+miss mux's own 405. It sets, before the handler runs:
+`Content-Security-Policy` (`contentSecurityPolicy`: `default-src 'self'`,
+`script-src 'self'`, `style-src 'self' 'unsafe-inline'` for PrimeVue's injected
+theme, `img-src`/`media-src` also `http: https:` for radio favicons, image-search
+thumbs and radio streams, `connect-src 'self'`, `object-src 'none'`,
+`base-uri 'self'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`
+and `Referrer-Policy: strict-origin-when-cross-origin`. Because they are set
+first, a handler's own `Set` replaces them: the metadata editor's pictures keep
+`default-src 'none'; sandbox` (`handlers/metadata/imagesafety.go`). Not
+`no-referrer` globally: it makes browsers send `Origin: null` on the SPA's own
+POSTs, which the cross-origin check refuses; third-party `<img>` tags carry
+`referrerpolicy="no-referrer"` instead (see [frontend.md](frontend.md)). There is
+no `<meta>` CSP in `webui/index.html`: the desktop player sets its window's CSP
+in its own `tauri.conf.json`. A new third-party resource type in the SPA (a
+font, a worker, a fetch to another host) needs this policy widened.
+
 **`middleware.Cfg.JsonErrors` must stay `false`.** It wraps *every* error body
 blindly, escaping our JSON into a string field — the client then receives a
 document where it expects a sentence. The go-bumbu middleware is still wired for

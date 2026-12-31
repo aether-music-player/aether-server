@@ -112,7 +112,10 @@ type Cfg struct {
 }
 
 type MainAppHandler struct {
-	router         *mux.Router
+	router *mux.Router
+	// handler is router wrapped in the middleware that must see every
+	// response, mux's own 404/405 included (see securityHeaders).
+	handler        http.Handler
 	logger         *slog.Logger
 	taskRunner     *taskrunner.Runner
 	reindexBatcher *apptasks.ReindexBatcher
@@ -141,7 +144,7 @@ type MainAppHandler struct {
 }
 
 func (h *MainAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.router.ServeHTTP(w, r)
+	h.handler.ServeHTTP(w, r)
 }
 
 // restAdminChecker reports whether a /rest owner (a login, per requestOwner)
@@ -269,6 +272,7 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	}
 	app := MainAppHandler{
 		router:         r,
+		handler:        securityHeaders(r),
 		logger:         logger,
 		taskRunner:     cfg.TaskRunner,
 		reindexBatcher: cfg.ReindexBatcher,

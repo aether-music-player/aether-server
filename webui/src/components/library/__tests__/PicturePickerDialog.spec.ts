@@ -420,6 +420,23 @@ describe('PicturePickerDialog', () => {
             expect(wrapper.emitted('update:visible')![0]).toEqual([false])
         })
 
+        // Cover Art Archive thumbs are third-party: neither the tile nor the
+        // footer's chosen thumb may send the SPA's URL as Referer.
+        it('loads CAA candidate thumbs without a Referer', async () => {
+            listReleaseCoversSpy.mockResolvedValue([mkCandidate()])
+            const wrapper = mountPicker()
+            await searchByMbid(wrapper)
+
+            const tileImg = wrapper.find('.cover-tile img')
+            expect(tileImg.attributes('src')).toBe('http://img/1-250.jpg')
+            expect(tileImg.attributes('referrerpolicy')).toBe('no-referrer')
+
+            await wrapper.find('.cover-tile').trigger('click')
+            const chosenImg = wrapper.find('[data-test="picture-chosen"] img')
+            expect(chosenImg.attributes('src')).toBe('http://img/1-250.jpg')
+            expect(chosenImg.attributes('referrerpolicy')).toBe('no-referrer')
+        })
+
         it('probes a picked CAA candidate and shows its metadata', async () => {
             listReleaseCoversSpy.mockResolvedValue([
                 mkCandidate({ id: 'b', imageUrl: 'http://img/b.jpg' })

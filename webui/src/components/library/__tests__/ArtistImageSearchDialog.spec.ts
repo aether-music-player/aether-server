@@ -122,6 +122,19 @@ describe('ArtistImageSearchDialog', () => {
         expect(thumbs[1].attributes('src')).toBe('https://cdn/thumb-b.jpg')
     })
 
+    // The thumbs come from a third-party host: it must not learn the SPA's URL.
+    it('loads the candidate thumbnails without a Referer', async () => {
+        results.value = CANDIDATES
+        const w = mountDialog()
+        await flushPromises()
+        await w.findAll('.result-row')[0].trigger('click')
+        await flushPromises()
+
+        const thumbs = w.findAll('[data-test="candidate-thumb"]')
+        expect(thumbs).toHaveLength(2)
+        for (const t of thumbs) expect(t.attributes('referrerpolicy')).toBe('no-referrer')
+    })
+
     // Nothing is staged until the user confirms a picked thumbnail.
     it('disables the confirm button until an image thumbnail is picked', async () => {
         results.value = CANDIDATES
