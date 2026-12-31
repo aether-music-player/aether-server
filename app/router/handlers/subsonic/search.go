@@ -8,16 +8,16 @@ import (
 
 func (h *Handler) search3(w http.ResponseWriter, r *http.Request) {
 	query := paramStr(r, "query")
-	artistCount := paramInt(r, "artistCount", 20)
-	artistOffset := paramInt(r, "artistOffset", 0)
-	albumCount := paramInt(r, "albumCount", 20)
-	albumOffset := paramInt(r, "albumOffset", 0)
-	songCount := paramInt(r, "songCount", 20)
-	songOffset := paramInt(r, "songOffset", 0)
+	artistCount := paramSize(r, "artistCount", 20)
+	artistOffset := paramOffset(r, "artistOffset")
+	albumCount := paramSize(r, "albumCount", 20)
+	albumOffset := paramOffset(r, "albumOffset")
+	songCount := paramSize(r, "songCount", 20)
+	songOffset := paramOffset(r, "songOffset")
 	// "searchGenres" extension. Default 0 so a client unaware of the extension
 	// never pays for a query whose results it cannot render.
-	genreCount := paramInt(r, "genreCount", 0)
-	genreOffset := paramInt(r, "genreOffset", 0)
+	genreCount := paramSize(r, "genreCount", 0)
+	genreOffset := paramOffset(r, "genreOffset")
 
 	scope, ok := h.libraryScope(w, r)
 	if !ok {

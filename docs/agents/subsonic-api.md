@@ -312,7 +312,14 @@ response shape was a deliberate design decision, so the reasoning is recorded he
 
 Helpers in `subsonic.go` — use them instead of raw query reads:
 `paramStr`, `paramInt(default)`, `paramStrSlice`, `paramBoolPtr` (nil =
-absent, distinguishes "not provided" from `false`), and the handler method
+absent, distinguishes "not provided" from `false`), `paramSize(default)` and
+`paramOffset` — **every page size or result count goes through `paramSize`**,
+clamped to `[0, maxPageSize]` (500: `getAlbumList2` and `getRandomSongs` size,
+`getSongsByGenre` count, every `search3` count incl. `genreCount`), and every
+offset through `paramOffset` (floored at 0, no upper limit, so paging the
+whole catalog still works). A raw `paramInt` size would let `-1` reach GORM,
+where `Limit(-1)` means no limit. Regression: `TestListSizesAreClampedToZeroAndCap`.
+And the handler method
 `libraryScope(w, r) (scope, ok)` (`musicFolderId` → the library's *compiled
 filters* — `store.LibraryScope(lib)` = `store.ScopeOf(lib.Filters)`; absent =
 the zero, cross-library scope; an unknown id = a scope matching nothing, so the

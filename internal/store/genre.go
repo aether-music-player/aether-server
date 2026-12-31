@@ -103,6 +103,7 @@ func (s *Store) SearchGenres(query string, count, offset int, filter *SearchFilt
 		return unidecode.Normalize(matches[i].Name) < unidecode.Normalize(matches[j].Name)
 	})
 
+	offset = max(offset, 0) // matches[-1:] would panic
 	if offset >= len(matches) {
 		return []GenreWithCounts{}, nil
 	}

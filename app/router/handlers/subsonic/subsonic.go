@@ -305,6 +305,28 @@ func paramInt(r *http.Request, key string, defaultVal int) int {
 	return v
 }
 
+// maxPageSize caps every page size and result count a /rest list accepts
+// (getAlbumList2 size, getRandomSongs size, getSongsByGenre count, the search3
+// counts). Offsets have no upper limit: paging through the catalog stays
+// possible, one huge page does not.
+const maxPageSize = 500
+
+// clampInt returns v limited to [lo, hi].
+func clampInt(v, lo, hi int) int {
+	return min(max(v, lo), hi)
+}
+
+// paramSize reads a page size or result count clamped to [0, maxPageSize]. A
+// negative value must never reach GORM, where Limit(-1) means "no limit".
+func paramSize(r *http.Request, key string, defaultVal int) int {
+	return clampInt(paramInt(r, key, defaultVal), 0, maxPageSize)
+}
+
+// paramOffset reads a paging offset, floored at 0.
+func paramOffset(r *http.Request, key string) int {
+	return max(paramInt(r, key, 0), 0)
+}
+
 func paramStrSlice(r *http.Request, key string) []string {
 	return r.URL.Query()[key]
 }
