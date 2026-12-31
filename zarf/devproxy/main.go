@@ -80,8 +80,9 @@ func main() {
 
 	proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(upstream)
-		// Keep the inbound Host and X-Forwarded-For, as the Director-based
-		// NewSingleHostReverseProxy did.
+		// Keep the inbound Host. SetXForwarded replaces any inbound
+		// X-Forwarded-For with the client's address and sets
+		// X-Forwarded-Host and X-Forwarded-Proto from the inbound request.
 		pr.Out.Host = pr.In.Host
 		pr.SetXForwarded()
 		r := pr.Out
