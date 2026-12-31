@@ -48,6 +48,9 @@ jobs:
           # Pin the exact version so the bundled gosec ruleset matches local
           # runs; version skew makes nolintlint flag directives inconsistently.
           version: v2.16.0
+          # Build lint with the job's Go (go.mod's version), as make lint does
+          # with go run; a prebuilt binary built with an older Go refuses to run.
+          install-mode: goinstall
 
   license-check:
     runs-on: ubuntu-latest
