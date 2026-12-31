@@ -101,11 +101,10 @@ type changePasswordRequest struct {
 // is not admin-gated. The current password is re-verified — a live session is
 // not by itself authority to change the credential that mints it — with
 // brute-force backoff so the endpoint cannot become a password oracle for a
-// stolen session. On success the caller's own session cookie is cleared, so a
-// password change signs this device out and the user signs back in with the
-// new password. (Aether's sessions are stateless encrypted cookies, so
-// SetPasswordHash's server-side revocation is a no-op and OTHER devices' cookies
-// cannot be forced to expire early — see docs/agents/authentication.md.)
+// stolen session. The new password is stored through storeNewPassword, which
+// ends every server-side session of the user (this one included), removes all
+// their PATs and clears the caller's cookie, so the user signs back in with the
+// new password on every device — see docs/agents/authentication.md.
 func (h *Handler) changePasswordHandler(sessions cookieauth.UserLogout) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, err := cookieauth.CtxGetUserData(r)

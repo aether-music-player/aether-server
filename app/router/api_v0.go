@@ -81,8 +81,10 @@ func (h *MainAppHandler) sessionGuard(next http.Handler) http.Handler {
 		// The DB Enabled flag is aether's kill-switch and it must close sessions
 		// that are ALREADY open, not just future logins: otherwise a disabled
 		// admin keeps its session and can re-enable itself through this very API.
-		// Checked before the session-scoped tier so a disabled user cannot mint
-		// a fresh /rest token either. Mirrors headerGuard in proxy_auth.go.
+		// A disable already ends the user's sessions in the registry; this check
+		// is belt and braces should that revocation fail. Checked before the
+		// session-scoped tier so a disabled user cannot mint a fresh /rest token
+		// either. Mirrors headerGuard in proxy_auth.go.
 		usr, err := h.users.GetUser(data.UserId)
 		if err != nil {
 			// A session pointing at a deleted user authenticates nothing.
@@ -123,9 +125,10 @@ func sessionCaller(r *http.Request) (string, bool) {
 }
 
 // meIdentity resolves the /me caller from the session cookie, nil when there
-// is none. It renews the rolling expiry: the SPA polls /me on boot, which is
-// exactly the "activity" a remember-me session should stay alive on.
-func (h *MainAppHandler) meIdentity(w http.ResponseWriter, r *http.Request) *handlers.MeUser {
+// is none. GetSessData reads the session through the registry's Access, which
+// already renews a remember-me session's rolling expiry: the SPA polls /me on
+// boot, exactly the "activity" such a session should stay alive on.
+func (h *MainAppHandler) meIdentity(_ http.ResponseWriter, r *http.Request) *handlers.MeUser {
 	data, err := h.sessions.GetSessData(r)
 	if err != nil || !data.IsAuthenticated {
 		return nil
@@ -144,7 +147,6 @@ func (h *MainAppHandler) meIdentity(w http.ResponseWriter, r *http.Request) *han
 	if err != nil {
 		return nil
 	}
-	_ = h.sessions.TouchSession(r, w)
 	return &handlers.MeUser{Login: usr.LoginID, Role: role}
 }
 

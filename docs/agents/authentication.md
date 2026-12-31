@@ -9,7 +9,8 @@ them (optionally against `TrustedProxies` CIDRs), provisions users on first
 sight, and derives the role live from the groups header — see the mode section
 below. Roles
 are **enforced on `/api/v0`**: a public bootstrap set, then a session-scoped
-tier (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]`) accepting any
+tier (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]`, `/api/v0/auth/password`,
+`/api/v0/auth/logout-others`) accepting any
 authenticated role, and the rest defaulting to *admin* (403 otherwise) — the
 whole surface is server administration. The SPA mirrors this via `role` in
 `/me` (`useAuth().isAdmin` hides the Admin menu entry, the artist-image editor
@@ -234,7 +235,8 @@ API would have to defend; tokens moot it. Only `/api/v0` needs CSRF thought.
 Aether is its own identity provider — a built-in equivalent of the Authelia
 path. `userauth` ships every piece: `flow/login` + `flow/login/handlers.JSON`
 (the JSON login transport over a password-only policy; TOTP 2FA can be added
-to the same flow later), `cookieauth.Manager` (gorilla-sessions cookie;
+to the same flow later), `cookieauth.Manager` in its registry flavour (the
+cookie carries only a session ID; the session lives in `service/session`;
 implements the chain `AuthHandler` interface; `LoginUser`/`LogoutUser`;
 handlers read identity via `cookieauth.CtxGetUserData`), and
 `userstore/userdb` (GORM-backed user store on aether's SQLite).
@@ -243,7 +245,7 @@ handlers read identity via `cookieauth.CtxGetUserData`), and
 |---|---|
 | `/` (SPA shell) | open (login view is part of the SPA) |
 | `/api/v0/auth/login`, `/logout` | the login handler itself |
-| `/api/v0` (rest of it) | `cookieauth` session cookie, three tiers: public bootstrap (`/me`, `/health`, `/version`), session-scoped (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]` — any authenticated role), and admin default (`sessionGuard` in `app/router/api_v0.go`) |
+| `/api/v0` (rest of it) | `cookieauth` session cookie, three tiers: public bootstrap (`/me`, `/health`, `/version`), session-scoped (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]`, `/api/v0/auth/password`, `/api/v0/auth/logout-others` — any authenticated role), and admin default (`sessionGuard` in `app/router/api_v0.go`) |
 | `/rest` | Subsonic PAT verifier (apiKey, or u+t+s / u+p against usertoken PATs) — errors 40/41/43/44 |
 
 Implementation notes (`app/router/handlers/auth`, `app/cmd/session.go`):
@@ -253,9 +255,33 @@ Implementation notes (`app/router/handlers/auth`, `app/cmd/session.go`):
   credential-shaped failure. `sessionRenew` is the "remember me" bit: it opts
   the session into rolling renewal (24h window renewed on activity, 30-day
   hard cap) instead of the fixed 24h window.
-- Cookie keys are generated once and persisted in `<DataDir>/session.keys`
-  so sessions survive restarts; the cookie is `SameSite=Lax`, not `Secure`,
-  because aether commonly runs plain-HTTP on a LAN.
+- **Sessions are server-side.** `newSessionService` (`app/cmd/session.go`)
+  builds userauth's `service/session` registry over `sessiondb` — the
+  `user_sessions` table, which `sessiondb.New` migrates itself like the other
+  userauth stores (not in `model.Migrate`) — and `newSessionManager` runs
+  `cookieauth` in its registry flavour: the `_aether_login` cookie carries only
+  a session ID, signed and encrypted with keys generated once in
+  `<DataDir>/session.keys` (kept so sessions survive restarts). Every
+  authenticated request is an `Access` on the registry, so deleting the row ends
+  the session wherever its cookie is — a copied cookie included. Policy (D4,
+  unchanged from the stateless store): a 24h idle window (`sessionIdle`), fixed
+  from login without remember-me, rolling with it (`Access` renews it and
+  touches the row at most every 2 min); a 30-day absolute cap
+  (`sessionAbsolute`) — never above 30d, where securecookie's own timestamp
+  check stops the cookie decoding; at most 10 sessions per user
+  (`maxSessionsPerUser`), a new login evicting the oldest. The switch from the
+  stateless store signs **everyone out once** after the upgrade: an old cookie
+  does not decode as a session ID and reads as anonymous (no compat, by design).
+- The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` **only on a direct TLS
+  connection**. The registry flavour always sets `Secure`; `plainHTTPSessions`
+  (`handlers/auth/plainhttp.go`), wrapping the manager at its two cookie writes
+  (login, logout), drops it when `r.TLS == nil`, because aether commonly runs
+  plain-HTTP on a LAN, where a browser drops a Secure cookie and login never
+  sticks (D1, D8). Behind a TLS-terminating proxy `r.TLS` is nil too, so the
+  cookie goes out without `Secure` there, as it did before the registry:
+  `X-Forwarded-Proto` is not read yet (honouring it from `Server.TrustedProxies`
+  is a later task). The wrapper is mechanism meant to move upstream as a
+  userauth `Cfg` option.
 - The SPA gate lives in `App.vue` + `useAuth()`: `/me` bootstraps, the login
   view replaces the whole app (not a route) while `authMethod` is `native`
   and `user` is null (in the desktop app also while no server is chosen or
@@ -279,13 +305,65 @@ Implementation notes (`app/router/handlers/auth`, `app/cmd/session.go`):
 
 - `sessionGuard` re-reads the user row on every request and 403s a **disabled**
   user, so the `Enabled` kill-switch closes sessions that are already open — not
-  just future logins. Without it a disabled admin kept its cookie and could
-  re-enable itself through the same API, and could still mint `/rest` tokens
-  (the check sits before the session-scoped tier for exactly that reason).
+  just future logins. A disable already ends the user's sessions in the registry
+  (below), so an old cookie normally gets 401 by then; the guard stays as belt
+  and braces should that revocation fail. Without it a disabled admin would keep
+  its cookie and could re-enable itself through the same API, and could still
+  mint `/rest` tokens (the check sits before the session-scoped tier for exactly
+  that reason).
   `/me` instead reports a disabled user as anonymous: it is public-tier, and
   reporting no identity is what makes the SPA fall back to the login view.
   `pat.Verify` enforces the same flag on `/rest`, so a disabled user is closed
   out on every surface. Matches `headerGuard` in proxy mode.
+
+### What ends a session
+
+Each of these acts server-side, so it reaches every copy of the cookie:
+
+- **Logout** (`POST /auth/logout`) deletes this session's row, clears the
+  cookie, and best-effort revokes the one `spa` token the body names
+  (`{tokenId}`).
+- **Password change** — self (`PUT /auth/password`), admin
+  (`PUT /api/v0/users/{id}` with a `password`) and CLI
+  (`aether user reset-password`) — all go through `usersHandler.SetPassword`
+  (`handlers/users/users.go`): `SetPasswordHash` ends **every** session of the
+  user, the caller's included (the session service is the user service's
+  `OnCredentialChange` revoker, wired in `newUserStore` for the server and the
+  CLI alike), then `PurgeUser` on the PAT store deletes **every PAT** of the
+  user, `spa` and client alike, since a stolen cookie can mint client PATs too
+  (D2). The purge is an explicit call at the three sites, not an
+  `OnCredentialChange` revoker, because that hook also fires on a disable, which
+  must keep the PATs (D5); it runs even when ending the sessions failed. When the
+  password was written but either cleanup failed, the HTTP sites answer **500**
+  `internal` with the detail "password changed, but other sessions or tokens
+  could not be removed" — the self change still clears the caller's cookie, the
+  admin PUT stops before applying `enabled`/role from the same body — and the
+  CLI says `password updated for "<login>", but …` (D7). In production the
+  problem writer masks bodies (`problems.New(true)`), so that 500 reaches the
+  client without its detail; only the server log, matched by the body's request
+  reference, says the password did change.
+- **Disable** ends every session of the user through the same
+  `OnCredentialChange` hook. PATs stay: `pat.Verify` refuses a disabled owner's
+  tokens on `/rest`.
+- **Delete** cascades through `OnDelete`: the session service and the PAT store
+  both purge the user.
+- **Log out other devices** (`POST /api/v0/auth/logout-others`, session tier,
+  `handlers/auth/logoutothers.go`) ends every other session of the caller
+  (`RevokeAllExcept` with the caller's session ID — an empty ID is refused with
+  500, since it would end them all) and revokes every `spa` token of the caller
+  except the one the optional `{tokenId}` body names; an absent, unknown,
+  foreign or client id keeps none. Client PATs stay (D3, D6). It answers 200
+  `{sessionsEnded, tokensRevoked}`, or 500 when either half failed, after both
+  were tried. The SPA's **Sign out other devices** (UserSettingsView → Account,
+  native and signed in) posts this device's `spa` token id.
+- **Expiry**: `Access` deletes an expired session it meets;
+  `runSessionJanitor` (`app/cmd/sessionjanitor.go`) purges the rest once at
+  start and then hourly, inside the server's errgroup, so shutdown stops it.
+
+**Residual risk (D9).** A plain logout revokes only the `spa` token the client
+names. A `spa` token minted earlier — by a stolen cookie, say — survives the
+logout until its 48h expiry, though the cookie itself is dead. **Log out other
+devices** or a password change ends it.
 
 ### Password rule
 
@@ -332,15 +410,13 @@ the auth handler (`handlers/auth/auth.go`): it re-verifies the caller's current
 password — a live session is not by itself authority to change the credential
 that mints it — with per-user brute-force backoff (a `service/throttle.Backoff`
 keyed on the `"reauth"` method, its own bucket separate from login, persisted on
-the aether DB), then hashes and stores the new one via `SetPasswordHash` and the
-shared `usersHandler.ValidPassword` rule. On success it **clears the caller's own
-session cookie** (`Sessions.LogoutUser`), so a password change signs this device
-out and the SPA drops to the login view (its success handler runs the normal
-`logout` flow); the user signs back in with the new password. Note this only
-signs out the **device that made the change**: aether's sessions are stateless
-encrypted cookies (no server-side registry — `app/cmd/session.go`), so
-`SetPasswordHash`'s revocation is a no-op and other devices' cookies stay valid
-until they expire on their own. A wrong current password is **403, not 401** — the session is still
+the aether DB), then hashes the new one under the shared
+`usersHandler.ValidPassword` rule and stores it via `usersHandler.SetPassword`,
+which ends **every** session of the user and deletes all their PATs (see "What
+ends a session" above). It then **clears the caller's own session cookie**
+(`storeNewPassword`), so the SPA drops to the login view (its success handler
+runs the normal `logout` flow) and the user signs back in with the new password
+on every device. A wrong current password is **403, not 401** — the session is still
 valid, only the re-auth check failed, and the SPA treats any `/api/v0` 401 as
 an expired session and signs the user out (`webui/src/lib/api/client.ts`); 401
 stays reserved for the guard's genuine no-session case. A throttled attempt is
@@ -348,8 +424,10 @@ stays reserved for the guard's genuine no-session case. A throttled attempt is
 mounted under proxy-header, where the IdP owns credentials), and the
 UserSettingsView → Account tab (its own section, shown only in native mode when
 signed in) hosts the form, gated on `authRequired && currentUser` to
-match. `SetPasswordHash` is also reachable from the CLI
-(`aether user reset-password`) and the admin-tier `PUT /api/v0/users/{id}`.
+match; the form and the admin `UserDialog` warn that a change signs out
+everywhere and removes app passwords and API keys. `SetPassword` is also
+reachable from the CLI (`aether user reset-password`) and the admin-tier
+`PUT /api/v0/users/{id}`.
 
 **Brute-force backoff — implemented.** `POST /api/v0/auth/login` is guarded by
 aether's own login `Guard` (`loginGuard` in `app/cmd/loginguard.go`, which
@@ -418,7 +496,9 @@ The `aether user` subcommands (`app/cmd/usercmd.go`) operate directly on the
 aether DB with the server stopped — the recovery and provisioning path that does
 not need a running admin session. All open the existing store via
 `openUsersStore` (the DB must already exist; they never bootstrap one) and share
-the config resolution the server uses:
+the config resolution the server uses. `openUsersStore` also builds the session
+registry and the PAT store, in every auth mode, so `user reset-password` ends
+the user's sessions and deletes their PATs like the API does:
 
 - `user hash [password]` — print a bcrypt hash for `Auth.AdminBootstrap.Pw`.
 - `user create <login> [password] [--admin]` — create a user; `--admin` grants
