@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aether-music-player/aether-server/internal/pathguard"
 	"github.com/aether-music-player/aether-server/internal/tags"
 )
 
@@ -66,7 +67,9 @@ func ListTracks(ctx context.Context, root, absDir string, reader tags.Reader) ([
 			}
 			return nil
 		}
-		if !tags.Supported(path) {
+		// A file symlink leaving the scan root is not ours to read or edit
+		// (AETHER-42 D1), so it is left out of the listing.
+		if !tags.Supported(path) || !pathguard.Within(cleanRoot, path) {
 			return nil
 		}
 		row := Track{

@@ -378,7 +378,8 @@ paths:
       operationId: listMetadataFolders
       summary: Immediate subfolders of a scan folder directory (the editor's folder-tree picker).
       description: >
-        Confined lexically to the scan folder's root, and it never lists or
+        Confined to the scan folder's root with symlinks resolved, so a
+        `path` that leaves the root through a symlink answers 400, and it never lists or
         traverses a symlinked directory — unlike `browseLibraryPath`, which is
         confined to the same roots but does list symlinked directories
         (flagged `is_symlink`). A non-blank `q`
@@ -2455,8 +2456,9 @@ components:
       required: false
       description: >
         A directory, relative to the scan folder's root; empty/omitted
-        defaults to the root. Resolved lexically against the root — an
-        absolute path, or one that escapes the root, answers 400.
+        defaults to the root. Resolved against the root with symlinks
+        followed — an absolute path, or one that escapes the root (by `..`
+        or through a symlink), answers 400.
       schema: { type: string }
     ResourceId:
       name: id

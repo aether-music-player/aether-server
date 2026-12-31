@@ -227,6 +227,36 @@ func TestArtistImage_RefusesSymlinkOutOfRoot(t *testing.T) {
 	}
 }
 
+// An artist image that links out of the root is treated as absent by the
+// artist-folder report: no filename, and no size or format of the outside file.
+func TestArtistFolder_IgnoresImageOutOfRoot(t *testing.T) {
+	root, _ := symlinkedRoot(t)
+	r, folder := newArtistImageHandler(t, root, taggedReader{"Artist"}, nil, nil)
+	w, body := fetchArtistFolder(t, r, folder.Name, "Artist")
+	if w.Code != http.StatusOK || !body.Eligible {
+		t.Fatalf("status = %d, body %+v, want 200 eligible", w.Code, body)
+	}
+	if body.CurrentImage != "" || body.CurrentImageMeta != nil {
+		t.Errorf("out-of-root image reported: current_image %q, meta %+v", body.CurrentImage, body.CurrentImageMeta)
+	}
+}
+
+// D5: artist.jpg holding HTML or SVG bytes is not an image, so it answers 404.
+func TestArtistImage_RefusesNonImage(t *testing.T) {
+	for name, data := range map[string][]byte{"html": htmlPayload, "svg": svgPayload} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			mkAlbumTrack(t, root, "Artist", "Album")
+			writeFile(t, filepath.Join(root, "Artist", "artist.jpg"), data)
+			r, folder := newArtistImageHandler(t, root, nullReader{}, nil, nil)
+			w := reqArtistImage(t, r, http.MethodGet, folder.Name, "Artist")
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404 (Content-Type %q)", w.Code, w.Header().Get("Content-Type"))
+			}
+		})
+	}
+}
+
 // The artist image carries the same response policy as album pictures.
 func TestArtistImage_SetsSafetyHeaders(t *testing.T) {
 	root := t.TempDir()

@@ -79,7 +79,9 @@ func (h *ImagesHandler) artistFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	current := ""
 	var meta *imageMetaDTO
-	if img := artistimage.BestInDir(dir); img != "" {
+	// An image that links out of the scan folder is treated as absent: its
+	// size and format are not ours to report (AETHER-42 D1).
+	if img := artistimage.BestInDir(dir); img != "" && pathguard.Within(folder.Path, img) {
 		current = filepath.Base(img)
 		if info, ierr := imageinfo.DescribeFile(img); ierr == nil {
 			m := toImageMeta(info)

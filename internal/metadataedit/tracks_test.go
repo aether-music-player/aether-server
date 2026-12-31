@@ -134,6 +134,30 @@ func TestListTracks_GatesOnSupportedNotReadable(t *testing.T) {
 	}
 }
 
+// TestListTracks_SkipsSymlinkOutOfRoot: a track that is a symlink leaving the
+// scan root is not listed, so its tags are never read or shown (AETHER-42 D1).
+func TestListTracks_SkipsSymlinkOutOfRoot(t *testing.T) {
+	outside := t.TempDir()
+	touch(t, filepath.Join(outside, "x.flac"))
+	root := t.TempDir()
+	touch(t, filepath.Join(root, "in.flac"))
+	if err := os.Symlink(filepath.Join(outside, "x.flac"), filepath.Join(root, "song.flac")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	reader := stubReader{byPath: map[string]tags.Metadata{
+		filepath.Join(root, "in.flac"):   {Title: "In"},
+		filepath.Join(root, "song.flac"): {Title: "Outside"},
+		filepath.Join(outside, "x.flac"): {Title: "Outside"},
+	}}
+	got, err := metadataedit.ListTracks(context.Background(), root, root, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Path != "in.flac" {
+		t.Fatalf("want only in.flac listed, got %+v", got)
+	}
+}
+
 func mustMkdir(t *testing.T, p string) {
 	t.Helper()
 	if err := os.MkdirAll(p, 0o755); err != nil {
