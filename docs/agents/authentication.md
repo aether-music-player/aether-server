@@ -539,7 +539,9 @@ empty = the TCP peer is the client) names the reverse proxies whose
 Proxy-header extras under `Auth.ProxyHeader`: `UserHeader` (default
 `Remote-User`), `GroupsHeader` (default `Remote-Groups`), `AdminGroup`
 (default `aether-admin`), `TrustedProxies` (CIDR list, empty = trust every
-peer).
+peer). Both `TrustedProxies` lists go through the same parser: a bare IP is
+one address, and an IPv4-mapped entry like `::ffff:10.0.0.1` is read as its
+IPv4 form, since the peer address is unmapped before the check.
 
 `TrustedProxies` must list **both loopback forms** (`127.0.0.1` and `::1`)
 when the proxy is co-located: a proxy configured with the hostname
