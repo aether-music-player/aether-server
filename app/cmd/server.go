@@ -114,7 +114,7 @@ func runServer(configFile string) error {
 	warnScanFolders(l, dataStore, folders)
 	warnDanglingLibraryFilters(l, dataStore, folders)
 
-	auth, err := setupAuth(db, cfg.DataDir, cfg.Auth, l)
+	auth, err := setupAuth(db, cfg.DataDir, cfg.Auth, cfg.Server.TrustedProxies, l)
 	if err != nil {
 		return err
 	}

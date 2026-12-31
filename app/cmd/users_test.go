@@ -229,7 +229,7 @@ func TestSetupAuthLoginThrottle(t *testing.T) {
 		cfg := baseCfg()
 		cfg.AdminBootstrap.Pw = ""
 		db := openTestDB(t)
-		if _, err := setupAuth(db, t.TempDir(), cfg, logger); !errors.Is(err, errAdminPasswordRequired) {
+		if _, err := setupAuth(db, t.TempDir(), cfg, nil, logger); !errors.Is(err, errAdminPasswordRequired) {
 			t.Fatalf("expected errAdminPasswordRequired, got %v", err)
 		}
 		users, err := newUserStore(db, nil)
@@ -242,7 +242,7 @@ func TestSetupAuthLoginThrottle(t *testing.T) {
 	})
 
 	t.Run("enabled by default", func(t *testing.T) {
-		deps, err := setupAuth(openTestDB(t), t.TempDir(), baseCfg(), logger)
+		deps, err := setupAuth(openTestDB(t), t.TempDir(), baseCfg(), nil, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,11 +251,27 @@ func TestSetupAuthLoginThrottle(t *testing.T) {
 		}
 	})
 
+	t.Run("guard keys on the client behind Server.TrustedProxies", func(t *testing.T) {
+		deps, err := setupAuth(openTestDB(t), t.TempDir(), baseCfg(), []string{"10.0.0.1"}, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, ok := deps.LoginGuard.(*loginGuard)
+		if !ok {
+			t.Fatalf("LoginGuard is %T, want *loginGuard", deps.LoginGuard)
+		}
+		r := loginReq("10.0.0.1:1000")
+		r.Header.Set("X-Forwarded-For", "203.0.113.7")
+		if got := clientIP(r, g.trusted); got != "203.0.113.7" {
+			t.Fatalf("client IP = %q, want the forwarded client", got)
+		}
+	})
+
 	t.Run("disabled by config", func(t *testing.T) {
 		cfg := baseCfg()
 		off := false
 		cfg.LoginThrottle.Enabled = &off
-		deps, err := setupAuth(openTestDB(t), t.TempDir(), cfg, logger)
+		deps, err := setupAuth(openTestDB(t), t.TempDir(), cfg, nil, logger)
 		if err != nil {
 			t.Fatal(err)
 		}

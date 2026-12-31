@@ -62,9 +62,9 @@ type AuthCfg struct {
 }
 
 // LoginThrottleCfg gates the brute-force backoff on the native login endpoint:
-// after a few failed attempts per login identifier an escalating delay is
-// required, making password guessing infeasible without locking the account
-// out. It applies to method "native" only (proxy-header delegates login to the
+// after failed attempts per client IP, per (login, IP) and per login (see
+// loginGuard) an escalating delay is required, making password guessing
+// infeasible without locking the account out. It applies to method "native" only (proxy-header delegates login to the
 // IdP, "none" has no login). Enabled is a pointer so an omitted, blank or null
 // key keeps the default (enabled) rather than decoding as false; set it to
 // false to turn the protection off.
@@ -135,6 +135,11 @@ type Env struct {
 type serverCfg struct {
 	BindIp string
 	Port   int
+	// TrustedProxies are the CIDR prefixes (a bare IP is one address) of the
+	// reverse proxies in front of the server. Only from them is
+	// X-Forwarded-For believed when the login throttle keys on the client IP;
+	// empty means the TCP peer is the client.
+	TrustedProxies []string
 }
 
 func (c serverCfg) Addr() string {
@@ -276,6 +281,9 @@ func getAppCfg(file string, mandatory bool) (AppCfg, error) {
 
 	if _, err := scanFolderSet(cfg.ScanFolders); err != nil {
 		return cfg, err
+	}
+	if _, err := parseTrustedProxies(cfg.Server.TrustedProxies); err != nil {
+		return cfg, fmt.Errorf("config Server.TrustedProxies: %w", err)
 	}
 
 	cfg.Auth.Method = strings.ToLower(strings.TrimSpace(cfg.Auth.Method))

@@ -14,6 +14,16 @@ Server:
   # 127.0.0.1 when a reverse proxy (nginx/Traefik/Caddy, optionally with
   # Authelia) on the same host fronts the server.
   BindIp: ""
+  # Reverse proxies in front of the server (CIDRs; a bare IP is one address).
+  # The native login throttle keys on the client IP and believes
+  # X-Forwarded-For only from these peers, read from the right. Empty means
+  # the connecting peer is the client, which behind a proxy puts every login
+  # in one per-IP bucket. List both loopback forms for a co-located proxy.
+  # Separate from Auth.ProxyHeader.TrustedProxies (identity headers).
+  TrustedProxies: []
+  # TrustedProxies:
+  #   - 127.0.0.1
+  #   - ::1
 
 # Observability endpoints (health, metrics). Off by default; when enabled, keep
 # it off the public interface.

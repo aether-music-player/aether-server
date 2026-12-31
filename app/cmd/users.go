@@ -150,8 +150,10 @@ type authDeps struct {
 
 // setupAuth builds the auth dependencies for whichever method is configured.
 // Both setups are consulted because each is a no-op outside its own mode; the
-// method then decides which one's stores win.
-func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (authDeps, error) {
+// method then decides which one's stores win. trustedProxies is
+// Server.TrustedProxies, which tells the login throttle whose X-Forwarded-For
+// to believe.
+func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, trustedProxies []string, l *slog.Logger) (authDeps, error) {
 	users, passwords, sessions, tokens, err := setupNativeAuth(db, dataDir, cfg, l)
 	if err != nil {
 		return authDeps{}, err
@@ -171,7 +173,7 @@ func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (authDe
 	// so it is not left to configuration.
 	if cfg.Method == AuthMethodNative {
 		if cfg.LoginThrottle.enabled() {
-			guard, err := newLoginThrottle(db)
+			guard, err := newLoginThrottle(db, trustedProxies)
 			if err != nil {
 				return authDeps{}, err
 			}
@@ -186,15 +188,19 @@ func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (authDe
 	return deps, nil
 }
 
-// newLoginThrottle builds the per-account login backoff on the shared aether DB
-// (persistent so the state survives restarts and cannot be reset by crashing
-// the server). It uses the library's escalating-delay defaults.
-func newLoginThrottle(db *gorm.DB) (loginflow.Guard, error) {
+// newLoginThrottle builds the login guard (per IP, per (login, IP), per login;
+// see loginGuard) on the shared aether DB (persistent so the state survives
+// restarts and cannot be reset by crashing the server).
+func newLoginThrottle(db *gorm.DB, trustedProxies []string) (loginflow.Guard, error) {
+	trusted, err := parseTrustedProxies(trustedProxies)
+	if err != nil {
+		return nil, fmt.Errorf("login throttle: %w", err)
+	}
 	store, err := throttledb.New(db)
 	if err != nil {
 		return nil, fmt.Errorf("login throttle store: %w", err)
 	}
-	return loginflow.ThrottleGuard{Throttle: &loginflow.Throttle{Store: store}}, nil
+	return newLoginGuard(store, trusted), nil
 }
 
 // newReauthThrottle builds the per-user backoff for change-password

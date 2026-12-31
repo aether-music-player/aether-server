@@ -352,12 +352,39 @@ match. `SetPasswordHash` is also reachable from the CLI
 (`aether user reset-password`) and the admin-tier `PUT /api/v0/users/{id}`.
 
 **Brute-force backoff — implemented.** `POST /api/v0/auth/login` is guarded by
-`userauth`'s login `Guard` (`flow/login.ThrottleGuard` over
-`service/throttle.Backoff`, persisted on the aether DB via
-`service/throttle/store/db` — the `login_throttle` table): after a few free
-failures per login identifier an escalating delay is required (library defaults:
-3 free failures, then 2s doubling to a 5-minute cap), so guessing is infeasible
-without locking the account out. It is an escalating delay, deliberately **not a
+aether's own login `Guard` (`loginGuard` in `app/cmd/loginguard.go`, which
+implements `userauth`'s `flow/login.Guard`): three `service/throttle.Backoff`
+buckets on one store, persisted on the aether DB via
+`service/throttle/store/db` — the `login_throttle` table, bucket named in its
+method column. An attempt is refused while **any** bucket refuses it:
+
+| Bucket | Key | Backoff | Stops |
+|---|---|---|---|
+| per IP | client IP (`guard-ip`) | 10 free failures, then 2s doubling to 5 min; forgotten after 1 h without a failure | password spraying across many accounts from one address |
+| per (login, IP) | client IP + login (`guard-pair:<method>:<login>`) | library defaults: 3 free, then 2s doubling to 5 min | guessing one account from one address |
+| per login | login (`guard-login:<method>`) | 50 free, then 2s doubling to 5 min | guessing one account from many addresses |
+
+A failure counts in all three. A success clears the (login, IP) and per-login
+buckets but **not** the per-IP one, so one valid account cannot reset a
+spraying address. The tight backoff lives in the (login, IP) bucket, so a
+stranger who knows a login can no longer keep its owner in a 5-minute wait
+from another address; only past the per-login ceiling of ~50 failures does
+every address wait. There is deliberately no global bucket: one attacker
+could block every login. The per-IP bucket is forgotten after an hour of
+quiet because `Backoff` only clears on success, and a household behind one
+NAT would otherwise pile up typos for good. An IPv6 client is keyed on its
+/64.
+
+The client IP is the TCP peer unless that peer is listed in
+`Server.TrustedProxies` (CIDR list, a bare IP is one address; empty = the
+peer is the client): then `X-Forwarded-For` is walked **from the right**,
+skipping trusted hops, and the first untrusted entry is the client (entries
+left of it are the client's own claim and are never believed). Behind a
+reverse proxy that key must be set, or every login shares the proxy's per-IP
+bucket. It is separate from `Auth.ProxyHeader.TrustedProxies`, which only
+decides who may assert identity headers.
+
+It is an escalating delay, deliberately **not a
 hard lockout** — a lockout would let anyone who knows a login deny its owner
 access. The guard is keyed on the **raw login identifier before any credential
 work**, so submissions for unknown accounts throttle exactly like wrong
@@ -504,7 +531,9 @@ the password. Ignored in the other modes.
 `Auth.LoginThrottle.Enabled` toggles the brute-force backoff on native login
 (see "Brute-force backoff" above). It is a pointer bool: **omitted means on** —
 set it to `false` to disable. Meaningful in native mode only; proxy-header and
-`none` have no aether login to guard.
+`none` have no aether login to guard. `Server.TrustedProxies` (CIDR list,
+empty = the TCP peer is the client) names the reverse proxies whose
+`X-Forwarded-For` the guard believes; validated at config load.
 
 Proxy-header extras under `Auth.ProxyHeader`: `UserHeader` (default
 `Remote-User`), `GroupsHeader` (default `Remote-Groups`), `AdminGroup`

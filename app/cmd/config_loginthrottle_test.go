@@ -28,3 +28,19 @@ func TestLoginThrottleEnabledFromConfig(t *testing.T) {
 		})
 	}
 }
+
+// Server.TrustedProxies is read from the config file and a bad entry fails
+// startup, whatever the auth method.
+func TestServerTrustedProxiesFromConfig(t *testing.T) {
+	const base = "Auth:\n  Method: \"native\"\n  AdminBootstrap:\n    User: \"admin\"\n"
+	cfg, err := getAppCfg(writeCfg(t, base+"Server:\n  TrustedProxies: [\"10.0.0.0/8\", \"::1\"]\n"), true)
+	if err != nil {
+		t.Fatalf("getAppCfg: %v", err)
+	}
+	if got := cfg.Server.TrustedProxies; len(got) != 2 || got[0] != "10.0.0.0/8" || got[1] != "::1" {
+		t.Fatalf("TrustedProxies = %v", got)
+	}
+	if _, err := getAppCfg(writeCfg(t, base+"Server:\n  TrustedProxies: [\"not-an-ip\"]\n"), true); err == nil {
+		t.Fatal("an invalid Server.TrustedProxies entry must fail config load")
+	}
+}
