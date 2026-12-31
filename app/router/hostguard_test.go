@@ -33,10 +33,12 @@ func newHostGuardRouter(t *testing.T, hosts []string) *MainAppHandler {
 // In auth none the router answers only to the listed hosts: a DNS-rebound
 // name pointing at 127.0.0.1 is refused before any handler runs.
 func TestHostGuard(t *testing.T) {
-	h := newHostGuardRouter(t, []string{"localhost", "127.0.0.1", "::1", "192.168.1.10", "music.lan"})
+	h := newHostGuardRouter(t, []string{"localhost", "127.0.0.1", "::1", "192.168.1.10", "music.lan", "fe80::1"})
 
 	allowed := []string{"localhost:8075", "localhost", "127.0.0.1", "127.0.0.1:8075", "[::1]:8075", "[::1]",
-		"192.168.1.10:8075", "MUSIC.LAN.", "music.lan", "Music.Lan:443"}
+		"192.168.1.10:8075", "MUSIC.LAN.", "music.lan", "Music.Lan:443",
+		// An IPv6 literal matches in any spelling.
+		"[fe80::1]:8075", "[FE80:0::1]", "[0:0:0:0:0:0:0:1]:8075"}
 	for _, host := range allowed {
 		t.Run("allowed "+host, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/api/v0/health", nil)

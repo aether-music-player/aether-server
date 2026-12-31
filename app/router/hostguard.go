@@ -3,6 +3,7 @@ package router
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/aether-music-player/aether-server/app/router/handlers/subsonic"
@@ -46,9 +47,16 @@ func requestHost(r *http.Request) string {
 	return normalizeRequestHost(host)
 }
 
-// normalizeRequestHost lowercases h and drops IPv6 brackets and one trailing
-// dot, so MUSIC.LAN. and [::1] match music.lan and ::1.
+// normalizeRequestHost lowercases h, drops IPv6 brackets and one trailing dot,
+// and writes an IPv6 literal in its canonical form, so MUSIC.LAN., [::1] and
+// [fe80:0::1] match music.lan, ::1 and fe80::1.
 func normalizeRequestHost(h string) string {
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
-	return strings.TrimSuffix(strings.ToLower(h), ".")
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
+	if strings.Contains(h, ":") {
+		if addr, err := netip.ParseAddr(h); err == nil && addr.Is6() {
+			h = addr.String()
+		}
+	}
+	return h
 }

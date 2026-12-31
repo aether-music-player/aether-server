@@ -375,7 +375,8 @@ func checkServerCfg(s *serverCfg) error {
 }
 
 // normalizeHost turns an AllowedHosts entry into the form the Host check
-// compares: trimmed, lowercase, IPv6 brackets and one trailing dot dropped. It
+// compares: trimmed, lowercase, IPv6 brackets and one trailing dot dropped, an
+// IPv6 literal in its canonical form (fe80:0::1 becomes fe80::1). It
 // refuses an empty entry, a scheme, a path, a wildcard, user info and a port:
 // the entries are exact host names and IP literals.
 func normalizeHost(s string) (string, error) {
@@ -395,9 +396,11 @@ func normalizeHost(s string) (string, error) {
 		return "", fmt.Errorf("invalid host %q: empty", s)
 	}
 	if bracketed || strings.Contains(h, ":") {
-		if addr, err := netip.ParseAddr(h); err != nil || !addr.Is6() {
+		addr, err := netip.ParseAddr(h)
+		if err != nil || !addr.Is6() {
 			return "", fmt.Errorf("invalid host %q: want a bare host name or IP literal", s)
 		}
+		h = addr.String()
 	}
 	return h, nil
 }
