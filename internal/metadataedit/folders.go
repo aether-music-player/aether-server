@@ -23,7 +23,8 @@ type ListFoldersOptions struct {
 	// IncludeSymlinks reports symlinks that resolve to a directory as folders.
 	// Only enable it where traversing outside the starting directory is
 	// acceptable — a symlink can point anywhere on the filesystem, so callers
-	// that confine paths lexically (ResolveInRoot) must leave it off.
+	// that confine paths to a root (ResolveInRoot, which refuses a link out of
+	// it) leave it off.
 	IncludeSymlinks bool
 }
 

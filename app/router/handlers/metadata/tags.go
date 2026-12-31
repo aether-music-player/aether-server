@@ -133,8 +133,8 @@ func (h *TagsHandler) folders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No symlinks here, unlike the library path picker: this tree is confined to
-	// the scan folder root by ResolveInRoot, which checks paths lexically, so
-	// a followed link would be a way out of the root.
+	// the scan folder root by ResolveInRoot, which refuses a link out of the
+	// root, so offering one would only lead to an error.
 	folders, err := metadataedit.ListFolders(abs, metadataedit.ListFoldersOptions{})
 	if err != nil {
 		h.Problems.Write(w, r, http.StatusInternalServerError, "internal", err.Error())

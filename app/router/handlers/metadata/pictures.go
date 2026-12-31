@@ -252,7 +252,11 @@ func slotMeta(al metadataedit.Album, s metadataedit.Source) *imageMetaDTO {
 // path. 404 when the source cannot be opened (a stale link: the embedded
 // picture was removed, or the folder file no longer exists); 422 on a type
 // or slot value that fails validation (well-formed but invalid); 400 on a
-// missing slot or a bad file reference.
+// missing slot or a bad file reference (one out of the scan folder, a
+// symlink leaving it included). 404 too when the bytes do not decode as a
+// served image format (jpeg/png/gif/webp/bmp): the Content-Type comes from the
+// decoded format, never the file name, and every response carries nosniff and
+// a CSP that forbids running it as a page.
 func (h *ImagesHandler) pictureImage(w http.ResponseWriter, r *http.Request) {
 	// path is absent from this endpoint's query (see the Routes doc comment);
 	// resolveFolderRel tolerates that (an empty path resolves to the scan
@@ -278,6 +282,7 @@ func (h *ImagesHandler) pictureImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
+	setPictureHeaders(w.Header())
 
 	_, src, derr := metadataedit.DecodeSource(folder.Path, r.URL.Query())
 	if derr != nil {
@@ -317,11 +322,19 @@ func (h *ImagesHandler) pictureImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Only bytes that decode as an image are served, typed by their decoded
+	// format: a file named .html or .svg, or embedded bytes that are really a
+	// page, would otherwise run as one on the Aether origin. Anything else is
+	// a 404, which also says nothing about what the file holds.
+	served := false
 	if rp.filePath != "" {
-		http.ServeFile(w, r, rp.filePath)
-		return
+		served = serveImageFile(w, r, rp.filePath)
+	} else {
+		served = serveImageBytes(w, rp.data)
 	}
-	writeImage(w, rp.data)
+	if !served {
+		http.NotFound(w, r)
+	}
 }
 
 // maxPictureThumbSize caps the thumbnail size a client can ask for; larger
@@ -594,12 +607,6 @@ func (h *ImagesHandler) removals(w http.ResponseWriter, r *http.Request) {
 	rx, failed := enqueueReindex(r.Context(), h.Reindex, folder.Name, al.Tracks())
 	addReindexOutcome(out, rx, failed)
 	writeJSON(w, http.StatusOK, out)
-}
-
-// writeImage writes raw image bytes with a sniffed image content-type.
-func writeImage(w http.ResponseWriter, data []byte) {
-	w.Header().Set("Content-Type", http.DetectContentType(data))
-	_, _ = w.Write(data)
 }
 
 type pictureCandidateDTO struct {

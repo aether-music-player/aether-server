@@ -506,7 +506,7 @@ func TestInventory_FolderSlotMixedOnlyWhenContentsDiffer(t *testing.T) {
 func TestInventory_FolderArtInLaterDiscDirServesCorrectBytes(t *testing.T) {
 	root := t.TempDir()
 	_, two := mkDiscDirs(t, root) // CD 1 deliberately has no cover file.
-	cd2Cover := []byte("CD2-COVER-BYTES")
+	cd2Cover := jpegBytes(t) // real image bytes: only decodable images are served
 	if err := os.WriteFile(filepath.Join(two, "cover.png"), cd2Cover, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +566,7 @@ func TestPictureImage_ServesFolderFileByType(t *testing.T) {
 	if err := os.Mkdir(albumDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	backBytes := []byte("BACK-COVER-BYTES")
+	backBytes := jpegBytes(t) // real image bytes: only decodable images are served
 	if err := os.WriteFile(filepath.Join(albumDir, "cover.png"), pngBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}

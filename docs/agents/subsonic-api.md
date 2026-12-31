@@ -512,8 +512,21 @@ Asset-store and generated covers bypass the guard by construction
 (`coverMeta.coverManaged`): aether wrote them under the data dir, outside every
 scan folder root, so guarding them would refuse every uploaded cover. The
 metadata editor's paths are the other case — request-supplied and relative, so
-they are validated by `metadataedit.ResolveInRoot` instead. If you change
-where a served path comes from, that justification must still hold.
+they are validated by `metadataedit.ResolveInRoot` instead, which checks them
+lexically and again with symlinks resolved (`pathguard.Within`), so a link that
+leaves the scan folder is refused for reads, tag and picture writes and deletes
+alike — whatever the folder's `FollowSymlinks` says, as playback refuses it. If
+you change where a served path comes from, that justification must still hold.
+
+**The editor serves only decoded images.** `GET /metadata/pictures/image` and
+`GET /metadata/artist-image` serve a file or embedded picture only when
+`image.DecodeConfig` recognises it as jpeg/png/gif/webp/bmp, typed by that
+decoded format (`imagesafety.go`); anything else — `.html`, `.svg`, embedded
+bytes that are really a page — is a 404. Both set `X-Content-Type-Options:
+nosniff` and `Content-Security-Policy: default-src 'none'; sandbox` on the
+response itself, so the global header policy, which must allow the SPA, never
+decides what an admin-opened picture link can do. Never hand an editor path to
+`http.ServeFile`: it types by extension.
 
 ## Authentication (current state)
 

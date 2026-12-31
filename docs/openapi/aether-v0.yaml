@@ -170,25 +170,28 @@ paths:
       responses:
         '200':
           description: >
-            Image bytes. The Content-Type is a passthrough of what is served,
-            so it varies by path. With `size` set the server returns an
+            Image bytes. With `size` set the server returns an
             Accept-negotiated thumbnail: `image/jpeg`, or `image/webp` when the
             request's Accept header names it. Without `size` (or when no
-            thumbnail could be produced) the original is served verbatim with
-            its stored type: folder art keeps the Content-Type derived from its
-            file extension (`image/jpeg`, `image/png`, `image/gif`,
-            `image/webp` or `image/bmp`), and embedded art is sniffed from its
-            bytes — falling back to `application/octet-stream` for bytes the
-            server cannot classify as a known image type.
+            thumbnail could be produced) the original is served verbatim, but
+            only when its bytes decode as `image/jpeg`, `image/png`,
+            `image/gif`, `image/webp` or `image/bmp` — the Content-Type is the
+            decoded format, never the file extension, for folder and embedded
+            art alike. Every response carries `X-Content-Type-Options:
+            nosniff` and `Content-Security-Policy: default-src 'none';
+            sandbox`, so a body can never run as a page on the server's origin.
           headers:
             ETag:
               schema: { type: string }
               description: Strong tag over the resolved content; compare with If-None-Match.
             Cache-Control:
               schema: { type: string, example: "no-cache" }
+            X-Content-Type-Options:
+              schema: { type: string, example: "nosniff" }
+            Content-Security-Policy:
+              schema: { type: string, example: "default-src 'none'; sandbox" }
           content:
             image/*: { schema: { type: string, format: binary } }
-            application/octet-stream: { schema: { type: string, format: binary } }
         '304':
           description: Not Modified — the request's If-None-Match matched the resolved content's ETag. No body.
           headers:
@@ -202,10 +205,13 @@ paths:
             Either `scan_folder` names a folder that is not configured — a
             handler-authored `not_found` Problem — or the resolved cell could
             not be opened (a stale link: the embedded picture was removed, or
-            the folder file no longer exists). The stale-link case answers with
+            the folder file no longer exists), or its bytes are not an image
+            this server serves (HTML, SVG, anything that does not decode as
+            jpeg/png/gif/webp/bmp — 404 rather than 415, which would also
+            confirm the file exists). These cases answer with
             Go's plain `http.NotFound`, but the router-level error envelope
             (see `app/router/errors.go`) wraps every bare `/api/v0` error —
-            that one included — into the same `application/problem+json`
+            these included — into the same `application/problem+json`
             Problem shape every other response on this surface uses, so this
             status is not documented via the shared NotFound response only
             because its Detail text differs ("404 page not found" rather than
@@ -666,15 +672,20 @@ paths:
         '200':
           description: >
             The image's bytes, exactly as stored on disk (no re-encoding).
-            Content-Type is derived from the file's extension: normally
-            image/jpeg (the only format this API's own writes produce), but
-            any pre-existing artist/artistthumb/folder file the editor did
-            not write itself may also be image/png, image/gif, image/bmp or
-            image/webp — the full set `artistimage`'s folder detection
-            recognises.
+            Content-Type is the format the bytes decode as, never the file
+            extension: normally image/jpeg (the only format this API's own
+            writes produce), but any pre-existing artist/artistthumb/folder
+            file the editor did not write itself may also be image/png,
+            image/gif, image/bmp or image/webp. Carries
+            `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
+            default-src 'none'; sandbox`.
           headers:
             Cache-Control:
               schema: { type: string, example: "no-cache" }
+            X-Content-Type-Options:
+              schema: { type: string, example: "nosniff" }
+            Content-Security-Policy:
+              schema: { type: string, example: "default-src 'none'; sandbox" }
           content:
             image/*: { schema: { type: string, format: binary } }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -683,7 +694,9 @@ paths:
         '404':
           description: >
             The scan folder is not configured, or the selected folder holds no
-            artist image. The latter case answers with Go's plain
+            artist image — none at all, one whose bytes do not decode as an
+            image, or one that is a symlink out of the scan folder. The latter
+            cases answer with Go's plain
             `http.NotFound`; like `getPictureImage`'s stale-link 404, the
             router-level error envelope (`app/router/errors.go`) still
             wraps it into the same `application/problem+json` Problem shape
