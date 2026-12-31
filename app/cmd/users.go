@@ -114,6 +114,7 @@ type nativeAuth struct {
 	sessions  *cookieauth.Manager
 	registry  *session.Service
 	tokens    *pat.Service
+	pats      *patdb.Store
 }
 
 // setupNativeAuth creates the identity, password and session services, seeds
@@ -157,12 +158,12 @@ func setupNativeAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (
 	if err != nil {
 		return nativeAuth{}, err
 	}
-	return nativeAuth{users: users, passwords: passwords, sessions: sessions, registry: registry, tokens: tokens}, nil
+	return nativeAuth{users: users, passwords: passwords, sessions: sessions, registry: registry, tokens: tokens, pats: patStore}, nil
 }
 
 // authDeps is everything the router needs to enforce the configured auth
 // method. Exactly one mode's fields are populated (or none, for method "none"):
-// Sessions, SessionRegistry and Passwords are native-only, HeaderAuth
+// Sessions, SessionRegistry, PATStore and Passwords are native-only, HeaderAuth
 // proxy-only, and Users/Tokens are the shared halves both authenticated modes
 // build.
 type authDeps struct {
@@ -173,9 +174,12 @@ type authDeps struct {
 	// revokes a user's sessions.
 	SessionRegistry *session.Service
 	Tokens          *pat.Service
-	HeaderAuth      *headerauth.HeaderHandler
-	LoginGuard      loginflow.Guard
-	Reauth          *throttle.Backoff
+	// PATStore is the store behind Tokens in native mode; a password change
+	// removes every PAT of the user through it.
+	PATStore   *patdb.Store
+	HeaderAuth *headerauth.HeaderHandler
+	LoginGuard loginflow.Guard
+	Reauth     *throttle.Backoff
 }
 
 // setupAuth builds the auth dependencies for whichever method is configured.
@@ -202,6 +206,7 @@ func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, trustedProxies []string
 		Sessions:        native.sessions,
 		SessionRegistry: native.registry,
 		Tokens:          tokens,
+		PATStore:        native.pats,
 		HeaderAuth:      headerAuth,
 	}
 	// Brute-force backoff applies to native only: proxy-header delegates

@@ -87,6 +87,70 @@ func TestAdminPasswordResetEndsTheUsersSessions(t *testing.T) {
 	}
 }
 
+// A password change, the user's own or an admin's reset, removes every PAT of
+// the user (D2/D5): the SPA token and the client app password a stolen cookie
+// could have minted stop working on /rest, and the user's token list is empty.
+func TestPasswordChangeRemovesEveryPAT(t *testing.T) {
+	tests := []struct {
+		name string
+		// change sets bob's password to "brand-new-pw" through the route
+		// under test.
+		change func(t *testing.T, h *MainAppHandler, bob func(*http.Request))
+	}{
+		{
+			name: "self change",
+			change: func(t *testing.T, h *MainAppHandler, bob func(*http.Request)) {
+				if w := doChangePassword(t, h, bob, "secret", "brand-new-pw"); w.Code != http.StatusNoContent {
+					t.Fatalf("change password = %d, want 204: %s", w.Code, w.Body.String())
+				}
+			},
+		},
+		{
+			name: "admin reset",
+			change: func(t *testing.T, h *MainAppHandler, _ func(*http.Request)) {
+				_, alice := doLogin(t, h, "alice", "secret")
+				bobUser, err := h.users.GetUserByLogin("bob")
+				if err != nil {
+					t.Fatal(err)
+				}
+				code := statusWith(t, h, alice, http.MethodPut, "/api/v0/users/"+bobUser.ID, `{"password":"brand-new-pw"}`)
+				if code != http.StatusOK {
+					t.Fatalf("admin password reset = %d, want 200", code)
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newNativeAuthRouter(t)
+			_, bob := doLogin(t, h, "bob", "secret")
+			spa := doMintDevice(t, h, bob, "bobs-browser", "Browser")
+			user, pw := mintUserToken(t, h, bob, "phone")
+			salt := "c19b2d"
+			salted := "u=" + user + "&t=" + saltedToken(pw, salt) + "&s=" + salt
+			if code := subsonicCode(t, h, "apiKey="+spa.Token); code != 0 {
+				t.Fatalf("SPA token before the change: code %d, want ok", code)
+			}
+			if code := subsonicCode(t, h, salted); code != 0 {
+				t.Fatalf("app password before the change: code %d, want ok", code)
+			}
+
+			tc.change(t, h, bob)
+
+			if code := subsonicCode(t, h, "apiKey="+spa.Token); code != 44 {
+				t.Errorf("SPA token after the change: code %d, want 44", code)
+			}
+			if code := subsonicCode(t, h, salted); code != 40 {
+				t.Errorf("app password after the change: code %d, want 40", code)
+			}
+			_, fresh := doLogin(t, h, "bob", "brand-new-pw")
+			if toks := listTokenDTOs(t, h, fresh); len(toks) != 0 {
+				t.Errorf("bob's tokens after the change: %+v, want none", toks)
+			}
+		})
+	}
+}
+
 // The registry writes a Secure cookie; over plain HTTP the login answer must
 // carry it without Secure, or a LAN browser drops it and login never sticks.
 func TestLoginCookieIsNotSecureOverPlainHTTP(t *testing.T) {

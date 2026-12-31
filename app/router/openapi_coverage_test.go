@@ -71,6 +71,7 @@ func newMaximalAPIV0Router(t *testing.T) *mux.Router {
 		passwords:  stores.passwords,
 		sessions:   newTestSessions(t, stores.registry),
 		tokens:     stores.tokens,
+		patStore:   stores.pats,
 		store:      store.New(db),
 		taskRunner: runner,
 		tagReader:  noopTagReader{},

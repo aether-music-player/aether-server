@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -57,8 +58,61 @@ var tokenShapedLogin = regexp.MustCompile(`^[0-9a-z]{10}$`)
 
 type Handler struct {
 	Users *user.Service
+	// Tokens removes a user's PATs when an admin sets their password.
+	Tokens TokenPurger
 	// Problems writes this handler's application/problem+json error responses.
 	Problems *problemjson.Writer
+	// Logger records a password change whose cleanup failed. Nil discards.
+	Logger *slog.Logger
+}
+
+func (h *Handler) logger() *slog.Logger {
+	if h.Logger != nil {
+		return h.Logger
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
+// TokenPurger removes every PAT of a user (patdb.Store satisfies it).
+type TokenPurger interface {
+	PurgeUser(userID string) error
+}
+
+// ErrTokenPurgeFailed reports that a password was written but the user's PATs
+// could not be removed.
+var ErrTokenPurgeFailed = errors.New("password changed, but the user's tokens could not be removed")
+
+// PasswordCleanupFailedDetail is the problem detail of the 500 a password
+// change answers when the password was written but ending the user's sessions
+// or removing their tokens failed.
+const PasswordCleanupFailedDetail = "password changed, but other sessions or tokens could not be removed"
+
+// SetPassword stores hash as the user's new password, as a credential change:
+// SetPasswordHash, which ends every session of the user through
+// OnCredentialChange, then PurgeUser on tokens, even when ending the sessions
+// failed. Every password change site calls it (self change, admin PUT, CLI
+// reset); the purge is not an OnCredentialChange revoker because that also
+// fires on a disable, which must keep the PATs.
+//
+// A nil error means everything is done. An error for which PasswordWritten
+// reports true means the password WAS written but the cleanup failed; it wraps
+// user.ErrSessionRevocationFailed, ErrTokenPurgeFailed, or both. Any other
+// error means nothing was written.
+func SetPassword(users *user.Service, tokens TokenPurger, userID, hash string) error {
+	err := users.SetPasswordHash(userID, hash)
+	if err != nil && !errors.Is(err, user.ErrSessionRevocationFailed) {
+		return err
+	}
+	if perr := tokens.PurgeUser(userID); perr != nil {
+		err = errors.Join(err, fmt.Errorf("%w: %w", ErrTokenPurgeFailed, perr))
+	}
+	return err
+}
+
+// PasswordWritten reports whether a SetPassword error still means the
+// password was written, and only its cleanup failed.
+func PasswordWritten(err error) bool {
+	return errors.Is(err, user.ErrSessionRevocationFailed) || errors.Is(err, ErrTokenPurgeFailed)
 }
 
 // userDTO exposes both halves of the upstream identity split: id is the
@@ -387,7 +441,13 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 			h.Problems.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
-		if err := h.Users.SetPasswordHash(id, string(hash)); err != nil {
+		if err := SetPassword(h.Users, h.Tokens, id, string(hash)); err != nil {
+			if PasswordWritten(err) {
+				// Stop before the rest of the body, as on any mid-update failure.
+				h.logger().Error("users: password changed, but its cleanup failed", "user", id, "error", err)
+				h.Problems.Write(w, r, http.StatusInternalServerError, "internal", PasswordCleanupFailedDetail)
+				return
+			}
 			status, code := mapStoreError(err)
 			h.Problems.Write(w, r, status, code, err.Error())
 			return

@@ -12,6 +12,7 @@ import (
 	"github.com/aether-music-player/aether-server/app/router/handlers/users"
 	"github.com/glebarez/sqlite"
 	"github.com/go-bumbu/http/problemjson"
+	"github.com/go-bumbu/userauth"
 	"github.com/go-bumbu/userauth/service/user"
 	userstoredb "github.com/go-bumbu/userauth/service/user/store/db"
 	"github.com/gorilla/mux"
@@ -21,6 +22,22 @@ import (
 
 func newTestHandler(t *testing.T) (*user.Service, *mux.Router) {
 	t.Helper()
+	return newTestHandlerWith(t, user.Opts{}, &fakePurger{})
+}
+
+// newTestHandlerWith builds the handler over a fresh user service with opts
+// (DefaultEnabled is forced on) and tokens as its PAT purger.
+func newTestHandlerWith(t *testing.T, opts user.Opts, tokens users.TokenPurger) (*user.Service, *mux.Router) {
+	t.Helper()
+	svc := newUserService(t, opts)
+	h := &users.Handler{Users: svc, Tokens: tokens, Problems: problems.New(false)}
+	r := mux.NewRouter()
+	h.Routes(r)
+	return svc, r
+}
+
+func newUserService(t *testing.T, opts user.Opts) *user.Service {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -29,15 +46,30 @@ func newTestHandler(t *testing.T) (*user.Service, *mux.Router) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := user.NewService(store, user.Opts{DefaultEnabled: true})
+	opts.DefaultEnabled = true
+	svc, err := user.NewService(store, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &users.Handler{Users: svc, Problems: problems.New(false)}
-	r := mux.NewRouter()
-	h.Routes(r)
-	return svc, r
+	return svc
 }
+
+// fakePurger records the users whose PATs were purged and fails with err
+// when it is set.
+type fakePurger struct {
+	calls []string
+	err   error
+}
+
+func (f *fakePurger) PurgeUser(userID string) error {
+	f.calls = append(f.calls, userID)
+	return f.err
+}
+
+// failingRevoker is a session registry that can never end a session.
+type failingRevoker struct{}
+
+func (failingRevoker) RevokeAll(string) (int, error) { return 0, errors.New("registry down") }
 
 // mustCreate creates a user directly in the store and returns its stable UUID,
 // which is what the update/delete routes are addressed by.
@@ -398,6 +430,167 @@ func TestUpdateUser(t *testing.T) {
 			t.Fatalf("expected 404, got %d", w.Code)
 		}
 	})
+}
+
+// TestUpdatePasswordPurgesTokens pins D5/D7 on the admin reset: a password in
+// the body removes every PAT of the user, even when ending the sessions
+// failed, and a cleanup failure answers 500 after the password was written,
+// without applying the rest of the body.
+func TestUpdatePasswordPurgesTokens(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		opts       user.Opts
+		purgeErr   error
+		wantStatus int
+		wantPurged bool
+		wantHashed bool // the stored password is now new-password
+	}{
+		{
+			name:       "a password change purges the tokens",
+			body:       `{"password":"new-password"}`,
+			wantStatus: http.StatusOK,
+			wantPurged: true,
+			wantHashed: true,
+		},
+		{
+			name:       "a failed purge answers 500 after the change",
+			body:       `{"password":"new-password","enabled":false,"role":"admin"}`,
+			purgeErr:   errors.New("db down"),
+			wantStatus: http.StatusInternalServerError,
+			wantPurged: true,
+			wantHashed: true,
+		},
+		{
+			name:       "a failed session revocation still purges, then answers 500",
+			body:       `{"password":"new-password","enabled":false,"role":"admin"}`,
+			opts:       user.Opts{OnCredentialChange: []user.SessionRevoker{failingRevoker{}}},
+			wantStatus: http.StatusInternalServerError,
+			wantPurged: true,
+			wantHashed: true,
+		},
+		{
+			name:       "an update without a password purges nothing",
+			body:       `{"enabled":false}`,
+			wantStatus: http.StatusOK,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			purger := &fakePurger{err: tc.purgeErr}
+			store, r := newTestHandlerWith(t, tc.opts, purger)
+			id := mustCreate(t, store, "alice", "old-password")
+
+			w := doJSON(t, r, http.MethodPut, "/users/"+id, tc.body)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d, body=%s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if tc.wantPurged && (len(purger.calls) != 1 || purger.calls[0] != id) {
+				t.Errorf("purged %v, want exactly [%s]", purger.calls, id)
+			}
+			if !tc.wantPurged && len(purger.calls) != 0 {
+				t.Errorf("purged %v, want nothing", purger.calls)
+			}
+			usr, err := store.GetUser(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hashed := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")) == nil
+			if hashed != tc.wantHashed {
+				t.Errorf("new password stored = %v, want %v", hashed, tc.wantHashed)
+			}
+			if tc.wantStatus == http.StatusInternalServerError {
+				if !strings.Contains(w.Body.String(), "password changed") {
+					t.Errorf("body = %s, want it to say the password changed", w.Body.String())
+				}
+				// The rest of the body is not applied after the failure.
+				if !usr.Enabled {
+					t.Error("enabled was applied after the cleanup failure")
+				}
+				if role := mustRole(t, store, id); role != users.RoleUser {
+					t.Errorf("role = %q, want it untouched after the cleanup failure", role)
+				}
+			}
+		})
+	}
+}
+
+// TestSetPassword covers the outcomes of the shared password write: done,
+// written with a failed cleanup (sessions, tokens, or both), and not written.
+func TestSetPassword(t *testing.T) {
+	purgeErr := errors.New("db down")
+	tests := []struct {
+		name        string
+		opts        user.Opts
+		purgeErr    error
+		unknownUser bool
+		wantErrs    []error // errors.Is targets; none means a nil error
+		wantWritten bool
+		wantPurged  bool
+	}{
+		{name: "done", wantWritten: true, wantPurged: true},
+		{
+			name:        "sessions not ended",
+			opts:        user.Opts{OnCredentialChange: []user.SessionRevoker{failingRevoker{}}},
+			wantErrs:    []error{user.ErrSessionRevocationFailed},
+			wantWritten: true,
+			wantPurged:  true,
+		},
+		{
+			name:        "tokens not removed",
+			purgeErr:    purgeErr,
+			wantErrs:    []error{users.ErrTokenPurgeFailed, purgeErr},
+			wantWritten: true,
+			wantPurged:  true,
+		},
+		{
+			name:        "neither",
+			opts:        user.Opts{OnCredentialChange: []user.SessionRevoker{failingRevoker{}}},
+			purgeErr:    purgeErr,
+			wantErrs:    []error{user.ErrSessionRevocationFailed, users.ErrTokenPurgeFailed, purgeErr},
+			wantWritten: true,
+			wantPurged:  true,
+		},
+		{name: "nothing written", unknownUser: true, wantErrs: []error{userauth.ErrUserNotFound}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newUserService(t, tc.opts)
+			id := mustCreate(t, store, "alice", "old-password")
+			target := id
+			if tc.unknownUser {
+				target = "no-such-id"
+			}
+			hash, err := bcrypt.GenerateFromPassword([]byte("new-password"), bcrypt.MinCost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			purger := &fakePurger{err: tc.purgeErr}
+
+			err = users.SetPassword(store, purger, target, string(hash))
+			if len(tc.wantErrs) == 0 && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			for _, want := range tc.wantErrs {
+				if !errors.Is(err, want) {
+					t.Errorf("err = %v, want it to wrap %v", err, want)
+				}
+			}
+			if err != nil && users.PasswordWritten(err) != tc.wantWritten {
+				t.Errorf("PasswordWritten = %v, want %v", !tc.wantWritten, tc.wantWritten)
+			}
+			if got := len(purger.calls) == 1 && purger.calls[0] == target; got != tc.wantPurged {
+				t.Errorf("purged %v, want purged = %v", purger.calls, tc.wantPurged)
+			}
+			usr, err := store.GetUser(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")) == nil; got != tc.wantWritten {
+				t.Errorf("new password stored = %v, want %v", got, tc.wantWritten)
+			}
+		})
+	}
 }
 
 func TestUpdateUserRole(t *testing.T) {

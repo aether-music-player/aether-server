@@ -34,6 +34,8 @@ type Handler struct {
 	Passwords *password.Service
 	Sessions  *cookieauth.Manager
 	Tokens    *pat.Service
+	// PATs removes every PAT of the user when they change their password.
+	PATs usersHandler.TokenPurger
 	// Guard throttles the login flow per login identifier (brute-force
 	// backoff). Nil leaves login unguarded.
 	Guard loginflow.Guard
@@ -162,19 +164,35 @@ func (h *Handler) changePasswordHandler(sessions cookieauth.UserLogout) http.Han
 			h.Problems.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
-		if err := h.Users.SetPasswordHash(data.UserId, string(hash)); err != nil {
-			h.Problems.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
-			return
+		if h.storeNewPassword(w, r, sessions, data.UserId, string(hash)) {
+			w.WriteHeader(http.StatusNoContent)
 		}
-
-		// Clear the caller's session cookie so the 204 itself means "signed
-		// out" — the user re-logs in with the new password.
-		if err := sessions.LogoutUser(r, w); err != nil {
-			h.logger().Warn("auth: could not clear the session cookie after a password change",
-				"user", data.UserId, "error", err)
-		}
-		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// storeNewPassword writes hash as the caller's new password through
+// usersHandler.SetPassword, which ends every session of the user and removes
+// their PATs, then clears the caller's session cookie, so the 204 itself means
+// "signed out" and the user signs back in with the new password. The cookie is
+// cleared too when the password was written but its cleanup failed, which
+// answers 500. It reports whether the caller may answer 204; otherwise the
+// response is written.
+func (h *Handler) storeNewPassword(w http.ResponseWriter, r *http.Request, sessions cookieauth.UserLogout, userID, hash string) bool {
+	err := usersHandler.SetPassword(h.Users, h.PATs, userID, hash)
+	if err != nil && !usersHandler.PasswordWritten(err) {
+		h.Problems.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
+		return false
+	}
+	if lerr := sessions.LogoutUser(r, w); lerr != nil {
+		h.logger().Warn("auth: could not clear the session cookie after a password change",
+			"user", userID, "error", lerr)
+	}
+	if err != nil {
+		h.logger().Error("auth: password changed, but its cleanup failed", "user", userID, "error", err)
+		h.Problems.Write(w, r, http.StatusInternalServerError, "internal", usersHandler.PasswordCleanupFailedDetail)
+		return false
+	}
+	return true
 }
 
 // verifyCurrent re-verifies secret against usr, throttled per user. It returns

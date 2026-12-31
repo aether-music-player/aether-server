@@ -173,11 +173,11 @@ func (h *MainAppHandler) attachApiV0(r *mux.Router) {
 
 	// Native auth only: login/logout and the users CRUD.
 	if h.users != nil && h.sessions != nil {
-		ah := &authHandler.Handler{Users: h.users, Passwords: h.passwords, Sessions: h.sessions, Tokens: h.tokens, Guard: h.loginGuard, Reauth: h.reauth, Logger: h.logger, Problems: h.problems}
+		ah := &authHandler.Handler{Users: h.users, Passwords: h.passwords, Sessions: h.sessions, Tokens: h.tokens, PATs: h.patStore, Guard: h.loginGuard, Reauth: h.reauth, Logger: h.logger, Problems: h.problems}
 		ah.Routes(r)
 	}
 	if userManagement {
-		uh := &usersHandler.Handler{Users: h.users, Problems: h.problems}
+		uh := &usersHandler.Handler{Users: h.users, Tokens: h.patStore, Problems: h.problems, Logger: h.logger}
 		uh.Routes(r)
 	}
 	if h.tokens != nil {

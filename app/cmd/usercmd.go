@@ -146,8 +146,8 @@ func userResetPasswordCmd() *cobra.Command {
 	return cmd
 }
 
-// resetUserPassword replaces the password hash of an existing user and ends
-// every session of that user. The user must already exist.
+// resetUserPassword replaces the password hash of an existing user, ends every
+// session of that user and removes all their PATs. The user must already exist.
 func resetUserPassword(cfg AppCfg, login, pw string) error {
 	hash, err := hashNewPassword(pw)
 	if err != nil {
@@ -165,9 +165,10 @@ func resetUserPassword(cfg AppCfg, login, pw string) error {
 		}
 		return err
 	}
-	if err := stores.users.SetPasswordHash(usr.ID, hash); err != nil {
-		if errors.Is(err, user.ErrSessionRevocationFailed) {
-			// The hash was written; only ending the sessions failed.
+	if err := usersHandler.SetPassword(stores.users, stores.pats, usr.ID, hash); err != nil {
+		if usersHandler.PasswordWritten(err) {
+			// The hash was written; only ending the sessions or removing the
+			// tokens failed.
 			return fmt.Errorf("password updated for %q, but %w", login, err)
 		}
 		return err

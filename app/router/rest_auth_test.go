@@ -288,11 +288,12 @@ func TestRestNilUsersDoesNotPanicOn41Disambiguation(t *testing.T) {
 	}
 	// Users is intentionally omitted from the Cfg below (h.users stays nil), so
 	// the identity service the helper builds is discarded here.
-	tokens := newTestAuthStores(t, db, cipher).tokens
+	stores := newTestAuthStores(t, db, cipher)
 	// Omit Users from the config: h.users will be nil.
 	h, err := New(Cfg{
 		AuthMethod: "native",
-		Tokens:     tokens,
+		Tokens:     stores.tokens,
+		PATStore:   stores.pats,
 		Store:      store.New(db),
 		DataDir:    t.TempDir(),
 	})

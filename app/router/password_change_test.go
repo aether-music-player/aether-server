@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	authHandler "github.com/aether-music-player/aether-server/app/router/handlers/auth"
 	"github.com/go-bumbu/userauth/service/throttle"
 	throttlemem "github.com/go-bumbu/userauth/service/throttle/store/memory"
 	"gorm.io/gorm"
@@ -83,6 +84,37 @@ func TestChangePasswordUpdatesCredential(t *testing.T) {
 	}
 	if wl, _ := doLogin(t, h, "bob", "brand-new-pw"); wl.Code != http.StatusOK {
 		t.Errorf("login with new password = %d, want 200: %s", wl.Code, wl.Body.String())
+	}
+}
+
+// When the password is written but its cleanup fails (here the PAT purge),
+// the change answers 500 saying the password did change (D7), and still
+// clears the caller's session cookie: the new password is the one that works.
+func TestChangePasswordReportsAFailedCleanup(t *testing.T) {
+	h, db := newNativeAuthRouter(t)
+	_, attach := doLogin(t, h, "bob", "secret")
+	if err := db.Migrator().DropTable("user_pats"); err != nil {
+		t.Fatal(err)
+	}
+
+	w := doChangePassword(t, h, attach, "secret", "brand-new-pw")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("change password = %d, want 500: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "password changed") {
+		t.Errorf("body = %s, want it to say the password changed", w.Body.String())
+	}
+	cleared := false
+	for _, c := range w.Result().Cookies() {
+		if c.Name == authHandler.SessionCookieName && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Errorf("the 500 did not clear the session cookie: %v", w.Result().Cookies())
+	}
+	if wl, _ := doLogin(t, h, "bob", "brand-new-pw"); wl.Code != http.StatusOK {
+		t.Errorf("login with the new password = %d, want 200", wl.Code)
 	}
 }
 

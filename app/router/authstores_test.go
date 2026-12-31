@@ -23,6 +23,8 @@ type testAuthStores struct {
 	users     *user.Service
 	passwords *password.Service
 	tokens    *pat.Service
+	// pats is the store behind tokens; router.Cfg.PATStore takes it.
+	pats *patdb.Store
 	// registry is the server-side session store; newTestSessions turns it
 	// into the cookie manager the router takes.
 	registry *session.Service
@@ -72,7 +74,7 @@ func newTestAuthStores(t *testing.T, db *gorm.DB, cipher pat.SecretCipher) testA
 	if err != nil {
 		t.Fatal(err)
 	}
-	return testAuthStores{users: users, passwords: passwords, tokens: tokens, registry: registry}
+	return testAuthStores{users: users, passwords: passwords, tokens: tokens, pats: patStore, registry: registry}
 }
 
 // newTestSessions builds the registry-flavour cookie manager production runs,

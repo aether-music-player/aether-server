@@ -243,6 +243,7 @@ func runServer(configFile string) error {
 		Reauth:         auth.Reauth,
 		Sessions:       auth.Sessions,
 		Tokens:         auth.Tokens,
+		PATStore:       auth.PATStore,
 		HeaderAuth:     auth.HeaderAuth,
 		AdminGroup:     cfg.Auth.ProxyHeader.AdminGroup,
 		Production:     cfg.Env.Production,

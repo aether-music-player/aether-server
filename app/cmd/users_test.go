@@ -7,9 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	usersHandler "github.com/aether-music-player/aether-server/app/router/handlers/users"
 	"github.com/glebarez/sqlite"
+	"github.com/go-bumbu/userauth/service/pat"
+	patdb "github.com/go-bumbu/userauth/service/pat/store/db"
 	"github.com/go-bumbu/userauth/service/user"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -252,6 +255,9 @@ func TestSetupAuthLoginThrottle(t *testing.T) {
 		if deps.SessionRegistry == nil {
 			t.Fatal("native mode must run the server-side session registry")
 		}
+		if deps.PATStore == nil {
+			t.Fatal("native mode must hand the router the PAT store a password change purges")
+		}
 	})
 
 	t.Run("guard keys on the client behind Server.TrustedProxies", func(t *testing.T) {
@@ -352,6 +358,35 @@ func TestResetUserPassword(t *testing.T) {
 			t.Errorf("expected a database-not-found error, got %v", err)
 		}
 	})
+}
+
+// A CLI reset removes every PAT of the user, as the server's password changes do.
+func TestResetUserPasswordRemovesPATs(t *testing.T) {
+	dataDir := t.TempDir()
+	users, db := usersAt(t, dataDir)
+	createUser(t, users, "alice", "old-pw")
+	usr, err := users.GetUserByLogin("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pats, err := patdb.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pats.Insert(pat.TokenRecord{TokenID: "tok0000001", UserID: usr.ID, Name: "phone", SecretHash: "x", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := resetUserPassword(AppCfg{DataDir: dataDir}, "alice", "new-password"); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := pats.ListByUser(usr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 0 {
+		t.Errorf("PATs after a CLI reset: %d, want none", len(recs))
+	}
 }
 
 // usersAt opens a fresh identity store on a DB in dataDir, created by openDB

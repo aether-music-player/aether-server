@@ -36,6 +36,7 @@ import (
 	loginflow "github.com/go-bumbu/userauth/flow/login"
 	"github.com/go-bumbu/userauth/service/password"
 	"github.com/go-bumbu/userauth/service/pat"
+	patdb "github.com/go-bumbu/userauth/service/pat/store/db"
 	"github.com/go-bumbu/userauth/service/throttle"
 	"github.com/go-bumbu/userauth/service/user"
 	"github.com/gorilla/mux"
@@ -98,6 +99,10 @@ type Cfg struct {
 	// "native" or "proxy-header". When set, the session-scoped token endpoints
 	// are mounted on /api/v0 and /rest authenticates via OpenSubsonic apiKey.
 	Tokens *pat.Service
+	// PATStore is the store behind Tokens; required when AuthMethod is
+	// "native". A password change (self or admin) removes every PAT of the
+	// user through it.
+	PATStore *patdb.Store
 	// HeaderAuth validates proxy-injected identity headers; nil unless
 	// AuthMethod is "proxy-header". When set, every /api/v0 route except the
 	// public bootstrap set requires a trusted header identity.
@@ -138,6 +143,7 @@ type MainAppHandler struct {
 	reauth         *throttle.Backoff
 	sessions       *cookieauth.Manager
 	tokens         *pat.Service
+	patStore       *patdb.Store
 	headerAuth     *headerauth.HeaderHandler
 	adminGroup     string
 	problems       *problemjson.Writer
@@ -294,6 +300,7 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 		reauth:         cfg.Reauth,
 		sessions:       cfg.Sessions,
 		tokens:         cfg.Tokens,
+		patStore:       cfg.PATStore,
 		headerAuth:     cfg.HeaderAuth,
 		adminGroup:     cfg.AdminGroup,
 		problems:       problems.New(cfg.Production),
@@ -304,6 +311,9 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	}
 	if app.authMethod == "native" && app.tokens == nil {
 		return nil, fmt.Errorf("auth method native requires Tokens")
+	}
+	if app.authMethod == "native" && app.patStore == nil {
+		return nil, fmt.Errorf("auth method native requires PATStore")
 	}
 	if app.authMethod == "proxy-header" &&
 		(app.headerAuth == nil || app.tokens == nil || app.users == nil || app.adminGroup == "") {
