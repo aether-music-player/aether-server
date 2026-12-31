@@ -1696,7 +1696,6 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '502': { $ref: '#/components/responses/ImageFetchFailed' }
-        '504': { $ref: '#/components/responses/GatewayTimeout' }
 
   /musicbrainz/search:
     get:
