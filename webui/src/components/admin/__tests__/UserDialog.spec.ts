@@ -45,6 +45,14 @@ describe('UserDialog create mode', () => {
         expect(input).toEqual({ login: 'bob', password: 'secret', enabled: true, role: 'user' })
     })
 
+    it('hints the minimum password length under the password field', async () => {
+        const w = mountDialog(null)
+        await flushPromises()
+        const hint = w.find('#user-password-hint')
+        expect(hint.exists()).toBe(true)
+        expect(hint.text()).toContain('8 characters')
+    })
+
     it('emits create with role admin when Admin is selected', async () => {
         const w = mountDialog(null)
         await flushPromises()

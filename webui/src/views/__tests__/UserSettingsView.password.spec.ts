@@ -92,6 +92,16 @@ describe('UserSettingsView change password', () => {
         expect(w.find('#panel-account .change-password-form').exists()).toBe(true)
     })
 
+    it('hints the minimum length under the new password field', () => {
+        currentUser.value = { login: 'bob', role: 'user' }
+        authRequired.value = true
+        const w = mountView()
+        const hint = w.find('#new-password-hint')
+        expect(hint.exists()).toBe(true)
+        expect(hint.text()).toContain('8 characters')
+        expect(w.find('#new-password').attributes('aria-describedby')).toBe('new-password-hint')
+    })
+
     it('switches to the Account panel when its tab is clicked', async () => {
         currentUser.value = { login: 'bob', role: 'user' }
         authRequired.value = true

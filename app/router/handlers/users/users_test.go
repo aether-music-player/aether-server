@@ -2,6 +2,7 @@ package users_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,7 +142,7 @@ func TestListUsers(t *testing.T) {
 func TestCreateUser(t *testing.T) {
 	t.Run("creates an enabled user by default and returns its id", func(t *testing.T) {
 		store, r := newTestHandler(t)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"secret"}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"secret-pw"}`)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d, body=%s", w.Code, w.Body.String())
 		}
@@ -157,7 +158,7 @@ func TestCreateUser(t *testing.T) {
 		if !usr.Enabled {
 			t.Error("user should be enabled by default")
 		}
-		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("secret")); err != nil {
+		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("secret-pw")); err != nil {
 			t.Errorf("stored hash does not verify the password: %v", err)
 		}
 		if dto["role"] != "user" {
@@ -170,7 +171,7 @@ func TestCreateUser(t *testing.T) {
 
 	t.Run("respects enabled=false", func(t *testing.T) {
 		store, r := newTestHandler(t)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"secret","enabled":false}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"secret-pw","enabled":false}`)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d", w.Code)
 		}
@@ -186,16 +187,18 @@ func TestCreateUser(t *testing.T) {
 	t.Run("rejects missing fields", func(t *testing.T) {
 		_, r := newTestHandler(t)
 		// A missing/empty required field or an undecodable body stays 400;
-		// a password that is present but over bcrypt's 72-byte input cap is
-		// well-formed-but-invalid input, so it answers 422 instead.
+		// a password that is present but shorter than the minimum or over
+		// bcrypt's 72-byte input cap is well-formed-but-invalid input, so it
+		// answers 422 instead.
 		for name, tc := range map[string]struct {
 			body string
 			want int
 		}{
-			"empty login":       {`{"login":"  ","password":"pw"}`, http.StatusBadRequest},
-			"empty password":    {`{"login":"x","password":""}`, http.StatusBadRequest},
-			"invalid json":      {`{`, http.StatusBadRequest},
-			"too long password": {`{"login":"x","password":"` + strings.Repeat("a", 73) + `"}`, http.StatusUnprocessableEntity},
+			"empty login":        {`{"login":"  ","password":"longenough1"}`, http.StatusBadRequest},
+			"empty password":     {`{"login":"x","password":""}`, http.StatusBadRequest},
+			"invalid json":       {`{`, http.StatusBadRequest},
+			"too short password": {`{"login":"x","password":"1234567"}`, http.StatusUnprocessableEntity},
+			"too long password":  {`{"login":"x","password":"` + strings.Repeat("a", 73) + `"}`, http.StatusUnprocessableEntity},
 		} {
 			w := doJSON(t, r, http.MethodPost, "/users", tc.body)
 			if w.Code != tc.want {
@@ -206,13 +209,45 @@ func TestCreateUser(t *testing.T) {
 
 	t.Run("duplicate login conflicts", func(t *testing.T) {
 		_, r := newTestHandler(t)
-		doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"pw"}`)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"pw"}`)
+		doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"longenough1"}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"longenough1"}`)
 		if w.Code != http.StatusConflict {
 			t.Fatalf("expected 409, got %d, body=%s", w.Code, w.Body.String())
 		}
 	})
 }
+
+// ValidPassword counts the minimum in runes (what the user sees) and the
+// maximum in bytes (bcrypt's input limit).
+func TestValidPassword(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pw      string
+		wantErr error // nil means accepted; errAny means any non-nil error
+	}{
+		"empty":                        {"", errAny},
+		"seven characters":             {"1234567", users.ErrPasswordTooShort},
+		"eight characters":             {"12345678", nil},
+		"seven multi-byte runes":       {"ñññññññ", users.ErrPasswordTooShort}, // 14 bytes, 7 runes
+		"eight multi-byte runes":       {"ññññññññ", nil},
+		"72 bytes":                     {strings.Repeat("a", 72), nil},
+		"73 bytes":                     {strings.Repeat("a", 73), users.ErrPasswordTooLong},
+		"37 two-byte runes (74 bytes)": {strings.Repeat("ñ", 37), users.ErrPasswordTooLong},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := users.ValidPassword(tc.pw)
+			switch {
+			case tc.wantErr == nil && err != nil:
+				t.Fatalf("ValidPassword(%q) = %v, want nil", tc.pw, err)
+			case tc.wantErr == errAny && err == nil:
+				t.Fatalf("ValidPassword(%q) = nil, want an error", tc.pw)
+			case tc.wantErr != nil && tc.wantErr != errAny && !errors.Is(err, tc.wantErr):
+				t.Fatalf("ValidPassword(%q) = %v, want %v", tc.pw, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+var errAny = errors.New("any error")
 
 // A token-shaped login is well-formed input that conflicts with a naming
 // rule (the /rest token-auth namespace), so it is rejected as 422, not 400.
@@ -236,7 +271,7 @@ func TestCreateRejectsTokenShapedLogin(t *testing.T) {
 func TestCreateUserRole(t *testing.T) {
 	t.Run("creates an admin via role", func(t *testing.T) {
 		store, r := newTestHandler(t)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"root","password":"secret","role":"admin"}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"root","password":"secret-pw","role":"admin"}`)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d, body=%s", w.Code, w.Body.String())
 		}
@@ -257,7 +292,7 @@ func TestCreateUserRole(t *testing.T) {
 
 	t.Run("rejects an unknown role", func(t *testing.T) {
 		_, r := newTestHandler(t)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"x","password":"pw","role":"superuser"}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"x","password":"longenough1","role":"superuser"}`)
 		if w.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("expected 422, got %d, body=%s", w.Code, w.Body.String())
 		}
@@ -278,7 +313,7 @@ func TestUpdateUser(t *testing.T) {
 	t.Run("changes password", func(t *testing.T) {
 		store, r := newTestHandler(t)
 		id := mustCreate(t, store, "alice", "old")
-		w := doJSON(t, r, http.MethodPut, "/users/"+id, `{"password":"new-pw"}`)
+		w := doJSON(t, r, http.MethodPut, "/users/"+id, `{"password":"new-password"}`)
 		if w.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d, body=%s", w.Code, w.Body.String())
 		}
@@ -286,7 +321,7 @@ func TestUpdateUser(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-pw")); err != nil {
+		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")); err != nil {
 			t.Errorf("new password does not verify: %v", err)
 		}
 	})

@@ -7,9 +7,11 @@ package users
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aether-music-player/aether-server/internal/store"
 	"github.com/go-bumbu/http/problemjson"
@@ -28,6 +30,11 @@ const BcryptDifficulty = 12
 // passwords sharing the first 72 bytes verify as equal, so longer inputs are
 // rejected instead of silently truncated.
 const maxPasswordLen = 72
+
+// MinPasswordLen is the shortest password aether accepts, counted in runes
+// (what the user sees, as userauth's password.Opts.MinLength does), not bytes.
+// 8 is the NIST minimum.
+const MinPasswordLen = 8
 
 // AdminGroup is the group membership that makes a user an admin. Group names
 // are opaque to the userauth library — this constant is aether's only policy
@@ -232,13 +239,21 @@ func validRole(role string) error {
 // endpoint (handlers/auth) maps it to the same 422 this handler does.
 var ErrPasswordTooLong = errors.New("password must be at most 72 characters")
 
+// ErrPasswordTooShort flags a password that is present but shorter than
+// MinPasswordLen characters — well-formed but invalid, like ErrPasswordTooLong.
+var ErrPasswordTooShort = fmt.Errorf("password must be at least %d characters", MinPasswordLen)
+
 // ValidPassword is the single rule every aether password write applies: it
-// must be present and within bcrypt's 72-byte input limit. Exported so the
-// change-own-password endpoint (handlers/auth) validates identically to the
-// admin CRUD, rather than growing a second, divergent rule.
+// must be present, at least MinPasswordLen runes and within bcrypt's 72-byte
+// input limit. Exported so the change-own-password endpoint (handlers/auth)
+// and the CLI validate identically to the admin CRUD, rather than growing a
+// second, divergent rule.
 func ValidPassword(pw string) error {
 	if pw == "" {
 		return errors.New("password is required")
+	}
+	if utf8.RuneCountInString(pw) < MinPasswordLen {
+		return ErrPasswordTooShort
 	}
 	if len(pw) > maxPasswordLen {
 		return ErrPasswordTooLong
@@ -246,11 +261,18 @@ func ValidPassword(pw string) error {
 	return nil
 }
 
+// IsPasswordRuleErr reports whether err is a ValidPassword failure for a
+// present but invalid password (too short or too long), which answers 422,
+// as opposed to a missing one (400).
+func IsPasswordRuleErr(err error) bool {
+	return errors.Is(err, ErrPasswordTooShort) || errors.Is(err, ErrPasswordTooLong)
+}
+
 // writePasswordErr answers a ValidPassword failure with the right status: an
-// empty password is a missing required field (400); an over-length one is
-// well-formed but invalid (422).
+// empty password is a missing required field (400); a too-short or
+// over-length one is well-formed but invalid (422).
 func writePasswordErr(w http.ResponseWriter, r *http.Request, err error, pw *problemjson.Writer) {
-	if errors.Is(err, ErrPasswordTooLong) {
+	if IsPasswordRuleErr(err) {
 		pw.WriteValidation(w, r, err.Error(), problemjson.FieldError{Pointer: "/password", Detail: err.Error()})
 		return
 	}

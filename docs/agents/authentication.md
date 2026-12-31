@@ -287,6 +287,18 @@ Implementation notes (`app/router/handlers/auth`, `app/cmd/session.go`):
   `pat.Verify` enforces the same flag on `/rest`, so a disabled user is closed
   out on every surface. Matches `headerGuard` in proxy mode.
 
+### Password rule
+
+`usersHandler.ValidPassword` (`app/router/handlers/users/users.go`) is the one
+rule every aether password write applies: at least `MinPasswordLen` (8)
+characters, counted in runes as userauth's `password.Opts.MinLength` does, and
+at most 72 bytes (bcrypt silently truncates longer input). The users CRUD and
+change-own-password answer a too-short or too-long password with 422; the CLI
+(`user hash`, `user create`, `user reset-password`, through `hashNewPassword`
+in `app/cmd/usercmd.go`) and a plaintext `Auth.AdminBootstrap.Pw` refuse it
+too. A bcrypt-hash `Pw` cannot be checked and is stored as given. Existing
+passwords are not re-checked: the rule applies when one is set.
+
 ### Users CRUD guards (native only)
 
 Two refusals in `app/router/handlers/users/users.go` exist because of how
@@ -332,7 +344,7 @@ until they expire on their own. A wrong current password is **403, not 401** —
 valid, only the re-auth check failed, and the SPA treats any `/api/v0` 401 as
 an expired session and signs the user out (`webui/src/lib/api/client.ts`); 401
 stays reserved for the guard's genuine no-session case. A throttled attempt is
-429 (`Retry-After`), an over-length new one 422. Wired only in native mode (the auth handler is not
+429 (`Retry-After`), a too-short or over-length new one 422. Wired only in native mode (the auth handler is not
 mounted under proxy-header, where the IdP owns credentials), and the
 UserSettingsView → Account tab (its own section, shown only in native mode when
 signed in) hosts the form, gated on `authRequired && currentUser` to

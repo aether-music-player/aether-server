@@ -42,6 +42,12 @@ export interface User {
     role: UserRole
 }
 
+/**
+ * The shortest password the server accepts (its ValidPassword rule, counted in
+ * characters). Shown as a hint; the server enforces it with a 422.
+ */
+export const MIN_PASSWORD_LENGTH = 8
+
 export interface CreateUserInput {
     login: string
     password: string

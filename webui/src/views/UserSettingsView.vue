@@ -16,6 +16,7 @@ import { useTokens, useCreateToken, useRevokeToken } from '@/composables/useToke
 import { changePassword as apiChangePassword } from '@/lib/api/Auth'
 import { apiErrorMessage } from '@/lib/apiError'
 import { spaTokenId } from '@/lib/subsonicSession'
+import { MIN_PASSWORD_LENGTH } from '@/types/users'
 import type { ApiToken, ApiTokenType, CreateTokenResponse } from '@/types/tokens'
 
 const { mode, options, hiddenUnlocked } = useTheme()
@@ -356,7 +357,11 @@ function lastUsed(tok: ApiToken): { text: string; tone: 'fresh' | 'stale' | 'non
                                     v-model="pwNew"
                                     type="password"
                                     autocomplete="new-password"
+                                    aria-describedby="new-password-hint"
                                 />
+                                <small id="new-password-hint" class="setting-hint">
+                                    At least {{ MIN_PASSWORD_LENGTH }} characters.
+                                </small>
                             </div>
                             <div class="pw-field">
                                 <label for="confirm-password">Confirm new password</label>

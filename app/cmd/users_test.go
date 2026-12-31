@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -14,6 +15,22 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
+
+// testAdminPw is a bootstrap password that passes the password rule.
+const testAdminPw = "admin-password"
+
+func TestHashNewPassword(t *testing.T) {
+	if _, err := hashNewPassword("1234567"); !errors.Is(err, usersHandler.ErrPasswordTooShort) {
+		t.Errorf("seven characters: expected ErrPasswordTooShort, got %v", err)
+	}
+	hash, err := hashNewPassword("12345678")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte("12345678")); err != nil {
+		t.Errorf("hash does not verify the password: %v", err)
+	}
+}
 
 // createUser adds a user with a plaintext password by hashing it, standing in
 // for the identity service's hash-only CreateUser in tests.
@@ -57,7 +74,7 @@ func TestBootstrapAdmin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: "admin"}}
+		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: testAdminPw}}
 
 		seeded, err := bootstrapAdmin(users, cfg)
 		if err != nil {
@@ -73,10 +90,29 @@ func TestBootstrapAdmin(t *testing.T) {
 		if !usr.Enabled {
 			t.Error("bootstrapped admin should be enabled")
 		}
-		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("admin")); err != nil {
+		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte(testAdminPw)); err != nil {
 			t.Errorf("stored hash does not verify the configured password: %v", err)
 		}
 		assertAdminGroup(t, users, usr.ID)
+	})
+
+	t.Run("refuses a too-short plaintext password", func(t *testing.T) {
+		users, err := newUserStore(openTestDB(t), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: "admin"}}
+
+		seeded, err := bootstrapAdmin(users, cfg)
+		if !errors.Is(err, usersHandler.ErrPasswordTooShort) {
+			t.Fatalf("expected ErrPasswordTooShort, got %v", err)
+		}
+		if seeded {
+			t.Error("a refused bootstrap must not report a seeded store")
+		}
+		if _, err := users.GetUserByLogin("admin"); err == nil {
+			t.Error("a refused bootstrap must not create the admin")
+		}
 	})
 
 	t.Run("stores a pre-hashed password as-is", func(t *testing.T) {
@@ -107,7 +143,7 @@ func TestBootstrapAdmin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: "admin"}}
+		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: testAdminPw}}
 		if _, err := bootstrapAdmin(users, cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +176,7 @@ func TestBootstrapAdmin(t *testing.T) {
 func TestSetupAuthLoginThrottle(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	baseCfg := func() AuthCfg {
-		return AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: "admin"}}
+		return AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: testAdminPw}}
 	}
 
 	t.Run("enabled by default", func(t *testing.T) {
@@ -174,27 +210,41 @@ func TestResetUserPassword(t *testing.T) {
 	cfg := AppCfg{DataDir: dataDir}
 
 	t.Run("updates the password of an existing user", func(t *testing.T) {
-		if err := resetUserPassword(cfg, "alice", "new-pw"); err != nil {
+		if err := resetUserPassword(cfg, "alice", "new-password"); err != nil {
 			t.Fatal(err)
 		}
 		usr, err := users.GetUserByLogin("alice")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-pw")); err != nil {
+		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")); err != nil {
 			t.Errorf("new password does not verify: %v", err)
 		}
 	})
 
+	t.Run("refuses a too-short password", func(t *testing.T) {
+		err := resetUserPassword(cfg, "alice", "1234567")
+		if !errors.Is(err, usersHandler.ErrPasswordTooShort) {
+			t.Fatalf("expected ErrPasswordTooShort, got %v", err)
+		}
+		usr, err := users.GetUserByLogin("alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")); err != nil {
+			t.Errorf("a refused reset must leave the password unchanged: %v", err)
+		}
+	})
+
 	t.Run("fails for a missing user", func(t *testing.T) {
-		err := resetUserPassword(cfg, "nobody", "pw")
+		err := resetUserPassword(cfg, "nobody", "long-enough")
 		if err == nil || !strings.Contains(err.Error(), "not found") {
 			t.Errorf("expected a not-found error, got %v", err)
 		}
 	})
 
 	t.Run("fails when the database does not exist", func(t *testing.T) {
-		err := resetUserPassword(AppCfg{DataDir: t.TempDir()}, "alice", "pw")
+		err := resetUserPassword(AppCfg{DataDir: t.TempDir()}, "alice", "long-enough")
 		if err == nil || !strings.Contains(err.Error(), "database not found") {
 			t.Errorf("expected a database-not-found error, got %v", err)
 		}
@@ -245,7 +295,7 @@ func TestCreateNativeUser(t *testing.T) {
 	})
 
 	t.Run("creates an admin with --admin", func(t *testing.T) {
-		if err := createNativeUser(cfg, "boss", "pw-boss", true); err != nil {
+		if err := createNativeUser(cfg, "boss", "pw-boss-1", true); err != nil {
 			t.Fatal(err)
 		}
 		usr, err := users.GetUserByLogin("boss")
@@ -256,21 +306,31 @@ func TestCreateNativeUser(t *testing.T) {
 	})
 
 	t.Run("rejects a token-shaped login", func(t *testing.T) {
-		err := createNativeUser(cfg, "abcde12345", "pw", false)
+		err := createNativeUser(cfg, "abcde12345", "long-enough", false)
 		if err == nil || !strings.Contains(err.Error(), "token id") {
 			t.Errorf("expected a token-shaped-login rejection, got %v", err)
 		}
 	})
 
+	t.Run("rejects a too-short password", func(t *testing.T) {
+		err := createNativeUser(cfg, "carol", "1234567", false)
+		if !errors.Is(err, usersHandler.ErrPasswordTooShort) {
+			t.Fatalf("expected ErrPasswordTooShort, got %v", err)
+		}
+		if _, err := users.GetUserByLogin("carol"); err == nil {
+			t.Error("a refused create must not add the user")
+		}
+	})
+
 	t.Run("rejects a duplicate login", func(t *testing.T) {
-		err := createNativeUser(cfg, "alice", "again", false)
-		if err == nil {
-			t.Error("expected an error creating a duplicate login")
+		err := createNativeUser(cfg, "alice", "again-and-again", false)
+		if err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Errorf("expected a duplicate-login error, got %v", err)
 		}
 	})
 
 	t.Run("fails when the database does not exist", func(t *testing.T) {
-		err := createNativeUser(AppCfg{DataDir: t.TempDir()}, "x", "pw", false)
+		err := createNativeUser(AppCfg{DataDir: t.TempDir()}, "x", "long-enough", false)
 		if err == nil || !strings.Contains(err.Error(), "database not found") {
 			t.Errorf("expected a database-not-found error, got %v", err)
 		}
@@ -283,7 +343,7 @@ func TestListNativeUsers(t *testing.T) {
 	cfg := AppCfg{DataDir: dataDir}
 
 	createUser(t, users, "alice", "pw")
-	if err := createNativeUser(cfg, "boss", "pw", true); err != nil {
+	if err := createNativeUser(cfg, "boss", "pw-boss-1", true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -312,7 +372,7 @@ func TestSetUserRole(t *testing.T) {
 	cfg := AppCfg{DataDir: dataDir}
 
 	createUser(t, users, "alice", "pw")
-	if err := createNativeUser(cfg, "boss", "pw", true); err != nil {
+	if err := createNativeUser(cfg, "boss", "pw-boss-1", true); err != nil {
 		t.Fatal(err)
 	}
 

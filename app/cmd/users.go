@@ -15,7 +15,6 @@ import (
 	throttledb "github.com/go-bumbu/userauth/service/throttle/store/db"
 	"github.com/go-bumbu/userauth/service/user"
 	userdb "github.com/go-bumbu/userauth/service/user/store/db"
-	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -45,20 +44,29 @@ func newUserStore(db *gorm.DB, l *slog.Logger, purgers ...user.Purger) (*user.Se
 // has no users at all, so it is safe to call on every startup and stale config
 // never resurrects deleted accounts. The configured password may be a bcrypt
 // hash (e.g. produced by `aether user hash`) instead of plaintext; a plaintext
-// value is hashed here, since the identity service only stores hashes.
+// value must pass the shared password rule and is hashed here, since the
+// identity service only stores hashes. Once users exist the configured
+// password is not used, so it is neither checked nor hashed.
 func bootstrapAdmin(users *user.Service, cfg AuthCfg) (bool, error) {
 	if cfg.AdminBootstrap.User == "" {
 		// Nothing to seed: an operator who configured no admin gets an empty
 		// store rather than a boot failure on an empty login ID.
 		return false, nil
 	}
+	empty, err := users.IsEmpty()
+	if err != nil {
+		return false, fmt.Errorf("bootstrap admin user: %w", err)
+	}
+	if !empty {
+		return false, nil
+	}
 	hash := cfg.AdminBootstrap.Pw
 	if !isBcryptHash(hash) {
-		h, err := bcrypt.GenerateFromPassword([]byte(hash), bcryptDifficulty)
+		h, err := hashNewPassword(hash)
 		if err != nil {
-			return false, fmt.Errorf("hash admin password: %w", err)
+			return false, fmt.Errorf("admin bootstrap password (Auth.AdminBootstrap.Pw): %w", err)
 		}
-		hash = string(h)
+		hash = h
 	}
 	enabled := true
 	seeded, err := users.Bootstrap(user.Draft{

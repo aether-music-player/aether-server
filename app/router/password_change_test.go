@@ -119,7 +119,7 @@ func TestChangePasswordRequiresSession(t *testing.T) {
 }
 
 // The new password runs through the same validation as the admin CRUD: empty
-// is a 400 missing field, over-length is a 422 validation problem.
+// is a 400 missing field, too short or over-length is a 422 validation problem.
 func TestChangePasswordValidatesNewPassword(t *testing.T) {
 	h, _ := newNativeAuthRouter(t)
 	_, attach := doLogin(t, h, "bob", "secret")
@@ -129,6 +129,9 @@ func TestChangePasswordValidatesNewPassword(t *testing.T) {
 	}
 	if w := doChangePassword(t, h, attach, "secret", strings.Repeat("x", 73)); w.Code != http.StatusUnprocessableEntity {
 		t.Errorf("over-length new password = %d, want 422: %s", w.Code, w.Body.String())
+	}
+	if w := doChangePassword(t, h, attach, "secret", "1234567"); w.Code != http.StatusUnprocessableEntity {
+		t.Errorf("too-short new password = %d, want 422: %s", w.Code, w.Body.String())
 	}
 	// A rejected new password never touches the stored credential.
 	if wl, _ := doLogin(t, h, "bob", "secret"); wl.Code != http.StatusOK {

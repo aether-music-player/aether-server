@@ -8,6 +8,7 @@ import ToggleSwitch from 'primevue/toggleswitch'
 import SelectButton from 'primevue/selectbutton'
 import Message from 'primevue/message'
 import { apiFieldErrorMap } from '@/lib/apiError'
+import { MIN_PASSWORD_LENGTH } from '@/types/users'
 import type { User, CreateUserInput, UpdateUserInput, UserRole } from '@/types/users'
 
 const props = defineProps<{
@@ -167,6 +168,7 @@ function onCancel() {
                     autocomplete="new-password"
                     :placeholder="isEditMode ? 'leave empty to keep current' : ''"
                     :invalid="!!fieldErrors['/password']"
+                    :input-props="{ 'aria-describedby': 'user-password-hint' }"
                     fluid
                 />
                 <Message
@@ -178,6 +180,9 @@ function onCancel() {
                 >
                     {{ fieldErrors['/password'] }}
                 </Message>
+                <small id="user-password-hint" class="hint">
+                    At least {{ MIN_PASSWORD_LENGTH }} characters.
+                </small>
             </div>
 
             <div class="field">

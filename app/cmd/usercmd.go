@@ -74,15 +74,30 @@ func userHashCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcryptDifficulty)
+			hash, err := hashNewPassword(pw)
 			if err != nil {
 				return err
 			}
-			fmt.Println(string(hash))
+			fmt.Println(hash)
 			return nil
 		},
 	}
 	return cmd
+}
+
+// hashNewPassword applies the password rule every aether password write
+// shares (usersHandler.ValidPassword) and returns the bcrypt hash at aether's
+// cost. The CLI and the admin bootstrap use it, so a password the users API
+// would refuse cannot enter through them either.
+func hashNewPassword(pw string) (string, error) {
+	if err := usersHandler.ValidPassword(pw); err != nil {
+		return "", err
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcryptDifficulty)
+	if err != nil {
+		return "", fmt.Errorf("hash password: %w", err)
+	}
+	return string(hash), nil
 }
 
 func userResetPasswordCmd() *cobra.Command {
@@ -114,6 +129,10 @@ func userResetPasswordCmd() *cobra.Command {
 // resetUserPassword replaces the password hash of an existing user. The user
 // must already exist.
 func resetUserPassword(cfg AppCfg, login, pw string) error {
+	hash, err := hashNewPassword(pw)
+	if err != nil {
+		return err
+	}
 	users, err := openUsersStore(cfg)
 	if err != nil {
 		return err
@@ -126,11 +145,7 @@ func resetUserPassword(cfg AppCfg, login, pw string) error {
 		}
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcryptDifficulty)
-	if err != nil {
-		return err
-	}
-	if err := users.SetPasswordHash(usr.ID, string(hash)); err != nil {
+	if err := users.SetPasswordHash(usr.ID, hash); err != nil {
 		return err
 	}
 	fmt.Printf("password updated for user %q\n", login)
@@ -176,14 +191,11 @@ func createNativeUser(cfg AppCfg, login, pw string, admin bool) error {
 	if usersHandler.IsTokenShapedLogin(login) {
 		return errors.New("login must not look like a token id (10 lowercase letters/digits)")
 	}
-	if pw == "" {
-		return errors.New("password cannot be empty")
-	}
-	users, err := openUsersStore(cfg)
+	hash, err := hashNewPassword(pw)
 	if err != nil {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(pw), bcryptDifficulty)
+	users, err := openUsersStore(cfg)
 	if err != nil {
 		return err
 	}
@@ -196,7 +208,7 @@ func createNativeUser(cfg AppCfg, login, pw string, admin bool) error {
 	}
 	if _, err := users.CreateUser(user.Draft{
 		LoginID:      login,
-		PasswordHash: string(hash),
+		PasswordHash: hash,
 		Enabled:      &enabled,
 		Groups:       groups,
 	}); err != nil {

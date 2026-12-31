@@ -3456,14 +3456,17 @@ components:
       type: object
       description: >
         Aether-owned. The confirm-new-password check is a client concern; the
-        server needs only the current and new values. The new password is
-        capped at bcrypt's 72-byte input limit (a longer one answers 422).
+        server needs only the current and new values. The new password must
+        be at least 8 characters (counted as Unicode code points) and is
+        capped at bcrypt's 72-byte input limit; outside either bound it
+        answers 422.
       properties:
         currentPassword:
           type: string
           description: The caller's current password, re-verified before the change.
         newPassword:
           type: string
+          minLength: 8
           maxLength: 72
       required: [currentPassword, newPassword]
 
@@ -3673,8 +3676,9 @@ components:
         password:
           type: string
           description: >
-            Required (400 if blank). Longer than 72 bytes is rejected with
-            422: bcrypt only hashes a password's first 72 bytes, so a longer
+            Required (400 if blank). Shorter than 8 characters (counted as
+            Unicode code points) is rejected with 422. Longer than 72 bytes is
+            rejected with 422 too: bcrypt only hashes a password's first 72 bytes, so a longer
             input would otherwise silently truncate instead of being
             honoured in full.
         enabled:
@@ -3702,8 +3706,9 @@ components:
         password:
           type: string
           description: >
-            Omitted or blank leaves the password unchanged. Longer than 72
-            bytes is rejected with 422 — see CreateUserRequest.
+            Omitted or blank leaves the password unchanged. Shorter than 8
+            characters or longer than 72 bytes is rejected with 422 — see
+            CreateUserRequest.
         enabled:
           type: boolean
           description: >

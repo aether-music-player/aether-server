@@ -7,7 +7,6 @@ package auth
 
 import (
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -110,7 +109,7 @@ func (h *Handler) changePasswordHandler() http.Handler {
 			return
 		}
 		if err := usersHandler.ValidPassword(in.NewPassword); err != nil {
-			if errors.Is(err, usersHandler.ErrPasswordTooLong) {
+			if usersHandler.IsPasswordRuleErr(err) {
 				h.Problems.WriteValidation(w, r, err.Error(), problemjson.FieldError{Pointer: "/newPassword", Detail: err.Error()})
 				return
 			}
