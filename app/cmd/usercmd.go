@@ -9,6 +9,7 @@ import (
 
 	usersHandler "github.com/aether-music-player/aether-server/app/router/handlers/users"
 	"github.com/go-bumbu/userauth"
+	patdb "github.com/go-bumbu/userauth/service/pat/store/db"
 	"github.com/go-bumbu/userauth/service/user"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/bcrypt"
@@ -41,24 +42,43 @@ func cliAppCfg(configFile string) (AppCfg, error) {
 	return getAppCfg(path, mandatory)
 }
 
+// cliStores is what the offline user commands edit.
+type cliStores struct {
+	users *user.Service
+	pats  *patdb.Store
+}
+
 // openUsersStore opens the aether DB from cfg and builds the native identity
-// service. The database must already exist — the server creates and migrates it
-// on first start; the CLI edits an existing store rather than bootstrapping one,
-// so a missing DB is a clear error instead of a stray empty file.
-func openUsersStore(cfg AppCfg) (*user.Service, error) {
+// service and the PAT store. The database must already exist — the server
+// creates and migrates it on first start; the CLI edits an existing store
+// rather than bootstrapping one, so a missing DB is a clear error instead of a
+// stray empty file.
+//
+// The identity service ends a user's server-side sessions on a password reset
+// or a disable, as the server's does. It is built in every auth mode, so the
+// commands stay mode-free; outside native mode the session table is empty.
+func openUsersStore(cfg AppCfg) (cliStores, error) {
 	path := dbPath(cfg.DataDir)
 	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("database not found at %s (wrong DataDir or server never started?)", path)
+		return cliStores{}, fmt.Errorf("database not found at %s (wrong DataDir or server never started?)", path)
 	}
 	db, err := openDB(cfg.DataDir, gormlogger.Discard)
 	if err != nil {
-		return nil, err
+		return cliStores{}, err
 	}
-	users, err := newUserStore(db, nil, nil)
+	sessions, err := newSessionService(db, nil)
 	if err != nil {
-		return nil, fmt.Errorf("user store: %w", err)
+		return cliStores{}, err
 	}
-	return users, nil
+	pats, err := patdb.New(db)
+	if err != nil {
+		return cliStores{}, fmt.Errorf("token store: %w", err)
+	}
+	users, err := newUserStore(db, nil, sessions)
+	if err != nil {
+		return cliStores{}, fmt.Errorf("user store: %w", err)
+	}
+	return cliStores{users: users, pats: pats}, nil
 }
 
 func userHashCmd() *cobra.Command {
@@ -126,26 +146,30 @@ func userResetPasswordCmd() *cobra.Command {
 	return cmd
 }
 
-// resetUserPassword replaces the password hash of an existing user. The user
-// must already exist.
+// resetUserPassword replaces the password hash of an existing user and ends
+// every session of that user. The user must already exist.
 func resetUserPassword(cfg AppCfg, login, pw string) error {
 	hash, err := hashNewPassword(pw)
 	if err != nil {
 		return err
 	}
-	users, err := openUsersStore(cfg)
+	stores, err := openUsersStore(cfg)
 	if err != nil {
 		return err
 	}
 	// The CLI works with the login name; mutations key on the stable UUID.
-	usr, err := users.GetUserByLogin(login)
+	usr, err := stores.users.GetUserByLogin(login)
 	if err != nil {
 		if errors.Is(err, userauth.ErrUserNotFound) {
 			return fmt.Errorf("user %q not found", login)
 		}
 		return err
 	}
-	if err := users.SetPasswordHash(usr.ID, hash); err != nil {
+	if err := stores.users.SetPasswordHash(usr.ID, hash); err != nil {
+		if errors.Is(err, user.ErrSessionRevocationFailed) {
+			// The hash was written; only ending the sessions failed.
+			return fmt.Errorf("password updated for %q, but %w", login, err)
+		}
 		return err
 	}
 	fmt.Printf("password updated for user %q\n", login)
@@ -195,10 +219,11 @@ func createNativeUser(cfg AppCfg, login, pw string, admin bool) error {
 	if err != nil {
 		return err
 	}
-	users, err := openUsersStore(cfg)
+	stores, err := openUsersStore(cfg)
 	if err != nil {
 		return err
 	}
+	users := stores.users
 	enabled := true
 	role := usersHandler.RoleUser
 	var groups []string
@@ -265,10 +290,11 @@ func userListCmd() *cobra.Command {
 // (the store's order). Capped at 200 like the users CRUD — a self-hosted server
 // does not have more.
 func listNativeUsers(cfg AppCfg) ([]userLine, error) {
-	users, err := openUsersStore(cfg)
+	stores, err := openUsersStore(cfg)
 	if err != nil {
 		return nil, err
 	}
+	users := stores.users
 	res, err := users.List(user.ListOpts{Limit: 200})
 	if err != nil {
 		return nil, err
@@ -312,10 +338,11 @@ func setUserRole(cfg AppCfg, login, role string) error {
 	if role != usersHandler.RoleAdmin && role != usersHandler.RoleUser {
 		return fmt.Errorf("role must be %q or %q", usersHandler.RoleAdmin, usersHandler.RoleUser)
 	}
-	users, err := openUsersStore(cfg)
+	stores, err := openUsersStore(cfg)
 	if err != nil {
 		return err
 	}
+	users := stores.users
 	usr, err := users.GetUserByLogin(login)
 	if err != nil {
 		if errors.Is(err, userauth.ErrUserNotFound) {

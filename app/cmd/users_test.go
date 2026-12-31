@@ -286,7 +286,7 @@ func TestSetupAuthLoginThrottle(t *testing.T) {
 
 func TestResetUserPassword(t *testing.T) {
 	dataDir := t.TempDir()
-	users := usersAt(t, dataDir)
+	users, db := usersAt(t, dataDir)
 	createUser(t, users, "alice", "old-pw")
 	cfg := AppCfg{DataDir: dataDir}
 
@@ -303,6 +303,28 @@ func TestResetUserPassword(t *testing.T) {
 		}
 	})
 
+	t.Run("ends every session of the user", func(t *testing.T) {
+		sessions, err := newSessionService(db, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		usr, err := users.GetUserByLogin("alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessionID, _, err := sessions.Create(usr.ID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := resetUserPassword(cfg, "alice", "another-password"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := sessions.Access(sessionID); err != nil || ok {
+			t.Errorf("session after a CLI reset: ok %v, err %v; want it ended", ok, err)
+		}
+	})
+
 	t.Run("refuses a too-short password", func(t *testing.T) {
 		err := resetUserPassword(cfg, "alice", "1234567")
 		if !errors.Is(err, usersHandler.ErrPasswordTooShort) {
@@ -312,7 +334,7 @@ func TestResetUserPassword(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")); err != nil {
+		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("another-password")); err != nil {
 			t.Errorf("a refused reset must leave the password unchanged: %v", err)
 		}
 	})
@@ -333,8 +355,8 @@ func TestResetUserPassword(t *testing.T) {
 }
 
 // usersAt opens a fresh identity store on a DB in dataDir, created by openDB
-// at the path the CLI commands expect (dbPath).
-func usersAt(t *testing.T, dataDir string) *user.Service {
+// at the path the CLI commands expect (dbPath), and returns that DB too.
+func usersAt(t *testing.T, dataDir string) (*user.Service, *gorm.DB) {
 	t.Helper()
 	db, err := openDB(dataDir, gormlogger.Discard)
 	if err != nil {
@@ -344,12 +366,12 @@ func usersAt(t *testing.T, dataDir string) *user.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return users
+	return users, db
 }
 
 func TestCreateNativeUser(t *testing.T) {
 	dataDir := t.TempDir()
-	users := usersAt(t, dataDir)
+	users, _ := usersAt(t, dataDir)
 	cfg := AppCfg{DataDir: dataDir}
 
 	t.Run("creates a regular user", func(t *testing.T) {
@@ -420,7 +442,7 @@ func TestCreateNativeUser(t *testing.T) {
 
 func TestListNativeUsers(t *testing.T) {
 	dataDir := t.TempDir()
-	users := usersAt(t, dataDir)
+	users, _ := usersAt(t, dataDir)
 	cfg := AppCfg{DataDir: dataDir}
 
 	createUser(t, users, "alice", "pw")
@@ -449,7 +471,7 @@ func TestListNativeUsers(t *testing.T) {
 
 func TestSetUserRole(t *testing.T) {
 	dataDir := t.TempDir()
-	users := usersAt(t, dataDir)
+	users, _ := usersAt(t, dataDir)
 	cfg := AppCfg{DataDir: dataDir}
 
 	createUser(t, users, "alice", "pw")
