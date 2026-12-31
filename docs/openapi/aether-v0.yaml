@@ -236,7 +236,11 @@ paths:
         `<base>` file in any other format (an old `cover.png` goes away); an
         embedded write is stored as `image/jpeg`. A source that does not
         decode as an image, or is above 64 megapixels, answers 400 and
-        nothing is written.
+        nothing is written. An `image_url` is fetched only from the Cover
+        Art Archive's hosts (coverartarchive.org, archive.org and their
+        subdomains, over http or https) and only from public addresses, on
+        every redirect too; a refused URL and a failed download both answer
+        the same 502.
         Already multipart, already 431-safe before this redesign — only the
         field names changed. Effectively idempotent: re-applying the same
         bytes overwrites with identical content, so a retry is safe.
@@ -263,8 +267,7 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
-        '502': { $ref: '#/components/responses/UpstreamError' }
-        '504': { $ref: '#/components/responses/GatewayTimeout' }
+        '502': { $ref: '#/components/responses/ImageFetchFailed' }
 
   /metadata/pictures/removals:
     post:
@@ -839,6 +842,10 @@ paths:
         always "jpeg") without persisting anything. A candidate the save
         would refuse (not decodable, above 64 megapixels) answers 400 —
         mirrors `getArtistImageCandidateInfo` for the album-cover picker.
+        `url` is fetched only from the Cover Art Archive's hosts
+        (coverartarchive.org, archive.org and their subdomains, over http or
+        https) and only from public addresses, on every redirect too; a
+        refused URL and a failed download both answer the same 502.
       tags: [metadata-pictures]
       parameters:
         - name: url
@@ -861,11 +868,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
-        '502': { $ref: '#/components/responses/UpstreamError' }
+        '502': { $ref: '#/components/responses/ImageFetchFailed' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-        '504': { $ref: '#/components/responses/GatewayTimeout' }
 
   /health:
     get:
@@ -1634,9 +1639,12 @@ paths:
         succeed: the downloaded body is sniffed rather than trusting the
         upstream's own Content-Type, and any other outcome — a different
         format (.ico, .svg, .gif and the rest), an oversized body, a non-http(s) URL,
-        or the upstream host itself failing — is reported through the
-        upstream-error responses below, never as a distinct content type or
-        a 404, so the caller can skip the cover import.
+        a URL that leads to a non-public address (loopback, private,
+        link-local and the like, checked after DNS resolution and on every
+        redirect), or the upstream host itself failing — answers the same
+        502, never a distinct content type or a 404, so the caller can skip
+        the cover import and the answer tells nothing about what sits behind
+        a URL.
       tags: [radiobrowser]
       parameters:
         - name: url
@@ -1666,8 +1674,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
-        '502': { $ref: '#/components/responses/UpstreamError' }
+        '502': { $ref: '#/components/responses/ImageFetchFailed' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
 
   /musicbrainz/search:
@@ -4726,6 +4733,17 @@ components:
         A third-party upstream service call failed. The same upstream
         classification can also surface as 504 on a timeout (still this
         Problem shape) — see `GatewayTimeout`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ImageFetchFailed:
+      description: >
+        The image could not be fetched. One answer for every cause — a URL
+        the server refuses to fetch (a host off the endpoint's list, a
+        non-http(s) scheme, an address that is not public) and any upstream
+        failure alike — so the answer cannot be used to probe hosts and ports
+        behind the server: `upstream_error`, detail "Could not fetch the
+        image.". The cause is logged.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

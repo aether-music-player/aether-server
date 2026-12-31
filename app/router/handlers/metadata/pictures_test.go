@@ -1281,9 +1281,9 @@ func TestPictureCandidates_RateLimitedReturns429(t *testing.T) {
 	}
 }
 
-// The image download shares the mapping: staging a Cover Art Archive URL that
-// the archive then refuses must not answer with a raw Go error either.
-func TestApplyPicture_DownloadUpstreamErrorIsHumanReadable(t *testing.T) {
+// A failed image download answers the generic fetch failure, never a raw Go
+// error nor the upstream kind (see pictures_ssrf_test.go).
+func TestApplyPicture_DownloadUpstreamErrorIsGeneric(t *testing.T) {
 	root := t.TempDir()
 	ca := stubCoverArt{err: &outbound.Error{
 		Service: "Cover Art Archive",
@@ -1305,17 +1305,10 @@ func TestApplyPicture_DownloadUpstreamErrorIsHumanReadable(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("status %d, want 502: %s", w.Code, w.Body.String())
-	}
 	if ct := w.Header().Get("Content-Type"); ct != "application/problem+json" {
 		t.Fatalf("Content-Type = %q, want application/problem+json", ct)
 	}
-	var body problemjson.Details
-	_ = json.Unmarshal(w.Body.Bytes(), &body)
-	if !strings.Contains(body.Detail, "Cover Art Archive") || problemjson.Slug(body.Type) != "upstream_error" {
-		t.Fatalf("unexpected error body: %s", w.Body.String())
-	}
+	assertFetchFailed(t, w)
 }
 
 func TestPictureCandidates_RequiresMBID(t *testing.T) {

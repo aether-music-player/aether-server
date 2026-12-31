@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -483,10 +484,9 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 
 	src, status, err := h.pictureImageSource(r)
 	if err != nil {
-		// status 0 marks an upstream download failure: let the upstream mapping
-		// pick the status and the human message.
+		// status 0 marks a failed image_url download.
 		if status == 0 {
-			h.Problems.WriteUpstream(w, r, err, "The image could not be downloaded. Try again in a moment.")
+			writeFetchFailed(w, r, h.Problems, r.FormValue("image_url"), err)
 			return
 		}
 		h.Problems.Write(w, r, status, codeFor(status), err.Error())
@@ -669,7 +669,7 @@ func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Requ
 		return b, err
 	})
 	if derr != nil {
-		h.Problems.WriteUpstream(w, r, derr, "Cover art could not be loaded right now. Try again in a moment.")
+		writeFetchFailed(w, r, h.Problems, imgURL, derr)
 		return
 	}
 	if len(data) == 0 {
@@ -677,6 +677,18 @@ func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJPEGMeta(w, r, h.Problems, data)
+}
+
+// fetchFailedDetail is the one answer every failed Cover Art Archive image
+// fetch gets — a refused URL (off the archive's hosts, or leading to a
+// non-public address) and an upstream failure alike — so the answer cannot be
+// used to map hosts and ports behind the server.
+const fetchFailedDetail = "Could not fetch the image."
+
+// writeFetchFailed logs why fetching imgURL failed and answers the generic 502.
+func writeFetchFailed(w http.ResponseWriter, r *http.Request, p *problemjson.Writer, imgURL string, err error) {
+	slog.Warn("image fetch failed", "url", imgURL, "err", err)
+	p.Write(w, r, http.StatusBadGateway, "upstream_error", fetchFailedDetail)
 }
 
 // writeJPEGMeta answers a candidate-info probe: the meta of data once
@@ -710,8 +722,8 @@ func writeConversionError(w http.ResponseWriter, r *http.Request, p *problemjson
 // file part or a downloaded "image_url", as they came: the caller converts.
 //
 // status is the HTTP status to answer with on failure; a zero status alongside
-// a non-nil err means the failure came from the external image host, which the
-// caller maps through problemjson.Writer.WriteUpstream.
+// a non-nil err means the image_url download failed, which the caller answers
+// with writeFetchFailed.
 func (h *ImagesHandler) pictureImageSource(r *http.Request) (data []byte, status int, err error) {
 	if file, _, ferr := r.FormFile("image"); ferr == nil {
 		defer func() { _ = file.Close() }()

@@ -32,7 +32,7 @@ in `go.mod`.
                   taskrunner · assetstore · artistimage · coverart ·
                   covergen · identify · albumidentify · metadataedit ·
                   radiobrowser · unidecode
-    libs/ ── acoustid, fpcalc, imageconv (standalone, no aether imports)
+    libs/ ── acoustid, fpcalc, imageconv, netguard (standalone, no aether imports)
 
 - **`app/cmd` is the only composition root.** `server.go` builds everything —
   DB (SQLite WAL, `busy_timeout=5000`, max 10 conns), the scan-folder set
@@ -65,7 +65,7 @@ in `go.mod`.
   `albums(name_norm, album_artist_norm, mb_release_id)` — album identity is
   name+albumartist+MB release, all three normalized/optional).
 - **`libs/` holds packages with zero aether imports** (acoustid, fpcalc,
-  imageconv) — deliberate extraction candidates. Don't import `internal/` from
+  imageconv, netguard) — deliberate extraction candidates. Don't import `internal/` from
   `libs/`.
 - **`libs/imageconv`** turns any decodable image into a JPEG (JPEG passes
   through byte-identical; others are flattened onto white and encoded at
@@ -440,6 +440,27 @@ the screen before either package existed.
 Degrade rather than fail where a fallback exists: `coverart.List` tries the
 release-group MBID when the release lookup fails, since both describe the same
 album.
+
+**A client that fetches a caller-supplied URL goes through `libs/netguard`.**
+`netguard.NewClient(netguard.Cfg{Hosts, Timeout})`, passed as
+`outbound.Cfg.Client`, is an `*http.Client` whose dialer refuses loopback,
+private, link-local, unspecified, multicast, carrier-grade NAT and reserved
+addresses — checked in `net.Dialer.Control` on the address actually dialled,
+so after DNS resolution and on every redirect (IPv4-mapped IPv6 unmapped
+first) — and that never uses a proxy, so `HTTP_PROXY` cannot bypass the check.
+`Hosts`, when set, also limits every hop to those hosts and their subdomains,
+http/https only. Refusals wrap `netguard.ErrRefused`. The policy is the
+caller's: `internal/coverart` passes `coverart.Hosts` (coverartarchive.org and
+archive.org — its images redirect to archive.org and then to a storage node
+such as `dn711103.ca.archive.org`), `internal/radiobrowser` the dialer alone,
+since a station favicon may live on any public host. There is deliberately no
+config switch to allow LAN addresses. Tests that serve from loopback inject
+`Cfg.Permit` (and a `127.0.0.1` host list) on a client they build themselves;
+`New` never sets it. The endpoints that fetch those URLs —
+`POST /metadata/pictures` (`image_url`), `GET /metadata/pictures/candidate-info`
+and `GET /radiobrowser/favicon` — answer every failure, refused or upstream,
+with the same `502 upstream_error` "Could not fetch the image." and log the
+cause, so the answer cannot be used to scan hosts and ports behind the server.
 
 ## The `/api/v0` error envelope
 
