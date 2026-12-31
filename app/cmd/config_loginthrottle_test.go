@@ -1,6 +1,49 @@
 package cmd
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// parseTrustedProxies unmaps IPv4-mapped IPv6 entries, as clientIP unmaps the
+// peer it checks against them; a mapped entry otherwise never matches.
+func TestParseTrustedProxiesUnmaps(t *testing.T) {
+	for in, want := range map[string]string{
+		"10.0.0.0/8":          "10.0.0.0/8",
+		"192.168.1.5":         "192.168.1.5/32",
+		"::1":                 "::1/128",
+		"fd00::/8":            "fd00::/8",
+		"::ffff:10.0.0.1":     "10.0.0.1/32",
+		"::ffff:10.0.0.0/104": "10.0.0.0/8",
+		"::ffff:0.0.0.0/96":   "0.0.0.0/0",
+		"::ffff:10.0.0.0/80":  "::ffff:10.0.0.0/80", // wider than the mapped range: left as written
+		" ::ffff:172.16.0.9 ": "172.16.0.9/32",
+	} {
+		got, err := parseTrustedProxies([]string{in})
+		if err != nil {
+			t.Fatalf("parseTrustedProxies(%q): %v", in, err)
+		}
+		if len(got) != 1 || got[0].String() != want {
+			t.Errorf("parseTrustedProxies(%q) = %v, want %s", in, got, want)
+		}
+	}
+}
+
+// A mapped single-address entry trusts the peer it names: the client is read
+// from its X-Forwarded-For.
+func TestClientIPTrustsMappedProxyEntry(t *testing.T) {
+	trusted, err := parseTrustedProxies([]string{"::ffff:10.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v0/auth/login", nil)
+	r.RemoteAddr = "10.0.0.1:4321"
+	r.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if got := clientIP(r, trusted); got != "203.0.113.9" {
+		t.Errorf("clientIP = %q, want 203.0.113.9", got)
+	}
+}
 
 // LoginThrottle.Enabled defaults to on: only an explicit false turns the
 // brute-force guard off. An omitted, blank or null key must keep the default,

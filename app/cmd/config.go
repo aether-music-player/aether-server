@@ -352,7 +352,9 @@ func isWildcardBind(s string) bool {
 }
 
 // parseTrustedProxies parses the configured CIDR list. A bare IP is accepted
-// as a single-address prefix (192.168.1.5 == 192.168.1.5/32).
+// as a single-address prefix (192.168.1.5 == 192.168.1.5/32). An IPv4-mapped
+// IPv6 entry is unmapped, since the peers checked against the list are
+// (clientIP, headerauth): ::ffff:10.0.0.1 is 10.0.0.1/32.
 func parseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
 	out := make([]netip.Prefix, 0, len(cidrs))
 	for _, c := range cidrs {
@@ -365,6 +367,7 @@ func parseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
 			if err != nil {
 				return nil, fmt.Errorf("invalid trusted proxy %q: %w", c, err)
 			}
+			addr = addr.Unmap()
 			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
 			continue
 		}
@@ -372,7 +375,18 @@ func parseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid trusted proxy %q: %w", c, err)
 		}
-		out = append(out, p)
+		out = append(out, unmapPrefix(p))
 	}
 	return out, nil
+}
+
+// unmapPrefix turns a prefix inside the IPv4-mapped range ::ffff:0:0/96 into
+// its IPv4 form, dropping the 96 mapped bits. A wider prefix also covers plain
+// IPv6 addresses and stays as written.
+func unmapPrefix(p netip.Prefix) netip.Prefix {
+	const mappedBits = 96
+	if !p.Addr().Is4In6() || p.Bits() < mappedBits {
+		return p
+	}
+	return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-mappedBits).Masked()
 }

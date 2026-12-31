@@ -376,15 +376,16 @@ NAT would otherwise pile up typos for good. An IPv6 client is keyed on its
 /64.
 
 The client IP is the TCP peer unless that peer is listed in
-`Server.TrustedProxies` (CIDR list, a bare IP is one address; empty = the
-peer is the client): then `X-Forwarded-For` is walked **from the right**,
+`Server.TrustedProxies` (CIDR list, a bare IP is one address, an IPv4-mapped
+entry like `::ffff:10.0.0.1` is read as its IPv4 form; empty = the peer is the
+client): then `X-Forwarded-For` is walked **from the right**,
 skipping trusted hops, and the first untrusted entry is the client (entries
 left of it are the client's own claim and are never believed). Behind a
 reverse proxy that key must be set, or every login shares the proxy's per-IP
 bucket. It is separate from `Auth.ProxyHeader.TrustedProxies`, which only
 decides who may assert identity headers.
 
-It is an escalating delay, deliberately **not a
+The guard is an escalating delay, deliberately **not a
 hard lockout** — a lockout would let anyone who knows a login deny its owner
 access. The guard is keyed on the **raw login identifier before any credential
 work**, so submissions for unknown accounts throttle exactly like wrong
