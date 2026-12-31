@@ -1,6 +1,7 @@
 package subsonic
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"testing"
@@ -76,7 +77,7 @@ func TestStarAcceptsStarrableTypes(t *testing.T) {
 	db.Create(&album)
 	track := model.Track{AlbumID: album.ID, Filename: "1.mp3", FilePath: "/1.mp3"}
 	db.Create(&track)
-	pl := model.Playlist{Name: "P"}
+	pl := model.Playlist{Name: "P", Owner: defaultOwner}
 	db.Create(&pl)
 
 	srv := newTestServer(t, s)
@@ -100,6 +101,71 @@ func TestStarAcceptsStarrableTypes(t *testing.T) {
 	db.Model(&model.StarredItem{}).Count(&n)
 	if n != int64(len(ids)) {
 		t.Fatalf("expected %d starred_items rows, got %d", len(ids), n)
+	}
+}
+
+// Playlist ids are sequential, so starring pl-1..pl-N must not let a user plant
+// stars on (and then list, via getStarred2) another user's private playlists.
+// Starring an invisible one is skipped silently: the call still answers ok.
+// Unstar stays unchecked so a stale star can always be cleared.
+func TestStarSkipsPlaylistsTheCallerCannotSee(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	private := model.Playlist{Name: "Secret", Owner: "bob"}
+	public := model.Playlist{Name: "Shared", Owner: "bob", Public: true}
+	db.Create(&private)
+	db.Create(&public)
+	srv := newTestServerWithIdentity(t, s)
+	defer srv.Close()
+
+	call := func(method, id string) string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/rest/"+method+"?f=json&id="+id, nil)
+		req.Header.Set("X-Test-User", "alice")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var body struct {
+			SubsonicResponse struct {
+				Status string `json:"status"`
+			} `json:"subsonic-response"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return body.SubsonicResponse.Status
+	}
+
+	if got := call("star", encodePlaylistID(private.ID)); got != "ok" {
+		t.Fatalf("star on a private playlist: status = %q, want ok", got)
+	}
+	if got := call("star", encodePlaylistID(public.ID)); got != "ok" {
+		t.Fatalf("star on a public playlist: status = %q, want ok", got)
+	}
+	at, err := s.StarredAt("alice", "playlist", []uint{private.ID, public.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := at[private.ID]; ok {
+		t.Fatal("alice's star on bob's private playlist was stored")
+	}
+	if _, ok := at[public.ID]; !ok {
+		t.Fatal("alice's star on bob's public playlist was not stored")
+	}
+
+	// bob makes it private: alice can still clear her now-invisible star.
+	db.Model(&public).Update("public", false)
+	if got := call("unstar", encodePlaylistID(public.ID)); got != "ok" {
+		t.Fatalf("unstar: status = %q, want ok", got)
+	}
+	at, err = s.StarredAt("alice", "playlist", []uint{public.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(at) != 0 {
+		t.Fatal("unstar on a playlist that turned private did not remove the star")
 	}
 }
 

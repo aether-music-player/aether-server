@@ -61,6 +61,12 @@ returned type itself. `starItems` (`annotation.go`) is the reference — see bel
 - `albumId` and `artistId` are *typed* parameters, so an id of another kind is
   dropped rather than starring the row with that numeric id under the
   parameter's own type.
+- **A playlist star respects playlist visibility.** Playlist ids are
+  sequential, so `star` silently skips a playlist the caller cannot read
+  (`lookupVisiblePlaylist`: not theirs and not public) and still answers ok,
+  and `starredPlaylists` (`store/star.go`) returns only the owner's own or
+  public playlists — a star whose playlist turned private stays stored but is
+  hidden. `unstar` is unchecked so such a stale star can still be cleared.
 - **Every response carrying an artist, album, song or playlist emits `starred`**
   as an RFC3339 timestamp, and **omits the key entirely when unstarred** —
   clients test for presence, so never write `""` or `null`. `AlbumID3`,

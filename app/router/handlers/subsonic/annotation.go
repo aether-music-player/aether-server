@@ -52,6 +52,14 @@ func starParam(h *Handler, r *http.Request, doStar bool, param, want string) {
 			continue
 		}
 		if doStar {
+			// Playlist ids are sequential: starring one the caller cannot see is
+			// skipped silently, like any other bad id, so it never leaks through
+			// getStarred2. Unstar stays unchecked so a stale star can be cleared.
+			if itemType == "playlist" {
+				if _, ok := h.lookupVisiblePlaylist(owner, id); !ok {
+					continue
+				}
+			}
 			_ = h.store.Star(owner, itemType, id)
 		} else {
 			_ = h.store.Unstar(owner, itemType, id)
