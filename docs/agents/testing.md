@@ -84,7 +84,9 @@ The Go module is the repo root, so every target below runs from there;
   MusicBrainz tags — tag with Picard to exercise those.
 - `make run-ui` — rebuilds the SPA, copies it into `app/spa/files/ui`,
   then runs the server.
-- `cd webui && npm run dev` — Vite dev server for UI work (set
-  `VITE_SERVER_URL_V0` if not proxying).
+- `cd webui && npm run dev` — Vite dev server for UI work; its proxy sends
+  `/api` and `/rest` to `localhost:8075`. Do not point `VITE_SERVER_URL_V0` at
+  the Go server's port instead: that page is same-site, not same-origin, and
+  the `/api/v0` cross-origin check refuses its writes with 403.
 
 See [releasing.md](releasing.md) for the release-time gates.

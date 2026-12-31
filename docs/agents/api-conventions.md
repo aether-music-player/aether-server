@@ -327,6 +327,31 @@ built to read.
 non-2xx response documented under `/api/v0`, batch endpoints included, is a
 Problem.
 
+## Request bodies: JSON, or multipart on an upload route; no cross-origin writes
+
+**Rule:** an `/api/v0` request with a body sends `Content-Type:
+application/json` (parameters such as `charset` allowed, the type exact), or
+`multipart/form-data` on an upload route — and only multipart there. Anything
+else is refused before the auth guard with 415 `unsupported_media_type`
+(`requireBodyType`, `app/router/contenttype.go`); a bodyless `POST`/`DELETE`
+needs no `Content-Type`. A new upload route joins `uploadRoutes`
+(`app/router/bodylimit.go`), the one list both the body limit and this check
+read. Every unsafe `/api/v0` request, login and logout included, also passes
+the cross-origin check first (`newCrossOrigin`): a browser request marked
+cross-site or same-site, or whose Origin is neither the server's host nor the
+desktop player's, is 403 `forbidden`.
+
+**Why:** a `text/plain` or form body needs no CORS preflight, so a handler that
+decodes JSON from it can be driven by any page; the cross-origin check stops
+the same-site pages `SameSite=Lax` lets through. Full model in
+[authentication.md](authentication.md#cross-origin-requests-content-type-and-host).
+
+**Enforcement/reference:** `contenttype_test.go` and `crossorigin_test.go`
+(`app/router`); router tests send bodies through `jsonRequest`
+(`app/router/request_test.go`). The spec documents `'415'`
+(`components.responses.UnsupportedMediaType`) on every operation with a
+`requestBody` and `'403'` on every unsafe one.
+
 ## Mount-relative paths — model the base through `servers:`
 
 **Rule:** the OpenAPI document models `/api/v0` exclusively via

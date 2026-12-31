@@ -27,9 +27,10 @@ SPA mints a 48h `spa`-scoped token via `POST /api/v0/auth/token` on boot
 (session-scoped guard tier, token in memory only) and re-mints transparently
 on expiry (one retry per subsonic call), recovering playback streams via the
 audio element's error listener. Users create long-lived `client`-scoped tokens
-in the settings UI (UserSettingsView, native mode only). The old Sec-Fetch-Site
-CSRF mitigation is removed — tokens on `/rest` moot the concern. The plan
-below is decided (TODO.md, top section) — implement it, don't invent
+in the settings UI (UserSettingsView, native mode only). Cross-site request
+forgery is closed by the cross-origin, Content-Type and Host checks below (see
+"Cross-origin requests, Content-Type and Host"), not by `SameSite=Lax` alone.
+The plan below is decided (TODO.md, top section) — implement it, don't invent
 alternatives.
 
 ## The (Open)Subsonic auth methods (protocol recap)
@@ -62,6 +63,86 @@ the `/rest` verifier. **`/rest` is Subsonic-token-only in every mode** — no
 cookies, no headers on that surface — so the SPA is just another Subsonic
 client that happens to obtain its credential automatically. Auth handlers
 compose with OR semantics via `go-bumbu/userauth` (`handlers/auth/chain`).
+
+## Cross-origin requests, Content-Type and Host
+
+`SameSite=Lax` alone does not stop a forged request: a page on a sibling
+subdomain or another port of the same host is same-site and gets the cookie,
+a `text/plain` POST needs no CORS preflight, and in `none` there is no cookie
+to withhold. Four checks close it (AETHER-47):
+
+- **Cross-origin check on `/api/v0`, every mode** (`newCrossOrigin`,
+  `app/router/crossorigin.go`): the stdlib `http.CrossOriginProtection`, the
+  first `r.Use` on the `/api/v0` subrouter, ahead of the auth guard, so
+  `/auth/login` (login CSRF, D5) and `/auth/logout` are covered too.
+  GET/HEAD/OPTIONS pass. An unsafe request passes with `Sec-Fetch-Site:
+  same-origin` or `none` and is refused with `cross-site` or `same-site`;
+  without `Sec-Fetch-Site`, no `Origin` passes (curl, scripts, the desktop
+  player's Rust transport) and an `Origin` whose host is the request's `Host`
+  passes. Anything else is refused unless its Origin is trusted: 403
+  `forbidden`, "cross-origin request refused". Trusted are `trustedAppOrigins`
+  — `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`,
+  Tauri 2's webview origins on macOS/Linux and Windows — because whether
+  `tauri-plugin-http` sends the webview's Origin or none is unknown (D1). No
+  dev origin such as `http://localhost:1420` is trusted (D6): should the
+  player in dev mode need one, the follow-up is a config key (e.g.
+  `Server.TrustedOrigins`), never a hardcoded origin.
+- **JSON-only bodies on `/api/v0`** (`requireBodyType`,
+  `app/router/contenttype.go`, the second `r.Use`): a request with a body
+  (`ContentLength != 0`, so chunked counts) must be `application/json`
+  (parameters such as `charset` pass; the type is exact, so
+  `application/merge-patch+json` does not), or `multipart/form-data` on an
+  upload route (`uploadRoutes`, `bodylimit.go`), which takes nothing else.
+  Otherwise 415 `unsupported_media_type`, "request body must be …". A bodyless
+  request (logout without a token, task cancel) passes. It runs before the auth
+  guard, so a forged `text/plain` post gets 415, not 401, and the `text/plain`
+  login CSRF is closed even on a browser without `Sec-Fetch-Site`. `/rest` is
+  untouched: Subsonic clients post forms (D4).
+- **Host check, `none` only** (`hostGuard`, `app/router/hostguard.go`): wraps
+  the whole mux between `SecurityHeaders` and `limitBody`. The `Host` (port,
+  IPv6 brackets and one trailing dot dropped, lowercased) must be `localhost`,
+  `127.0.0.1`, `::1`, the `BindIp` literal or a `Server.AllowedHosts` entry
+  (`AppCfg.allowedHosts`, `app/cmd/config.go`; logged once at startup).
+  Otherwise 421 `host_not_allowed`, "host X is not in Server.AllowedHosts", or
+  under `/rest/` the Subsonic envelope (HTTP 200, error 0, "host not allowed",
+  `subsonic.WriteHostNotAllowed`). It stops DNS rebinding: a page whose name an
+  attacker re-points at `127.0.0.1` arrives with its own name as `Host`. Only
+  in `none` (D2): in the other modes the session cookie is bound to the host
+  the user signed in on, so a rebound name carries none, and proxied setups
+  need no extra config. An empty `router.Cfg.AllowedHosts` skips the check
+  (fail open), so `allowedHosts()` is never empty in `none`
+  (`TestAllowedHostsDefaultAuthNone`).
+- **`/rest` write gate, `none` only** (`subsonic.WithSameSiteWrites`,
+  `refuseCrossSite`): every endpoint `subsonic.Register` mounts through
+  `registerWrite` — `updateArtist`/`updateAlbum`/`updateGenre`,
+  `create`/`update`/`deletePlaylist`, `savePlayQueue[ByIndex]`, `star`,
+  `unstar`, `scrobble`, `setRating`,
+  `create`/`update`/`deleteInternetRadioStation` — refuses `Sec-Fetch-Site:
+  cross-site` or `same-site`, whatever the method (Subsonic writes are often
+  GET), with error 50 "cross-site request refused". No `Sec-Fetch-Site`
+  (Subsonic apps, the player's Rust transport) passes. A new write endpoint
+  goes through `registerWrite`; `TestEveryWriteEndpointIsGated` fails on a
+  write-named route that does not. Only in `none` and only writes (D3):
+  elsewhere the token in the request protects `/rest`, and reads stay open
+  because the desktop player loads covers and streams cross-site.
+
+**What operators meet.** Behind a proxy that rewrites `Host` (nginx
+`proxy_pass` without `proxy_set_header Host $host`) a browser that sends no
+`Sec-Fetch-Site` compares its Origin with the rewritten Host and gets 403 on
+every write; current browsers all send `Sec-Fetch-Site: same-origin` and pass,
+but forward the Host anyway. `http://tauri.localhost` is a real browser origin
+(`*.localhost` resolves to loopback), so a local process serving port 80 could
+pose as the player; that needs code already running on the machine and is
+accepted. A `none` server reached by a LAN name, or through a proxy that
+forwards the public Host, answers 421 until the name is in
+`Server.AllowedHosts` (the startup log line and the 421 detail name the key).
+A browser-based Subsonic client served from another origin loses its writes
+on a `none` server (error 50; reads work, native apps are unaffected): run an
+authenticated mode for it. In development, `VITE_SERVER_URL_V0` pointing the
+Vite dev server at the Go server's port is same-site and its writes get 403:
+use the Vite proxy (`webui/vite.config.ts`), same-origin to the browser. The
+observability server (`obsHandler`, its own port, off by default, read-only
+metrics) has no Host check: keep it off the public interface.
 
 ## Shared machinery (built once, used by both modes)
 
@@ -228,7 +309,9 @@ Why token-only on `/rest` instead of also chaining the session cookie there:
 one auth path on the most compliance-sensitive surface in both modes (halves
 the test matrix), and CSRF vanishes from `/rest` — Subsonic is full of
 GET-with-side-effects (`star`, `deletePlaylist`), which a cookie-authenticated
-API would have to defend; tokens moot it. Only `/api/v0` needs CSRF thought.
+API would have to defend; tokens moot it. Only `/api/v0` needs CSRF thought —
+except in auth `none`, where `/rest` takes no token at all, hence the `none`
+write gate (see "Cross-origin requests, Content-Type and Host").
 
 ## Mode: native (builtin login) — session layer implemented
 
@@ -244,7 +327,7 @@ handlers read identity via `cookieauth.CtxGetUserData`), and
 | Surface | Protected by |
 |---|---|
 | `/` (SPA shell) | open (login view is part of the SPA) |
-| `/api/v0/auth/login`, `/logout` | the login handler itself |
+| `/api/v0/auth/login`, `/logout` | the login handler, after the cross-origin and Content-Type checks |
 | `/api/v0` (rest of it) | `cookieauth` session cookie, three tiers: public bootstrap (`/me`, `/health`, `/version`), session-scoped (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]`, `/api/v0/auth/password`, `/api/v0/auth/logout-others` — any authenticated role), and admin default (`sessionGuard` in `app/router/api_v0.go`) |
 | `/rest` | Subsonic PAT verifier (apiKey, or u+t+s / u+p against usertoken PATs) — errors 40/41/43/44 |
 
@@ -592,7 +675,15 @@ explicit wildcard (`0.0.0.0`, `::`) is a startup error, and a specific address
 (`getAppCfg` / `isWildcardBind` in `app/cmd/config.go`). The authenticated
 modes are unrestricted: they protect the surface themselves, so `BindIp`
 defaults to every interface there. The restriction covers the main server
-only, not the (default-off) observability server. Still open: in `none` mode
+only, not the (default-off) observability server. Under `none` the server also
+answers only the Host names of `localhost`, `127.0.0.1`, `::1`, `BindIp` and
+`Server.AllowedHosts` (421 otherwise; see "Cross-origin requests, Content-Type
+and Host"). `Server.AllowedHosts` takes exact host names and IP literals —
+no port, scheme, path or wildcard; `MUSIC.LAN.` and `[fe80::1]` are
+normalised — validated at config load (`checkServerCfg`); it is ignored
+outside `none`, with a startup info line saying so. An operator who reaches a
+`none` server by a LAN name, or through a proxy that keeps the public Host,
+must list that name. Still open: in `none` mode
 there is no user store at all (`setupNativeAuth` returns nils), so nothing can
 be created, edited or reset until the method changes — a 1.0 decision in
 TODO.md, not settled policy.

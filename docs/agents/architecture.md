@@ -519,7 +519,8 @@ and `Referrer-Policy: strict-origin-when-cross-origin`. Because they are set
 first, a handler's own `Set` replaces them: the metadata editor's pictures keep
 `default-src 'none'; sandbox` (`handlers/metadata/imagesafety.go`). Not
 `no-referrer` globally: it makes browsers send `Origin: null` on the SPA's own
-POSTs, which the cross-origin check refuses; third-party `<img>` tags carry
+POSTs, which the `/api/v0` cross-origin check (`newCrossOrigin`) refuses on a
+browser that sends no `Sec-Fetch-Site`; third-party `<img>` tags carry
 `referrerpolicy="no-referrer"` instead (see [frontend.md](frontend.md)). There is
 no `<meta>` CSP in `webui/index.html`: the desktop player sets its window's CSP
 in its own `tauri.conf.json`. A new third-party resource type in the SPA (a
@@ -543,11 +544,25 @@ answers any decode error, an oversized chunked body included, with 400
 global cap and keep their own: 12 MiB for the metadata editor's pictures and
 artist images, about 6 MB for the `/rest` cover uploads. A new upload route must
 join that list and cap its body itself; until it does, it fails closed at
-1 MiB. Both `http.Server`s (`app/cmd/server.go` `newHTTPServer`) set
+1 MiB, and on `/api/v0` its multipart body gets 415 (`requireBodyType` reads
+the same list). Both `http.Server`s (`app/cmd/server.go` `newHTTPServer`) set
 `ReadHeaderTimeout` 5s, `ReadTimeout` 2m (a 12 MiB upload on a slow link) and
 `IdleTimeout` 2m, and deliberately no `WriteTimeout`, which would cut audio
 streams. `ReadTimeout` never cuts a response: net/http lifts the read deadline
 once the request is read, so the stream handlers need nothing of their own.
+
+**Middleware order.** `MainAppHandler.handler` is `wrapRouter`'s
+`SecurityHeaders(hostGuard(limitBody(r)))`, `hostGuard` only when
+`router.Cfg.AllowedHosts` is set (auth `none`: a Host outside it is 421, or the
+Subsonic envelope under `/rest`). Inside the mux the root `r.Use` chain runs
+`requestID` → query masker → the go-bumbu middleware → `jsonErrorEnvelope`, and
+the `/api/v0` subrouter adds, in every mode, the cross-origin check
+(`newCrossOrigin`, 403) → `requireBodyType` (JSON, or multipart on
+`uploadRoutes`, else 415) → `sessionGuard`/`headerGuard`, so a forged request
+is refused before any session lookup. `/rest` gets neither of the two; in
+`none` its write endpoints refuse a cross-site or same-site `Sec-Fetch-Site`
+(`subsonic.WithSameSiteWrites`, error 50). Rules and reasons:
+[authentication.md](authentication.md#cross-origin-requests-content-type-and-host).
 
 **`middleware.Cfg.JsonErrors` must stay `false`.** It wraps *every* error body
 blindly, escaping our JSON into a string field — the client then receives a

@@ -585,7 +585,14 @@ presented via `t`/`p` — the login password never works on `/rest`; clients sho
 show "configure a token"), 43 (`apiKey` mixed with `u`/`p`/`t`/`s`), 44 (invalid
 key), 0 (verifier I/O failure). Credential values (`apiKey`/`t`/`s`/`p`) are
 masked (`param=***`) in the request log's `RequestURI`. Auth "none"
-(dev/trusted-LAN mode) keeps the fixed owner `"admin"` and `/rest` open. Full
+(dev/trusted-LAN mode) keeps the fixed owner `"admin"` and `/rest` open, with
+two guards since no credential protects it: the write endpoints (those
+`Register` mounts through `registerWrite`) refuse a browser request marked
+`Sec-Fetch-Site: cross-site` or `same-site` with error 50 "cross-site request
+refused" (`subsonic.WithSameSiteWrites`; a new write endpoint goes through
+`registerWrite`, `TestEveryWriteEndpointIsGated` pins it), and a `Host` outside
+`Server.AllowedHosts` and the loopback names gets the envelope with error 0
+"host not allowed" (`subsonic.WriteHostNotAllowed`), HTTP 200 as ever. Full
 model, including the SPA lifecycle and the Authelia trusted-header deployment,
 in [authentication.md](authentication.md).
 
