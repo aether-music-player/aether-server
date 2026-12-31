@@ -17,7 +17,7 @@ The Go module is the repo root, so every target below runs from there;
 |---|---|
 | `make test` | `go test ./... -cover` — the fast Go suite |
 | `make ui-test` | `cd webui && npm test` = `vue-tsc --noEmit` + `vitest run` |
-| `make lint` | `golangci-lint run` (v2 config; CI pins v2.12.2 to avoid gosec ruleset skew) |
+| `make lint` | `go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run` (v2 config; the Makefile variable `GOLANGCI_LINT_VERSION`, v2.16.0, matches the CI pin so gosec rules do not skew and Go 1.27 typechecks; no system install needed) |
 | `make coverage` | **per-package** total over `./internal/...`, threshold **70%** each |
 | `make benchmark` | `go test -bench=. ./...` |
 | `make license-check` | `go-licence-detector` against `allowedLicenses.json` / `overrideLicenses.json` |
@@ -84,7 +84,9 @@ The Go module is the repo root, so every target below runs from there;
   MusicBrainz tags — tag with Picard to exercise those.
 - `make run-ui` — rebuilds the SPA, copies it into `app/spa/files/ui`,
   then runs the server.
-- `cd webui && npm run dev` — Vite dev server for UI work (set
-  `VITE_SERVER_URL_V0` if not proxying).
+- `cd webui && npm run dev` — Vite dev server for UI work; its proxy sends
+  `/api` and `/rest` to `localhost:8075`. Do not point `VITE_SERVER_URL_V0` at
+  the Go server's port instead: that page is same-site, not same-origin, and
+  the `/api/v0` cross-origin check refuses its writes with 403.
 
 See [releasing.md](releasing.md) for the release-time gates.

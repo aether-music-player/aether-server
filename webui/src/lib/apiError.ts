@@ -77,6 +77,11 @@ function unwrapNested(msg: string): string {
     return current.startsWith('{') ? '' : current
 }
 
+/** apiErrorStatus is the HTTP status of a failed request, undefined without an answer. */
+export function apiErrorStatus(err: unknown): number | undefined {
+    return responseStatus(err)
+}
+
 /**
  * apiErrorMessage extracts a human-readable message from anything thrown by the
  * API layer, falling back to `fallback` when the error carries nothing useful.

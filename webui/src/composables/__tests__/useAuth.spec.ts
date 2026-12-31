@@ -398,6 +398,28 @@ describe('useAuth', () => {
         expect(sessionLostUnexpectedly.value).toBe(true)
     })
 
+    // A notice left for the login view (a password change that answered 500)
+    // survives the logout and is gone once the user is signed in again.
+    it('keeps a login notice through the logout and clears it after a fresh login', async () => {
+        const { loginNotice } = await import('@/lib/authState')
+        getMe.mockResolvedValue(meAlice)
+        logout.mockResolvedValue(undefined)
+        login.mockResolvedValue({ done: true })
+        const auth = withAuth()
+        await flushPromises()
+
+        loginNotice.value = 'Your password may have changed.'
+        getMe.mockResolvedValue(meAnonymous)
+        await auth.logout.mutateAsync()
+        await flushPromises()
+        expect(loginNotice.value).toBe('Your password may have changed.')
+
+        getMe.mockResolvedValue(meAlice)
+        await auth.login.mutateAsync({ username: 'alice', password: 'pw', rememberMe: false })
+        await flushPromises()
+        expect(loginNotice.value).toBe('')
+    })
+
     // An expired session scrubs the device exactly like an explicit logout.
     it('stops playback and empties localStorage when the session expires', async () => {
         getMe.mockResolvedValue(meAlice)

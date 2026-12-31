@@ -506,7 +506,7 @@ func TestInventory_FolderSlotMixedOnlyWhenContentsDiffer(t *testing.T) {
 func TestInventory_FolderArtInLaterDiscDirServesCorrectBytes(t *testing.T) {
 	root := t.TempDir()
 	_, two := mkDiscDirs(t, root) // CD 1 deliberately has no cover file.
-	cd2Cover := []byte("CD2-COVER-BYTES")
+	cd2Cover := jpegBytes(t) // real image bytes: only decodable images are served
 	if err := os.WriteFile(filepath.Join(two, "cover.png"), cd2Cover, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +566,7 @@ func TestPictureImage_ServesFolderFileByType(t *testing.T) {
 	if err := os.Mkdir(albumDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	backBytes := []byte("BACK-COVER-BYTES")
+	backBytes := jpegBytes(t) // real image bytes: only decodable images are served
 	if err := os.WriteFile(filepath.Join(albumDir, "cover.png"), pngBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1281,9 +1281,9 @@ func TestPictureCandidates_RateLimitedReturns429(t *testing.T) {
 	}
 }
 
-// The image download shares the mapping: staging a Cover Art Archive URL that
-// the archive then refuses must not answer with a raw Go error either.
-func TestApplyPicture_DownloadUpstreamErrorIsHumanReadable(t *testing.T) {
+// A failed image download answers the generic fetch failure, never a raw Go
+// error nor the upstream kind (see pictures_ssrf_test.go).
+func TestApplyPicture_DownloadUpstreamErrorIsGeneric(t *testing.T) {
 	root := t.TempDir()
 	ca := stubCoverArt{err: &outbound.Error{
 		Service: "Cover Art Archive",
@@ -1305,17 +1305,10 @@ func TestApplyPicture_DownloadUpstreamErrorIsHumanReadable(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("status %d, want 502: %s", w.Code, w.Body.String())
-	}
 	if ct := w.Header().Get("Content-Type"); ct != "application/problem+json" {
 		t.Fatalf("Content-Type = %q, want application/problem+json", ct)
 	}
-	var body problemjson.Details
-	_ = json.Unmarshal(w.Body.Bytes(), &body)
-	if !strings.Contains(body.Detail, "Cover Art Archive") || problemjson.Slug(body.Type) != "upstream_error" {
-		t.Fatalf("unexpected error body: %s", w.Body.String())
-	}
+	assertFetchFailed(t, w)
 }
 
 func TestPictureCandidates_RequiresMBID(t *testing.T) {
@@ -1709,11 +1702,11 @@ func TestInventory_OversizedBodyIsRejected(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for an over-cap body, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for an over-cap body, got %d: %s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "too large") {
-		t.Fatalf("expected a body-too-large message, got: %s", w.Body.String())
+	if !strings.Contains(w.Body.String(), "payload_too_large") {
+		t.Fatalf("expected a payload_too_large problem, got: %s", w.Body.String())
 	}
 }
 

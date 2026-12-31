@@ -12,7 +12,9 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
+	"github.com/aether-music-player/aether-server/libs/netguard"
 	"github.com/go-bumbu/http/outbound"
 )
 
@@ -23,6 +25,16 @@ const requestsPerSecond = 1.0
 
 // serviceName is what the user sees when the archive misbehaves.
 const serviceName = "Cover Art Archive"
+
+// fetchTimeout bounds one request, redirects included (outbound's default).
+const fetchTimeout = 20 * time.Second
+
+// Hosts are the only hosts the client fetches from, subdomains included: the
+// archive itself, and archive.org, where its images redirect
+// (coverartarchive.org -> archive.org -> a storage node such as
+// dn711103.ca.archive.org). Downloads take an image URL from the caller, so
+// this list is what keeps them on the archive.
+var Hosts = []string{"coverartarchive.org", "archive.org"}
 
 // CoverImage is a single cover candidate from the Cover Art Archive.
 type CoverImage struct {
@@ -43,6 +55,8 @@ type Client struct {
 	Doer    *outbound.Client
 }
 
+// New returns a Client for the public Cover Art Archive. Its requests go only
+// to Hosts and only to public addresses (libs/netguard), on every redirect too.
 func New(userAgent string) *Client {
 	return &Client{
 		BaseURL: "https://coverartarchive.org",
@@ -50,6 +64,7 @@ func New(userAgent string) *Client {
 			Service:   serviceName,
 			UserAgent: userAgent,
 			RPS:       float64(requestsPerSecond),
+			Client:    netguard.NewClient(netguard.Cfg{Hosts: Hosts, Timeout: fetchTimeout}),
 		}),
 	}
 }
@@ -148,7 +163,9 @@ func pickThumb(thumbs map[string]string, full string) string {
 }
 
 // DownloadImage fetches imageURL and returns its bytes and a normalized
-// extension ("jpg"/"png").
+// extension ("jpg"/"png"). A Client from New refuses a URL off Hosts or one
+// that leads to a non-public address, with an error wrapping
+// netguard.ErrRefused.
 func (c *Client) DownloadImage(ctx context.Context, imageURL string) ([]byte, string, error) {
 	resp, err := c.Doer.Get(ctx, imageURL, nil)
 	if err != nil {

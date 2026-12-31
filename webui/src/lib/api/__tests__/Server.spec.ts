@@ -315,13 +315,25 @@ describe('probeServer timeout', () => {
     })
 
     afterEach(() => {
+        vi.restoreAllMocks()
         vi.useRealTimers()
     })
 
     it('gives up after ten seconds and reports the server unreachable', async () => {
+        // jsdom's AbortSignal.timeout runs on the jsdom window's own timer, which
+        // fake timers do not reach; stand in a browser-equivalent on the faked clock.
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+            const controller = new AbortController()
+            setTimeout(
+                () => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')),
+                ms
+            )
+            return controller.signal
+        })
         neverAnswers()
 
         const { before, after } = await outcomeOverTime()
+        expect(timeout).toHaveBeenCalledWith(10_000)
 
         expect(before).toBe('pending')
         expect(after).toBeInstanceOf(ServerUnreachableError)

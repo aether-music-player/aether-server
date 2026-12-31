@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -127,9 +128,9 @@ func TestGetStarredByLibrary(t *testing.T) {
 func TestGetStarredIncludesPlaylistsNewestFirst(t *testing.T) {
 	s := testStore(t)
 	db := s.DB()
-	older := model.Playlist{Name: "Older"}
-	newer := model.Playlist{Name: "Newer"}
-	unstarred := model.Playlist{Name: "Plain"}
+	older := model.Playlist{Name: "Older", Owner: "admin"}
+	newer := model.Playlist{Name: "Newer", Owner: "admin"}
+	unstarred := model.Playlist{Name: "Plain", Owner: "admin"}
 	db.Create(&older)
 	db.Create(&newer)
 	db.Create(&unstarred)
@@ -149,6 +150,52 @@ func TestGetStarredIncludesPlaylistsNewestFirst(t *testing.T) {
 	}
 	if starred.Playlists[0].Name != "Newer" || starred.Playlists[1].Name != "Older" {
 		t.Fatalf("expected [Newer Older], got [%s %s]", starred.Playlists[0].Name, starred.Playlists[1].Name)
+	}
+}
+
+// A star on another user's private playlist must not reveal its name through
+// GetStarred, whether the star was planted directly or the playlist turned
+// private after it was starred. The star row itself stays (read-time filter).
+func TestGetStarredHidesOtherUsersPrivatePlaylists(t *testing.T) {
+	s := testStore(t)
+	db := s.DB()
+	own := model.Playlist{Name: "Mine", Owner: "alice"}
+	public := model.Playlist{Name: "Shared", Owner: "bob", Public: true}
+	private := model.Playlist{Name: "Secret", Owner: "bob"}
+	db.Create(&own)
+	db.Create(&public)
+	db.Create(&private)
+	for _, id := range []uint{own.ID, public.ID, private.ID} {
+		if err := s.Star("alice", "playlist", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	names := func() []string {
+		t.Helper()
+		starred, err := s.GetStarred("alice", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, pl := range starred.Playlists {
+			out = append(out, pl.Name)
+		}
+		return out
+	}
+	if got := names(); len(got) != 2 || slices.Contains(got, "Secret") {
+		t.Fatalf("starred playlists = %v, want Mine and Shared only", got)
+	}
+
+	db.Model(&public).Update("public", false)
+	if got := names(); len(got) != 1 || got[0] != "Mine" {
+		t.Fatalf("after bob made Shared private: starred playlists = %v, want [Mine]", got)
+	}
+
+	var n int64
+	db.Model(&model.StarredItem{}).Where("owner = ? AND item_type = 'playlist'", "alice").Count(&n)
+	if n != 3 {
+		t.Fatalf("star rows = %d, want 3 (filter at read time, rows stay)", n)
 	}
 }
 

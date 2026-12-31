@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	apptasks "github.com/aether-music-player/aether-server/app/tasks"
 	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/go-bumbu/http/problemjson"
@@ -195,7 +196,7 @@ func (h *Handler) CreateSchedule() http.Handler {
 		}
 		var body CreateScheduleRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+			problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 			return
 		}
 		// An explicit `{"params":null}` decodes to the 4 bytes "null"; treat it as
@@ -261,7 +262,7 @@ func (h *Handler) PatchSchedule() http.Handler {
 		}
 		var body PatchScheduleRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+			problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 			return
 		}
 		// An explicit JSON null (`{"params":null}`) decodes to the 4 bytes

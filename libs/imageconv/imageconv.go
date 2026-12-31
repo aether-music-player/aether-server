@@ -45,17 +45,28 @@ func IsJPEG(data []byte) bool {
 	return len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF
 }
 
+// CheckSize reads only the image header of data, so it costs no decode: it
+// fails with ErrUndecodable when data is not an image in a registered format
+// and with ErrTooLarge when the image declares more than MaxPixels. Call it
+// before image.Decode on bytes from outside.
+func CheckSize(data []byte) error {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUndecodable, err)
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
+		return fmt.Errorf("%w: %dx%d is above %d pixels", ErrTooLarge, cfg.Width, cfg.Height, MaxPixels)
+	}
+	return nil
+}
+
 // ToJPEG returns data as a JPEG. The image header is checked first: input that
 // is not a decodable image fails with ErrUndecodable, one above MaxPixels with
 // ErrTooLarge. JPEG input is then returned as-is; any other format is decoded
 // (an animated GIF keeps its first frame) and encoded with EncodeJPEG.
 func ToJPEG(data []byte) ([]byte, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUndecodable, err)
-	}
-	if int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
-		return nil, fmt.Errorf("%w: %dx%d is above %d pixels", ErrTooLarge, cfg.Width, cfg.Height, MaxPixels)
+	if err := CheckSize(data); err != nil {
+		return nil, err
 	}
 	if IsJPEG(data) {
 		return data, nil

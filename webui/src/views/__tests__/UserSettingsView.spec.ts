@@ -44,7 +44,8 @@ vi.mock('@/composables/useTokens', () => ({
         mutate: mockRevokeToken,
         isPending: ref(false),
         variables: ref(undefined)
-    })
+    }),
+    useLogoutOtherDevices: () => ({ mutate: vi.fn(), isPending: ref(false) })
 }))
 
 import UserSettingsView from '@/views/UserSettingsView.vue'

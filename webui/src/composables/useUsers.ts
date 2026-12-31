@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { useToast } from 'primevue/usetoast'
 import * as UsersApi from '@/lib/api/Users'
 import type { MeResponse, MeUser, User, CreateUserInput, UpdateUserInput } from '@/types/users'
-import { apiErrorMessage, apiFieldErrors } from '@/lib/apiError'
+import { apiErrorMessage, apiErrorStatus, apiFieldErrors } from '@/lib/apiError'
 import { isDesktopApp, serverUrl, sessionKind } from '@/lib/host'
 import { subsonicClient } from '@/lib/api/subsonic'
 import { subsonicReady } from '@/lib/subsonicSession'
@@ -114,6 +114,9 @@ export function useCreateUser() {
     })
 }
 
+const PASSWORD_MAY_HAVE_CHANGED =
+    "The password may have changed, but the user's other sessions or app passwords may not have been removed, and the other changes may not have been saved. Save again to retry."
+
 export function useUpdateUser() {
     const qc = useQueryClient()
     const toast = useToast()
@@ -129,10 +132,21 @@ export function useUpdateUser() {
                 life: 3000
             })
         },
-        onError: (err: any) => {
+        onError: (err: any, { input }) => {
             // A 422 names the bad field in errors[]; the dialog shows it inline,
             // so toasting would double-report the same message.
             if (apiFieldErrors(err).length > 0) return
+            // The masked 500 cannot say whether a new password was written; the
+            // server sets it first and stops there, so the rest was not saved.
+            // Sticky, so the admin can read it before saving again.
+            if (input.password && apiErrorStatus(err) === 500) {
+                toast.add({
+                    severity: 'error',
+                    summary: 'Failed to update user',
+                    detail: PASSWORD_MAY_HAVE_CHANGED
+                })
+                return
+            }
             toast.add({
                 severity: 'error',
                 summary: 'Failed to update user',

@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/artistimage"
 	"github.com/aether-music-player/aether-server/internal/model"
 	"github.com/aether-music-player/aether-server/internal/store"
@@ -450,12 +451,7 @@ func (h *Handler) parseID(w http.ResponseWriter, r *http.Request) (uint, bool) {
 func (h *Handler) decode(w http.ResponseWriter, r *http.Request, into any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(into); err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			h.Problems.Write(w, r, http.StatusRequestEntityTooLarge, "validation_error", "the request body is too large")
-			return false
-		}
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON body")
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON body")
 		return false
 	}
 	return true

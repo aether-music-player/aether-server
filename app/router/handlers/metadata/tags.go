@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/aether-music-player/aether-server/internal/tags"
@@ -65,7 +66,7 @@ func (h *TagsHandler) reindex(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxSelectionBodyBytes)
 	var body reindexRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	folder, ok := resolveSelection(h.Folders, w, r, body.ScanFolder, body.Paths, 1, maxWritePaths, h.Problems)
@@ -133,8 +134,8 @@ func (h *TagsHandler) folders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No symlinks here, unlike the library path picker: this tree is confined to
-	// the scan folder root by ResolveInRoot, which checks paths lexically, so
-	// a followed link would be a way out of the root.
+	// the scan folder root by ResolveInRoot, which refuses a link out of the
+	// root, so offering one would only lead to an error.
 	folders, err := metadataedit.ListFolders(abs, metadataedit.ListFoldersOptions{})
 	if err != nil {
 		h.Problems.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
@@ -311,7 +312,7 @@ func (h *TagsHandler) updateTracks(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxSelectionBodyBytes)
 	var body updateRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	if msg := validateUpdateFields(body.Fields); msg != "" {

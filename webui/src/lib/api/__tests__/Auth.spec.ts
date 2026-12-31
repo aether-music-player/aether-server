@@ -42,6 +42,25 @@ describe('Auth API', () => {
         expect(post).toHaveBeenCalledWith('/auth/logout', undefined, { timeout: 10_000 })
     })
 
+    it('signs out the other devices, keeping the given spa token, and returns the counts', async () => {
+        post.mockResolvedValue({ data: { sessionsEnded: 2, tokensRevoked: 3 } })
+
+        const res = await Auth.logoutOtherDevices('spa-token-1')
+
+        expect(post).toHaveBeenCalledWith('/auth/logout-others', { tokenId: 'spa-token-1' })
+        expect(res).toEqual({ sessionsEnded: 2, tokensRevoked: 3 })
+    })
+
+    // The endpoint is a JSON POST: without a spa token it still sends a JSON
+    // object, never an empty body.
+    it('posts an empty JSON object when there is no spa token to keep', async () => {
+        post.mockResolvedValue({ data: { sessionsEnded: 0, tokensRevoked: 0 } })
+
+        await Auth.logoutOtherDevices()
+
+        expect(post).toHaveBeenCalledWith('/auth/logout-others', {})
+    })
+
     it('changes the password by PUT-ing the current and new values', async () => {
         put.mockResolvedValue({ data: null })
         await Auth.changePassword('old-pw', 'new-pw')

@@ -7,10 +7,14 @@ package users
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/store"
 	"github.com/go-bumbu/http/problemjson"
 	"github.com/go-bumbu/userauth"
@@ -28,6 +32,11 @@ const BcryptDifficulty = 12
 // passwords sharing the first 72 bytes verify as equal, so longer inputs are
 // rejected instead of silently truncated.
 const maxPasswordLen = 72
+
+// MinPasswordLen is the shortest password aether accepts, counted in runes
+// (what the user sees, as userauth's password.Opts.MinLength does), not bytes.
+// 8 is the NIST minimum.
+const MinPasswordLen = 8
 
 // AdminGroup is the group membership that makes a user an admin. Group names
 // are opaque to the userauth library — this constant is aether's only policy
@@ -49,8 +58,61 @@ var tokenShapedLogin = regexp.MustCompile(`^[0-9a-z]{10}$`)
 
 type Handler struct {
 	Users *user.Service
+	// Tokens removes a user's PATs when an admin sets their password.
+	Tokens TokenPurger
 	// Problems writes this handler's application/problem+json error responses.
 	Problems *problemjson.Writer
+	// Logger records a password change whose cleanup failed. Nil discards.
+	Logger *slog.Logger
+}
+
+func (h *Handler) logger() *slog.Logger {
+	if h.Logger != nil {
+		return h.Logger
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
+// TokenPurger removes every PAT of a user (patdb.Store satisfies it).
+type TokenPurger interface {
+	PurgeUser(userID string) error
+}
+
+// ErrTokenPurgeFailed reports that a password was written but the user's PATs
+// could not be removed.
+var ErrTokenPurgeFailed = errors.New("password changed, but the user's tokens could not be removed")
+
+// PasswordCleanupFailedDetail is the problem detail of the 500 a password
+// change answers when the password was written but ending the user's sessions
+// or removing their tokens failed.
+const PasswordCleanupFailedDetail = "password changed, but other sessions or tokens could not be removed"
+
+// SetPassword stores hash as the user's new password, as a credential change:
+// SetPasswordHash, which ends every session of the user through
+// OnCredentialChange, then PurgeUser on tokens, even when ending the sessions
+// failed. Every password change site calls it (self change, admin PUT, CLI
+// reset); the purge is not an OnCredentialChange revoker because that also
+// fires on a disable, which must keep the PATs.
+//
+// A nil error means everything is done. An error for which PasswordWritten
+// reports true means the password WAS written but the cleanup failed; it wraps
+// user.ErrSessionRevocationFailed, ErrTokenPurgeFailed, or both. Any other
+// error means nothing was written.
+func SetPassword(users *user.Service, tokens TokenPurger, userID, hash string) error {
+	err := users.SetPasswordHash(userID, hash)
+	if err != nil && !errors.Is(err, user.ErrSessionRevocationFailed) {
+		return err
+	}
+	if perr := tokens.PurgeUser(userID); perr != nil {
+		err = errors.Join(err, fmt.Errorf("%w: %w", ErrTokenPurgeFailed, perr))
+	}
+	return err
+}
+
+// PasswordWritten reports whether a SetPassword error still means the
+// password was written, and only its cleanup failed.
+func PasswordWritten(err error) bool {
+	return errors.Is(err, user.ErrSessionRevocationFailed) || errors.Is(err, ErrTokenPurgeFailed)
 }
 
 // userDTO exposes both halves of the upstream identity split: id is the
@@ -232,13 +294,21 @@ func validRole(role string) error {
 // endpoint (handlers/auth) maps it to the same 422 this handler does.
 var ErrPasswordTooLong = errors.New("password must be at most 72 characters")
 
+// ErrPasswordTooShort flags a password that is present but shorter than
+// MinPasswordLen characters — well-formed but invalid, like ErrPasswordTooLong.
+var ErrPasswordTooShort = fmt.Errorf("password must be at least %d characters", MinPasswordLen)
+
 // ValidPassword is the single rule every aether password write applies: it
-// must be present and within bcrypt's 72-byte input limit. Exported so the
-// change-own-password endpoint (handlers/auth) validates identically to the
-// admin CRUD, rather than growing a second, divergent rule.
+// must be present, at least MinPasswordLen runes and within bcrypt's 72-byte
+// input limit. Exported so the change-own-password endpoint (handlers/auth)
+// and the CLI validate identically to the admin CRUD, rather than growing a
+// second, divergent rule.
 func ValidPassword(pw string) error {
 	if pw == "" {
 		return errors.New("password is required")
+	}
+	if utf8.RuneCountInString(pw) < MinPasswordLen {
+		return ErrPasswordTooShort
 	}
 	if len(pw) > maxPasswordLen {
 		return ErrPasswordTooLong
@@ -246,11 +316,18 @@ func ValidPassword(pw string) error {
 	return nil
 }
 
+// IsPasswordRuleErr reports whether err is a ValidPassword failure for a
+// present but invalid password (too short or too long), which answers 422,
+// as opposed to a missing one (400).
+func IsPasswordRuleErr(err error) bool {
+	return errors.Is(err, ErrPasswordTooShort) || errors.Is(err, ErrPasswordTooLong)
+}
+
 // writePasswordErr answers a ValidPassword failure with the right status: an
-// empty password is a missing required field (400); an over-length one is
-// well-formed but invalid (422).
+// empty password is a missing required field (400); a too-short or
+// over-length one is well-formed but invalid (422).
 func writePasswordErr(w http.ResponseWriter, r *http.Request, err error, pw *problemjson.Writer) {
-	if errors.Is(err, ErrPasswordTooLong) {
+	if IsPasswordRuleErr(err) {
 		pw.WriteValidation(w, r, err.Error(), problemjson.FieldError{Pointer: "/password", Detail: err.Error()})
 		return
 	}
@@ -260,7 +337,7 @@ func writePasswordErr(w http.ResponseWriter, r *http.Request, err error, pw *pro
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	var in createInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	in.Login = strings.TrimSpace(in.Login)
@@ -347,7 +424,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 
 	var in updateInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid JSON")
 		return
 	}
 	// Everything is validated before the store is touched: the mutations below
@@ -364,7 +441,13 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 			h.Problems.Write(w, r, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
-		if err := h.Users.SetPasswordHash(id, string(hash)); err != nil {
+		if err := SetPassword(h.Users, h.Tokens, id, string(hash)); err != nil {
+			if PasswordWritten(err) {
+				// Stop before the rest of the body, as on any mid-update failure.
+				h.logger().Error("users: password changed, but its cleanup failed", "user", id, "error", err)
+				h.Problems.Write(w, r, http.StatusInternalServerError, "internal", PasswordCleanupFailedDetail)
+				return
+			}
 			status, code := mapStoreError(err)
 			h.Problems.Write(w, r, status, code, err.Error())
 			return

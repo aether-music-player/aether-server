@@ -9,7 +9,8 @@ them (optionally against `TrustedProxies` CIDRs), provisions users on first
 sight, and derives the role live from the groups header — see the mode section
 below. Roles
 are **enforced on `/api/v0`**: a public bootstrap set, then a session-scoped
-tier (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]`) accepting any
+tier (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]`, `/api/v0/auth/password`,
+`/api/v0/auth/logout-others`) accepting any
 authenticated role, and the rest defaulting to *admin* (403 otherwise) — the
 whole surface is server administration. The SPA mirrors this via `role` in
 `/me` (`useAuth().isAdmin` hides the Admin menu entry, the artist-image editor
@@ -26,9 +27,10 @@ SPA mints a 48h `spa`-scoped token via `POST /api/v0/auth/token` on boot
 (session-scoped guard tier, token in memory only) and re-mints transparently
 on expiry (one retry per subsonic call), recovering playback streams via the
 audio element's error listener. Users create long-lived `client`-scoped tokens
-in the settings UI (UserSettingsView, native mode only). The old Sec-Fetch-Site
-CSRF mitigation is removed — tokens on `/rest` moot the concern. The plan
-below is decided (TODO.md, top section) — implement it, don't invent
+in the settings UI (UserSettingsView, native mode only). Cross-site request
+forgery is closed by the cross-origin, Content-Type and Host checks below (see
+"Cross-origin requests, Content-Type and Host"), not by `SameSite=Lax` alone.
+The plan below is decided (TODO.md, top section) — implement it, don't invent
 alternatives.
 
 ## The (Open)Subsonic auth methods (protocol recap)
@@ -61,6 +63,86 @@ the `/rest` verifier. **`/rest` is Subsonic-token-only in every mode** — no
 cookies, no headers on that surface — so the SPA is just another Subsonic
 client that happens to obtain its credential automatically. Auth handlers
 compose with OR semantics via `go-bumbu/userauth` (`handlers/auth/chain`).
+
+## Cross-origin requests, Content-Type and Host
+
+`SameSite=Lax` alone does not stop a forged request: a page on a sibling
+subdomain or another port of the same host is same-site and gets the cookie,
+a `text/plain` POST needs no CORS preflight, and in `none` there is no cookie
+to withhold. Four checks close it (AETHER-47):
+
+- **Cross-origin check on `/api/v0`, every mode** (`newCrossOrigin`,
+  `app/router/crossorigin.go`): the stdlib `http.CrossOriginProtection`, the
+  first `r.Use` on the `/api/v0` subrouter, ahead of the auth guard, so
+  `/auth/login` (login CSRF, D5) and `/auth/logout` are covered too.
+  GET/HEAD/OPTIONS pass. An unsafe request passes with `Sec-Fetch-Site:
+  same-origin` or `none` and is refused with `cross-site` or `same-site`;
+  without `Sec-Fetch-Site`, no `Origin` passes (curl, scripts, the desktop
+  player's Rust transport) and an `Origin` whose host is the request's `Host`
+  passes. Anything else is refused unless its Origin is trusted: 403
+  `forbidden`, "cross-origin request refused". Trusted are `trustedAppOrigins`
+  — `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`,
+  Tauri 2's webview origins on macOS/Linux and Windows — because whether
+  `tauri-plugin-http` sends the webview's Origin or none is unknown (D1). No
+  dev origin such as `http://localhost:1420` is trusted (D6): should the
+  player in dev mode need one, the follow-up is a config key (e.g.
+  `Server.TrustedOrigins`), never a hardcoded origin.
+- **JSON-only bodies on `/api/v0`** (`requireBodyType`,
+  `app/router/contenttype.go`, the second `r.Use`): a request with a body
+  (`ContentLength != 0`, so chunked counts) must be `application/json`
+  (parameters such as `charset` pass; the type is exact, so
+  `application/merge-patch+json` does not), or `multipart/form-data` on an
+  upload route (`uploadRoutes`, `bodylimit.go`), which takes nothing else.
+  Otherwise 415 `unsupported_media_type`, "request body must be …". A bodyless
+  request (logout without a token, task cancel) passes. It runs before the auth
+  guard, so a forged `text/plain` post gets 415, not 401, and the `text/plain`
+  login CSRF is closed even on a browser without `Sec-Fetch-Site`. `/rest` is
+  untouched: Subsonic clients post forms (D4).
+- **Host check, `none` only** (`hostGuard`, `app/router/hostguard.go`): wraps
+  the whole mux between `SecurityHeaders` and `limitBody`. The `Host` (port,
+  IPv6 brackets and one trailing dot dropped, lowercased) must be `localhost`,
+  `127.0.0.1`, `::1`, the `BindIp` literal or a `Server.AllowedHosts` entry
+  (`AppCfg.allowedHosts`, `app/cmd/config.go`; logged once at startup).
+  Otherwise 421 `host_not_allowed`, "host X is not in Server.AllowedHosts", or
+  under `/rest/` the Subsonic envelope (HTTP 200, error 0, "host not allowed",
+  `subsonic.WriteHostNotAllowed`). It stops DNS rebinding: a page whose name an
+  attacker re-points at `127.0.0.1` arrives with its own name as `Host`. Only
+  in `none` (D2): in the other modes the session cookie is bound to the host
+  the user signed in on, so a rebound name carries none, and proxied setups
+  need no extra config. An empty `router.Cfg.AllowedHosts` skips the check
+  (fail open), so `allowedHosts()` is never empty in `none`
+  (`TestAllowedHostsDefaultAuthNone`).
+- **`/rest` write gate, `none` only** (`subsonic.WithSameSiteWrites`,
+  `refuseCrossSite`): every endpoint `subsonic.Register` mounts through
+  `registerWrite` — `updateArtist`/`updateAlbum`/`updateGenre`,
+  `create`/`update`/`deletePlaylist`, `savePlayQueue[ByIndex]`, `star`,
+  `unstar`, `scrobble`, `setRating`,
+  `create`/`update`/`deleteInternetRadioStation` — refuses `Sec-Fetch-Site:
+  cross-site` or `same-site`, whatever the method (Subsonic writes are often
+  GET), with error 50 "cross-site request refused". No `Sec-Fetch-Site`
+  (Subsonic apps, the player's Rust transport) passes. A new write endpoint
+  goes through `registerWrite`; `TestEveryWriteEndpointIsGated` fails on a
+  write-named route that does not. Only in `none` and only writes (D3):
+  elsewhere the token in the request protects `/rest`, and reads stay open
+  because the desktop player loads covers and streams cross-site.
+
+**What operators meet.** Behind a proxy that rewrites `Host` (nginx
+`proxy_pass` without `proxy_set_header Host $host`) a browser that sends no
+`Sec-Fetch-Site` compares its Origin with the rewritten Host and gets 403 on
+every write; current browsers all send `Sec-Fetch-Site: same-origin` and pass,
+but forward the Host anyway. `http://tauri.localhost` is a real browser origin
+(`*.localhost` resolves to loopback), so a local process serving port 80 could
+pose as the player; that needs code already running on the machine and is
+accepted. A `none` server reached by a LAN name, or through a proxy that
+forwards the public Host, answers 421 until the name is in
+`Server.AllowedHosts` (the startup log line and the 421 detail name the key).
+A browser-based Subsonic client served from another origin loses its writes
+on a `none` server (error 50; reads work, native apps are unaffected): run an
+authenticated mode for it. In development, `VITE_SERVER_URL_V0` pointing the
+Vite dev server at the Go server's port is same-site and its writes get 403:
+use the Vite proxy (`webui/vite.config.ts`), same-origin to the browser. The
+observability server (`obsHandler`, its own port, off by default, read-only
+metrics) has no Host check: keep it off the public interface.
 
 ## Shared machinery (built once, used by both modes)
 
@@ -227,14 +309,17 @@ Why token-only on `/rest` instead of also chaining the session cookie there:
 one auth path on the most compliance-sensitive surface in both modes (halves
 the test matrix), and CSRF vanishes from `/rest` — Subsonic is full of
 GET-with-side-effects (`star`, `deletePlaylist`), which a cookie-authenticated
-API would have to defend; tokens moot it. Only `/api/v0` needs CSRF thought.
+API would have to defend; tokens moot it. Only `/api/v0` needs CSRF thought —
+except in auth `none`, where `/rest` takes no token at all, hence the `none`
+write gate (see "Cross-origin requests, Content-Type and Host").
 
 ## Mode: native (builtin login) — session layer implemented
 
 Aether is its own identity provider — a built-in equivalent of the Authelia
 path. `userauth` ships every piece: `flow/login` + `flow/login/handlers.JSON`
 (the JSON login transport over a password-only policy; TOTP 2FA can be added
-to the same flow later), `cookieauth.Manager` (gorilla-sessions cookie;
+to the same flow later), `cookieauth.Manager` in its registry flavour (the
+cookie carries only a session ID; the session lives in `service/session`;
 implements the chain `AuthHandler` interface; `LoginUser`/`LogoutUser`;
 handlers read identity via `cookieauth.CtxGetUserData`), and
 `userstore/userdb` (GORM-backed user store on aether's SQLite).
@@ -242,8 +327,8 @@ handlers read identity via `cookieauth.CtxGetUserData`), and
 | Surface | Protected by |
 |---|---|
 | `/` (SPA shell) | open (login view is part of the SPA) |
-| `/api/v0/auth/login`, `/logout` | the login handler itself |
-| `/api/v0` (rest of it) | `cookieauth` session cookie, three tiers: public bootstrap (`/me`, `/health`, `/version`), session-scoped (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]` — any authenticated role), and admin default (`sessionGuard` in `app/router/api_v0.go`) |
+| `/api/v0/auth/login`, `/logout` | the login handler, after the cross-origin and Content-Type checks |
+| `/api/v0` (rest of it) | `cookieauth` session cookie, three tiers: public bootstrap (`/me`, `/health`, `/version`), session-scoped (`/api/v0/auth/token`, `/api/v0/auth/tokens[/*]`, `/api/v0/auth/password`, `/api/v0/auth/logout-others` — any authenticated role), and admin default (`sessionGuard` in `app/router/api_v0.go`) |
 | `/rest` | Subsonic PAT verifier (apiKey, or u+t+s / u+p against usertoken PATs) — errors 40/41/43/44 |
 
 Implementation notes (`app/router/handlers/auth`, `app/cmd/session.go`):
@@ -253,9 +338,33 @@ Implementation notes (`app/router/handlers/auth`, `app/cmd/session.go`):
   credential-shaped failure. `sessionRenew` is the "remember me" bit: it opts
   the session into rolling renewal (24h window renewed on activity, 30-day
   hard cap) instead of the fixed 24h window.
-- Cookie keys are generated once and persisted in `<DataDir>/session.keys`
-  so sessions survive restarts; the cookie is `SameSite=Lax`, not `Secure`,
-  because aether commonly runs plain-HTTP on a LAN.
+- **Sessions are server-side.** `newSessionService` (`app/cmd/session.go`)
+  builds userauth's `service/session` registry over `sessiondb` — the
+  `user_sessions` table, which `sessiondb.New` migrates itself like the other
+  userauth stores (not in `model.Migrate`) — and `newSessionManager` runs
+  `cookieauth` in its registry flavour: the `_aether_login` cookie carries only
+  a session ID, signed and encrypted with keys generated once in
+  `<DataDir>/session.keys` (kept so sessions survive restarts). Every
+  authenticated request is an `Access` on the registry, so deleting the row ends
+  the session wherever its cookie is — a copied cookie included. Policy (D4,
+  unchanged from the stateless store): a 24h idle window (`sessionIdle`), fixed
+  from login without remember-me, rolling with it (`Access` renews it and
+  touches the row at most every 2 min); a 30-day absolute cap
+  (`sessionAbsolute`) — never above 30d, where securecookie's own timestamp
+  check stops the cookie decoding; at most 10 sessions per user
+  (`maxSessionsPerUser`), a new login evicting the oldest. The switch from the
+  stateless store signs **everyone out once** after the upgrade: an old cookie
+  does not decode as a session ID and reads as anonymous (no compat, by design).
+- The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` **only on a direct TLS
+  connection**. The registry flavour always sets `Secure`; `plainHTTPSessions`
+  (`handlers/auth/plainhttp.go`), wrapping the manager at its two cookie writes
+  (login, logout), drops it when `r.TLS == nil`, because aether commonly runs
+  plain-HTTP on a LAN, where a browser drops a Secure cookie and login never
+  sticks (D1, D8). Behind a TLS-terminating proxy `r.TLS` is nil too, so the
+  cookie goes out without `Secure` there, as it did before the registry:
+  `X-Forwarded-Proto` is not read yet (honouring it from `Server.TrustedProxies`
+  is a later task). The wrapper is mechanism meant to move upstream as a
+  userauth `Cfg` option.
 - The SPA gate lives in `App.vue` + `useAuth()`: `/me` bootstraps, the login
   view replaces the whole app (not a route) while `authMethod` is `native`
   and `user` is null (in the desktop app also while no server is chosen or
@@ -279,13 +388,83 @@ Implementation notes (`app/router/handlers/auth`, `app/cmd/session.go`):
 
 - `sessionGuard` re-reads the user row on every request and 403s a **disabled**
   user, so the `Enabled` kill-switch closes sessions that are already open — not
-  just future logins. Without it a disabled admin kept its cookie and could
-  re-enable itself through the same API, and could still mint `/rest` tokens
-  (the check sits before the session-scoped tier for exactly that reason).
+  just future logins. A disable already ends the user's sessions in the registry
+  (below), so an old cookie normally gets 401 by then; the guard stays as belt
+  and braces should that revocation fail. Without it a disabled admin would keep
+  its cookie and could re-enable itself through the same API, and could still
+  mint `/rest` tokens (the check sits before the session-scoped tier for exactly
+  that reason).
   `/me` instead reports a disabled user as anonymous: it is public-tier, and
   reporting no identity is what makes the SPA fall back to the login view.
   `pat.Verify` enforces the same flag on `/rest`, so a disabled user is closed
   out on every surface. Matches `headerGuard` in proxy mode.
+
+### What ends a session
+
+Each of these acts server-side, so it reaches every copy of the cookie:
+
+- **Logout** (`POST /auth/logout`) deletes this session's row, clears the
+  cookie, and best-effort revokes the one `spa` token the body names
+  (`{tokenId}`).
+- **Password change** — self (`PUT /auth/password`), admin
+  (`PUT /api/v0/users/{id}` with a `password`) and CLI
+  (`aether user reset-password`) — all go through `usersHandler.SetPassword`
+  (`handlers/users/users.go`): `SetPasswordHash` ends **every** session of the
+  user, the caller's included (the session service is the user service's
+  `OnCredentialChange` revoker, wired in `newUserStore` for the server and the
+  CLI alike), then `PurgeUser` on the PAT store deletes **every PAT** of the
+  user, `spa` and client alike, since a stolen cookie can mint client PATs too
+  (D2). The purge is an explicit call at the three sites, not an
+  `OnCredentialChange` revoker, because that hook also fires on a disable, which
+  must keep the PATs (D5); it runs even when ending the sessions failed. When the
+  password was written but either cleanup failed, the HTTP sites answer **500**
+  `internal` with the detail "password changed, but other sessions or tokens
+  could not be removed" — the self change still clears the caller's cookie, the
+  admin PUT stops before applying `enabled`/role from the same body — and the
+  CLI says `password updated for "<login>", but …` (D7). In production the
+  problem writer masks bodies (`problems.New(true)`), so that 500 reaches the
+  client without its detail; only the server log, matched by the body's request
+  reference, says the password did change. The SPA therefore treats any 500
+  from these calls as "the password may have changed": a self change signs the
+  user out and the login view shows a notice (`loginNotice` in
+  `lib/authState.ts`) to sign in with the new password (or the old one if
+  refused) and change it again or remove app passwords under Connected apps,
+  since Sign out other devices keeps them; the admin dialog shows a sticky
+  toast to save again.
+- **Disable** ends every session of the user through the same
+  `OnCredentialChange` hook. PATs stay: `pat.Verify` refuses a disabled owner's
+  tokens on `/rest`.
+- **Delete** cascades through `OnDelete`: the session service and the PAT store
+  both purge the user.
+- **Log out other devices** (`POST /api/v0/auth/logout-others`, session tier,
+  `handlers/auth/logoutothers.go`) ends every other session of the caller
+  (`RevokeAllExcept` with the caller's session ID — an empty ID is refused with
+  500, since it would end them all) and revokes every `spa` token of the caller
+  except the one the optional `{tokenId}` body names; an absent, unknown,
+  foreign or client id keeps none. Client PATs stay (D3, D6). It answers 200
+  `{sessionsEnded, tokensRevoked}`, or 500 when either half failed, after both
+  were tried. The SPA's **Sign out other devices** (UserSettingsView → Account,
+  native and signed in) posts this device's `spa` token id.
+- **Expiry**: `Access` deletes an expired session it meets;
+  `runSessionJanitor` (`app/cmd/sessionjanitor.go`) purges the rest once at
+  start and then hourly, inside the server's errgroup, so shutdown stops it.
+
+**Residual risk (D9).** A plain logout revokes only the `spa` token the client
+names. A `spa` token minted earlier — by a stolen cookie, say — survives the
+logout until its 48h expiry, though the cookie itself is dead. **Log out other
+devices** or a password change ends it.
+
+### Password rule
+
+`usersHandler.ValidPassword` (`app/router/handlers/users/users.go`) is the one
+rule every aether password write applies: at least `MinPasswordLen` (8)
+characters, counted in runes as userauth's `password.Opts.MinLength` does, and
+at most 72 bytes (bcrypt silently truncates longer input). The users CRUD and
+change-own-password answer a too-short or too-long password with 422; the CLI
+(`user hash`, `user create`, `user reset-password`, through `hashNewPassword`
+in `app/cmd/usercmd.go`) and a plaintext `Auth.AdminBootstrap.Pw` refuse it
+too. A bcrypt-hash `Pw` cannot be checked and is stored as given. Existing
+passwords are not re-checked: the rule applies when one is set.
 
 ### Users CRUD guards (native only)
 
@@ -320,38 +499,79 @@ the auth handler (`handlers/auth/auth.go`): it re-verifies the caller's current
 password — a live session is not by itself authority to change the credential
 that mints it — with per-user brute-force backoff (a `service/throttle.Backoff`
 keyed on the `"reauth"` method, its own bucket separate from login, persisted on
-the aether DB), then hashes and stores the new one via `SetPasswordHash` and the
-shared `usersHandler.ValidPassword` rule. On success it **clears the caller's own
-session cookie** (`Sessions.LogoutUser`), so a password change signs this device
-out and the SPA drops to the login view (its success handler runs the normal
-`logout` flow); the user signs back in with the new password. Note this only
-signs out the **device that made the change**: aether's sessions are stateless
-encrypted cookies (no server-side registry — `app/cmd/session.go`), so
-`SetPasswordHash`'s revocation is a no-op and other devices' cookies stay valid
-until they expire on their own. A wrong current password is **403, not 401** — the session is still
+the aether DB), then hashes the new one under the shared
+`usersHandler.ValidPassword` rule and stores it via `usersHandler.SetPassword`,
+which ends **every** session of the user and deletes all their PATs (see "What
+ends a session" above). It then **clears the caller's own session cookie**
+(`storeNewPassword`), so the SPA drops to the login view (its success handler
+runs the normal `logout` flow) and the user signs back in with the new password
+on every device. A wrong current password is **403, not 401** — the session is still
 valid, only the re-auth check failed, and the SPA treats any `/api/v0` 401 as
 an expired session and signs the user out (`webui/src/lib/api/client.ts`); 401
 stays reserved for the guard's genuine no-session case. A throttled attempt is
-429 (`Retry-After`), an over-length new one 422. Wired only in native mode (the auth handler is not
+429 (`Retry-After`), a too-short or over-length new one 422. Wired only in native mode (the auth handler is not
 mounted under proxy-header, where the IdP owns credentials), and the
 UserSettingsView → Account tab (its own section, shown only in native mode when
 signed in) hosts the form, gated on `authRequired && currentUser` to
-match. `SetPasswordHash` is also reachable from the CLI
-(`aether user reset-password`) and the admin-tier `PUT /api/v0/users/{id}`.
+match; the form and the admin `UserDialog` warn that a change signs out
+everywhere and removes app passwords and API keys. `SetPassword` is also
+reachable from the CLI (`aether user reset-password`) and the admin-tier
+`PUT /api/v0/users/{id}`.
 
 **Brute-force backoff — implemented.** `POST /api/v0/auth/login` is guarded by
-`userauth`'s login `Guard` (`flow/login.ThrottleGuard` over
-`service/throttle.Backoff`, persisted on the aether DB via
-`service/throttle/store/db` — the `login_throttle` table): after a few free
-failures per login identifier an escalating delay is required (library defaults:
-3 free failures, then 2s doubling to a 5-minute cap), so guessing is infeasible
-without locking the account out. It is an escalating delay, deliberately **not a
+aether's own login `Guard` (`loginGuard` in `app/cmd/loginguard.go`, which
+implements `userauth`'s `flow/login.Guard`): three `service/throttle.Backoff`
+buckets on one store, persisted on the aether DB via
+`service/throttle/store/db` — the `login_throttle` table, bucket named in its
+method column. An attempt is refused while **any** bucket refuses it:
+
+| Bucket | Key | Backoff | Stops |
+|---|---|---|---|
+| per IP | client IP (`guard-ip`) | 10 free failures, then 2s doubling to 5 min; forgotten after 1 h without a failure | password spraying across many accounts from one address |
+| per (login, IP) | client IP + login (`guard-pair:<method>:<login>`) | library defaults: 3 free, then 2s doubling to 5 min | guessing one account from one address |
+| per login | login (`guard-login:<method>`) | 50 free, then 2s doubling to 5 min | guessing one account from many addresses |
+
+A failure counts in all three. A success clears the (login, IP) and per-login
+buckets but **not** the per-IP one, so one valid account cannot reset a
+spraying address. The tight backoff lives in the (login, IP) bucket, so a
+stranger who knows a login can no longer keep its owner in a 5-minute wait
+from another address; only past the per-login ceiling of ~50 failures does
+every address wait. There is deliberately no global bucket: one attacker
+could block every login. The per-IP bucket is forgotten after an hour of
+quiet because `Backoff` only clears on success, and a household behind one
+NAT would otherwise pile up typos for good. An IPv6 client is keyed on its
+/64.
+
+The client IP is the TCP peer unless that peer is listed in
+`Server.TrustedProxies` (CIDR list, a bare IP is one address, an IPv4-mapped
+entry like `::ffff:10.0.0.1` is read as its IPv4 form; empty = the peer is the
+client): then `X-Forwarded-For` is walked **from the right**,
+skipping trusted hops, and the first untrusted entry is the client (entries
+left of it are the client's own claim and are never believed). Behind a
+reverse proxy that key must be set, or every login shares the proxy's per-IP
+bucket. It is separate from `Auth.ProxyHeader.TrustedProxies`, which only
+decides who may assert identity headers.
+
+The guard is an escalating delay, deliberately **not a
 hard lockout** — a lockout would let anyone who knows a login deny its owner
 access. The guard is keyed on the **raw login identifier before any credential
 work**, so submissions for unknown accounts throttle exactly like wrong
-passwords for existing ones (no account-existence oracle), and a throttled
-attempt is rendered as the same uniform 401 as a wrong password. Persisting the
+passwords for existing ones, and a throttled attempt is rendered as the same
+uniform 401 as a wrong password. Persisting the
 state means it survives a restart and cannot be reset by crashing the server.
+
+**Login timing.** The 401 alone does not hide which accounts exist: the
+userauth login flow returns before bcrypt for an unknown or disabled user, while
+a known user pays a cost-12 compare (~250 ms). Aether closes that by wrapping the
+flow's `Users` lookup (`timingSafeUsers` in `handlers/auth/usertiming.go`, wired
+in `Handler.Routes`): an unknown or disabled login runs one bcrypt compare
+against a dummy hash built once per process at `usersHandler.BcryptDifficulty`,
+then returns the lookup's own result. `PasswordMethod.Users` and the session
+guard's lookups stay unwrapped. A throttled attempt runs no dummy compare: the
+guard counts unknown logins too, so its timing is already the same for every
+account. The fix belongs upstream in userauth (`flow/login`); port it there.
+So `/api/v0/auth/login` has no account-existence oracle in status or timing;
+the one remaining, documented oracle is `/rest` error 41 (see above).
 Wired in `setupAuth` (`app/cmd/users.go`) → `router.Cfg.LoginGuard` →
 `authHandler.Handler.Guard` → the login `Flow`; native mode only (proxy-header
 delegates login to the IdP, "none" has no login). Toggle with
@@ -365,7 +585,9 @@ The `aether user` subcommands (`app/cmd/usercmd.go`) operate directly on the
 aether DB with the server stopped — the recovery and provisioning path that does
 not need a running admin session. All open the existing store via
 `openUsersStore` (the DB must already exist; they never bootstrap one) and share
-the config resolution the server uses:
+the config resolution the server uses. `openUsersStore` also builds the session
+registry and the PAT store, in every auth mode, so `user reset-password` ends
+the user's sessions and deletes their PATs like the API does:
 
 - `user hash [password]` — print a bcrypt hash for `Auth.AdminBootstrap.Pw`.
 - `user create <login> [password] [--admin]` — create a user; `--admin` grants
@@ -459,25 +681,44 @@ explicit wildcard (`0.0.0.0`, `::`) is a startup error, and a specific address
 (`getAppCfg` / `isWildcardBind` in `app/cmd/config.go`). The authenticated
 modes are unrestricted: they protect the surface themselves, so `BindIp`
 defaults to every interface there. The restriction covers the main server
-only, not the (default-off) observability server. Still open: in `none` mode
+only, not the (default-off) observability server. Under `none` the server also
+answers only the Host names of `localhost`, `127.0.0.1`, `::1`, `BindIp` and
+`Server.AllowedHosts` (421 otherwise; see "Cross-origin requests, Content-Type
+and Host"). `Server.AllowedHosts` takes exact host names and IP literals —
+no port, scheme, path or wildcard; `MUSIC.LAN.` and `[fe80::1]` are
+normalised — validated at config load (`checkServerCfg`); it is ignored
+outside `none`, with a startup info line saying so. An operator who reaches a
+`none` server by a LAN name, or through a proxy that keeps the public Host,
+must list that name. Still open: in `none` mode
 there is no user store at all (`setupNativeAuth` returns nils), so nothing can
 be created, edited or reset until the method changes — a 1.0 decision in
 TODO.md, not settled policy.
 
 Native extras under `Auth.AdminBootstrap`: `User` / `Pw` seed the initial
 admin while the user store is empty (idempotent — `bootstrapAdmin` in
-`app/cmd/users.go`). `Pw` may be plaintext or a bcrypt hash (`$2` prefix,
-from `aether user hash`). Ignored in the other modes.
+`app/cmd/users.go`). `User` defaults to `admin`; `Pw` has **no default** and
+may be plaintext (the password rule above) or a bcrypt hash (`$2` prefix, from
+`aether user hash`). On an empty store with no `Pw`, `bootstrapAdmin` refuses
+to seed and startup exits with an error naming
+`AETHER_AUTH_ADMINBOOTSTRAP_PW` — never a known default credential (the
+container binds `0.0.0.0`). The check lives in `bootstrapAdmin`, not config
+load: once the store has users, `Pw` is unused and a native server starts
+without it. No password change is forced on first login: the operator chose
+the password. Ignored in the other modes.
 
 `Auth.LoginThrottle.Enabled` toggles the brute-force backoff on native login
 (see "Brute-force backoff" above). It is a pointer bool: **omitted means on** —
 set it to `false` to disable. Meaningful in native mode only; proxy-header and
-`none` have no aether login to guard.
+`none` have no aether login to guard. `Server.TrustedProxies` (CIDR list,
+empty = the TCP peer is the client) names the reverse proxies whose
+`X-Forwarded-For` the guard believes; validated at config load.
 
 Proxy-header extras under `Auth.ProxyHeader`: `UserHeader` (default
 `Remote-User`), `GroupsHeader` (default `Remote-Groups`), `AdminGroup`
 (default `aether-admin`), `TrustedProxies` (CIDR list, empty = trust every
-peer).
+peer). Both `TrustedProxies` lists go through the same parser: a bare IP is
+one address, and an IPv4-mapped entry like `::ffff:10.0.0.1` is read as its
+IPv4 form, since the peer address is unmapped before the check.
 
 `TrustedProxies` must list **both loopback forms** (`127.0.0.1` and `::1`)
 when the proxy is co-located: a proxy configured with the hostname

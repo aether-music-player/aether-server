@@ -20,6 +20,23 @@ info:
     folder/track browsing, identify and identify-album, artist images),
     artists, users, tasks, tokens, radiobrowser, auth, libraries, scan
     folders, and health/version/me.
+
+
+    **Cross-origin and Content-Type rules.** Every request passes two checks
+    before any route, in every auth mode, login and logout included. A
+    browser request that changes state (any method but GET, HEAD and
+    OPTIONS) is refused with 403 `forbidden` when `Sec-Fetch-Site` is
+    `cross-site` or `same-site`, or, without it, when `Origin` is neither
+    the server's own host nor one of the desktop player's origins
+    (`tauri://localhost`, `http://tauri.localhost`,
+    `https://tauri.localhost`); a request with no `Origin` and no
+    `Sec-Fetch-Site` (a script, the desktop player's own transport) passes.
+    A request body must be `application/json`, or `multipart/form-data` on
+    the two uploads, else 415 `unsupported_media_type`; a request without a
+    body needs no `Content-Type`. With auth method `none` the server also
+    checks the `Host` header against `localhost`, `127.0.0.1`, `::1`, its
+    bind address and `Server.AllowedHosts`, and answers any other host 421
+    `host_not_allowed` (DNS rebinding; the `MisdirectedRequest` response).
 servers:
   - url: /api/v0
     description: >
@@ -96,6 +113,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -170,25 +190,28 @@ paths:
       responses:
         '200':
           description: >
-            Image bytes. The Content-Type is a passthrough of what is served,
-            so it varies by path. With `size` set the server returns an
+            Image bytes. With `size` set the server returns an
             Accept-negotiated thumbnail: `image/jpeg`, or `image/webp` when the
             request's Accept header names it. Without `size` (or when no
-            thumbnail could be produced) the original is served verbatim with
-            its stored type: folder art keeps the Content-Type derived from its
-            file extension (`image/jpeg`, `image/png`, `image/gif`,
-            `image/webp` or `image/bmp`), and embedded art is sniffed from its
-            bytes — falling back to `application/octet-stream` for bytes the
-            server cannot classify as a known image type.
+            thumbnail could be produced) the original is served verbatim, but
+            only when its bytes decode as `image/jpeg`, `image/png`,
+            `image/gif`, `image/webp` or `image/bmp` — the Content-Type is the
+            decoded format, never the file extension, for folder and embedded
+            art alike. Every response carries `X-Content-Type-Options:
+            nosniff` and `Content-Security-Policy: default-src 'none';
+            sandbox`, so a body can never run as a page on the server's origin.
           headers:
             ETag:
               schema: { type: string }
               description: Strong tag over the resolved content; compare with If-None-Match.
             Cache-Control:
               schema: { type: string, example: "no-cache" }
+            X-Content-Type-Options:
+              schema: { type: string, example: "nosniff" }
+            Content-Security-Policy:
+              schema: { type: string, example: "default-src 'none'; sandbox" }
           content:
             image/*: { schema: { type: string, format: binary } }
-            application/octet-stream: { schema: { type: string, format: binary } }
         '304':
           description: Not Modified — the request's If-None-Match matched the resolved content's ETag. No body.
           headers:
@@ -202,10 +225,13 @@ paths:
             Either `scan_folder` names a folder that is not configured — a
             handler-authored `not_found` Problem — or the resolved cell could
             not be opened (a stale link: the embedded picture was removed, or
-            the folder file no longer exists). The stale-link case answers with
+            the folder file no longer exists), or its bytes are not an image
+            this server serves (HTML, SVG, anything that does not decode as
+            jpeg/png/gif/webp/bmp — 404 rather than 415, which would also
+            confirm the file exists). These cases answer with
             Go's plain `http.NotFound`, but the router-level error envelope
             (see `app/router/errors.go`) wraps every bare `/api/v0` error —
-            that one included — into the same `application/problem+json`
+            these included — into the same `application/problem+json`
             Problem shape every other response on this surface uses, so this
             status is not documented via the shared NotFound response only
             because its Detail text differs ("404 page not found" rather than
@@ -213,6 +239,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -230,7 +257,11 @@ paths:
         `<base>` file in any other format (an old `cover.png` goes away); an
         embedded write is stored as `image/jpeg`. A source that does not
         decode as an image, or is above 64 megapixels, answers 400 and
-        nothing is written.
+        nothing is written. An `image_url` is fetched only from the Cover
+        Art Archive's hosts (coverartarchive.org, archive.org and their
+        subdomains, over http or https) and only from public addresses, on
+        every redirect too; a refused URL and a failed download both answer
+        the same 502.
         Already multipart, already 431-safe before this redesign — only the
         field names changed. Effectively idempotent: re-applying the same
         bytes overwrites with identical content, so a retry is safe.
@@ -254,11 +285,13 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
-        '502': { $ref: '#/components/responses/UpstreamError' }
-        '504': { $ref: '#/components/responses/GatewayTimeout' }
+        '502': { $ref: '#/components/responses/ImageFetchFailed' }
 
   /metadata/pictures/removals:
     post:
@@ -288,6 +321,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -324,6 +360,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -363,6 +402,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -372,7 +412,8 @@ paths:
       operationId: listMetadataFolders
       summary: Immediate subfolders of a scan folder directory (the editor's folder-tree picker).
       description: >
-        Confined lexically to the scan folder's root, and it never lists or
+        Confined to the scan folder's root with symlinks resolved, so a
+        `path` that leaves the root through a symlink answers 400, and it never lists or
         traverses a symlinked directory — unlike `browseLibraryPath`, which is
         confined to the same roots but does list symlinked directories
         (flagged `is_symlink`). A non-blank `q`
@@ -406,6 +447,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /metadata/tracks:
@@ -428,6 +470,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     put:
       operationId: updateTracks
@@ -476,6 +519,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -510,6 +556,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429':
           description: >
@@ -541,6 +590,7 @@ paths:
               schema: { $ref: '#/components/schemas/MetadataCapabilities' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /metadata/identify:
     post:
@@ -571,6 +621,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -610,6 +663,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -645,6 +701,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /metadata/artist-image:
@@ -666,15 +723,20 @@ paths:
         '200':
           description: >
             The image's bytes, exactly as stored on disk (no re-encoding).
-            Content-Type is derived from the file's extension: normally
-            image/jpeg (the only format this API's own writes produce), but
-            any pre-existing artist/artistthumb/folder file the editor did
-            not write itself may also be image/png, image/gif, image/bmp or
-            image/webp — the full set `artistimage`'s folder detection
-            recognises.
+            Content-Type is the format the bytes decode as, never the file
+            extension: normally image/jpeg (the only format this API's own
+            writes produce), but any pre-existing artist/artistthumb/folder
+            file the editor did not write itself may also be image/png,
+            image/gif, image/bmp or image/webp. Carries
+            `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
+            default-src 'none'; sandbox`.
           headers:
             Cache-Control:
               schema: { type: string, example: "no-cache" }
+            X-Content-Type-Options:
+              schema: { type: string, example: "nosniff" }
+            Content-Security-Policy:
+              schema: { type: string, example: "default-src 'none'; sandbox" }
           content:
             image/*: { schema: { type: string, format: binary } }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -683,7 +745,9 @@ paths:
         '404':
           description: >
             The scan folder is not configured, or the selected folder holds no
-            artist image. The latter case answers with Go's plain
+            artist image — none at all, one whose bytes do not decode as an
+            image, or one that is a symlink out of the scan folder. The latter
+            cases answer with Go's plain
             `http.NotFound`; like `getPictureImage`'s stale-link 404, the
             router-level error envelope (`app/router/errors.go`) still
             wraps it into the same `application/problem+json` Problem shape
@@ -693,6 +757,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
     post:
       operationId: setArtistImage
       summary: Write an artist portrait into the selected folder, from an upload or an online pick.
@@ -726,6 +791,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/UpstreamError' }
@@ -762,6 +830,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /metadata/artist-image/candidate-info:
@@ -808,6 +877,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/UpstreamError' }
@@ -825,6 +895,10 @@ paths:
         always "jpeg") without persisting anything. A candidate the save
         would refuse (not decodable, above 64 megapixels) answers 400 —
         mirrors `getArtistImageCandidateInfo` for the album-cover picker.
+        `url` is fetched only from the Cover Art Archive's hosts
+        (coverartarchive.org, archive.org and their subdomains, over http or
+        https) and only from public addresses, on every redirect too; a
+        refused URL and a failed download both answer the same 502.
       tags: [metadata-pictures]
       parameters:
         - name: url
@@ -847,11 +921,10 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
-        '502': { $ref: '#/components/responses/UpstreamError' }
+        '502': { $ref: '#/components/responses/ImageFetchFailed' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
-        '504': { $ref: '#/components/responses/GatewayTimeout' }
 
   /health:
     get:
@@ -866,6 +939,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HealthStatus' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /version:
     get:
@@ -880,6 +954,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/VersionInfo' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /me:
     get:
@@ -898,21 +973,31 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MeResponse' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /auth/login:
     post:
       operationId: login
       summary: Password login — verifies credentials and starts a session.
       description: >
-        Public. The entire request/response contract here is owned by the
+        Public, but like every `/api/v0` request it passes the cross-origin
+        and Content-Type checks first (403, 415), so a cross-site page cannot
+        log a browser into another account. The entire request/response
+        contract here is owned by the
         external go-bumbu login library (github.com/go-bumbu/userauth,
         flow/login/handlers.JSON.LoginHandler) wired in
         `handlers/auth/auth.go` over a single-factor password policy — not an
         aether-authored shape. Every credential-shaped failure (unknown user,
         disabled user, wrong password) answers the identical 401, by design,
-        so the response can never be used to enumerate accounts. Success sets
+        and in about the same time (an unknown or disabled user pays a dummy
+        bcrypt compare), so the response can never be used to enumerate
+        accounts. Success sets
         the `sessionCookie` session cookie via `Set-Cookie`; the body itself
-        carries no identity.
+        carries no identity. The session lives server-side; the cookie holds
+        only a signed, encrypted session ID, so logout, a password change or
+        a disable can end it. The cookie is `Secure` only when the request
+        arrived over direct TLS; over plain HTTP (a LAN, or behind a
+        TLS-terminating proxy) it is not, so the browser keeps it.
 
 
         Unlike the rest of `/api/v0`, go-bumbu's own error body —
@@ -954,19 +1039,27 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AuthError' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /auth/logout:
     post:
       operationId: logout
-      summary: Clear the session cookie.
+      summary: End the session and clear its cookie.
       description: >
-        Public and idempotent: answers 200 whether or not the caller actually
-        held a session. Owned by go-bumbu's `cookieauth.LogoutHandler`
+        Public and idempotent (after the cross-origin and Content-Type checks
+        every `/api/v0` request passes): answers 200 whether or not the caller
+        actually held a session. It destroys the server-side session, so a copy of the
+        cookie taken earlier stops working too. Owned by go-bumbu's
+        `cookieauth.LogoutHandler`
         (`handlers/auth/auth.go`), wrapped by one aether-side addition: an
         optional `{tokenId}` body names the caller's own mintToken session
         token so the server can best-effort revoke it too. A missing or
         malformed body is tolerated silently and never fails the logout; the
-        revoke itself is also best-effort and never surfaces a failure.
+        revoke itself is also best-effort and never surfaces a failure. Only a
+        body over the 1 MiB limit is refused (413), and the session stays.
       tags: [auth]
       security: []
       requestBody:
@@ -977,6 +1070,10 @@ paths:
       responses:
         '200':
           description: Session cleared (or already absent). No body.
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /auth/password:
     put:
@@ -988,10 +1085,14 @@ paths:
         the change — a live session is not by itself authority to change the
         credential that mints it — with per-user brute-force backoff, so a
         stolen session cannot turn this into a password oracle; repeated wrong
-        guesses answer 429 with `Retry-After`. On success the caller's own
-        session cookie is cleared, so this device is signed out and the user
-        re-authenticates with the new password. Native mode only — under
-        proxy-header the IdP owns credentials and this route is unmounted.
+        guesses answer 429 with `Retry-After`. On success every session of the
+        user ends, this one included, and every PAT of the user is deleted —
+        the SPA's session tokens and the client apps' API keys and app
+        passwords alike — so a stolen cookie or token dies with the old
+        password. The caller's own session cookie is cleared, so this device
+        is signed out and the user re-authenticates with the new password.
+        Native mode only — under proxy-header the IdP owns credentials and
+        this route is unmounted.
       tags: [auth]
       requestBody:
         required: true
@@ -1018,8 +1119,58 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500':
+          description: >
+            An unexpected server-side failure. When the detail reads
+            "password changed, but other sessions or tokens could not be
+            removed", the new password WAS saved and the caller's cookie was
+            cleared, but ending the other sessions or deleting the PATs
+            failed: a stolen cookie or token may still work, so the client
+            must not report a clean change. Any other 500 means nothing
+            changed. A production server masks the detail, so there a client
+            cannot tell the two apart.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /auth/logout-others:
+    post:
+      operationId: logoutOtherDevices
+      summary: Sign out every other device.
+      description: >
+        Any authenticated native user (not admin-gated: it acts only on the
+        caller's own sessions and tokens). Ends every other server-side
+        session of the caller and revokes the caller's mintToken session
+        tokens, except the one the optional `tokenId` names, so this device
+        keeps both its session and its `/rest` token. A missing, unknown or
+        foreign `tokenId`, or a client PAT's, keeps no token: every session
+        token of the caller is revoked, and this session still survives.
+        User-created client PATs (`kind: "client"`) are never touched. Both
+        steps are attempted even when one fails; a failure of either answers
+        500, and some devices may then still be signed in. Native mode only.
+      tags: [auth]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LogoutRequest' }
+      responses:
+        '200':
+          description: The other devices are signed out.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LogoutOthersResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /auth/token:
@@ -1051,7 +1202,11 @@ paths:
               schema: { $ref: '#/components/schemas/MintTokenResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /auth/tokens:
@@ -1073,6 +1228,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/TokenList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     post:
       operationId: createToken
@@ -1100,7 +1256,11 @@ paths:
               schema: { $ref: '#/components/schemas/CreateTokenResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '501':
           description: >
@@ -1131,7 +1291,9 @@ paths:
         '204':
           description: Revoked. No body.
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /users:
@@ -1155,6 +1317,7 @@ paths:
               schema: { $ref: '#/components/schemas/UserList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     post:
       operationId: createUser
@@ -1185,6 +1348,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1205,7 +1371,10 @@ paths:
         "user"`), or disabling or deleting it, is refused with 409 — this
         CRUD is the only way to grant the admin role, so losing the last one
         would be an unrecoverable lockout; a no-op write (already the target
-        state) is let through.
+        state) is let through. A `password` ends every session of the user
+        and deletes every PAT of the user (session tokens and client apps'
+        API keys and app passwords alike). Disabling the user ends their
+        sessions; their PATs stay but stop working while disabled.
       tags: [users]
       parameters:
         - $ref: '#/components/parameters/UserId'
@@ -1225,8 +1394,21 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
-        '500': { $ref: '#/components/responses/InternalServerError' }
+        '500':
+          description: >
+            An unexpected server-side failure. When the detail reads
+            "password changed, but other sessions or tokens could not be
+            removed", the new password WAS saved, but ending the user's
+            sessions or deleting their PATs failed, and the rest of the
+            update (enabled, role) was not applied. A production server
+            masks the detail.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
     delete:
       operationId: deleteUser
       summary: Delete a native user account.
@@ -1243,6 +1425,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /scan-folders:
@@ -1268,6 +1451,7 @@ paths:
               schema: { $ref: '#/components/schemas/ScanFolderList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /libraries:
@@ -1285,6 +1469,7 @@ paths:
               schema: { $ref: '#/components/schemas/LibraryList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     post:
       operationId: createLibrary
@@ -1326,6 +1511,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1349,6 +1537,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     put:
       operationId: updateLibrary
@@ -1399,6 +1588,9 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     delete:
@@ -1419,6 +1611,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /libraries/browse:
@@ -1477,6 +1670,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1502,6 +1696,7 @@ paths:
               schema: { $ref: '#/components/schemas/LibraryFilterOptions' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /libraries/preview:
@@ -1533,6 +1728,9 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1565,6 +1763,9 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -1603,6 +1804,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1618,9 +1820,12 @@ paths:
         succeed: the downloaded body is sniffed rather than trusting the
         upstream's own Content-Type, and any other outcome — a different
         format (.ico, .svg, .gif and the rest), an oversized body, a non-http(s) URL,
-        or the upstream host itself failing — is reported through the
-        upstream-error responses below, never as a distinct content type or
-        a 404, so the caller can skip the cover import.
+        a URL that leads to a non-public address (loopback, private,
+        link-local and the like, checked after DNS resolution and on every
+        redirect), or the upstream host itself failing — answers the same
+        502, never a distinct content type or a 404, so the caller can skip
+        the cover import and the answer tells nothing about what sits behind
+        a URL.
       tags: [radiobrowser]
       parameters:
         - name: url
@@ -1650,9 +1855,8 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
-        '502': { $ref: '#/components/responses/UpstreamError' }
-        '504': { $ref: '#/components/responses/GatewayTimeout' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
+        '502': { $ref: '#/components/responses/ImageFetchFailed' }
 
   /musicbrainz/search:
     get:
@@ -1691,6 +1895,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1729,6 +1934,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1759,6 +1965,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1790,6 +1997,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '504': { $ref: '#/components/responses/GatewayTimeout' }
@@ -1815,6 +2023,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     put:
       operationId: setArtistMBID
@@ -1846,6 +2055,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /artists/{id}/image-source:
@@ -1871,6 +2083,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /artists/image-candidates:
@@ -1914,6 +2127,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '502': { $ref: '#/components/responses/UpstreamError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
@@ -1956,6 +2170,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '502': { $ref: '#/components/responses/UpstreamError' }
@@ -1980,6 +2197,7 @@ paths:
               schema: { $ref: '#/components/schemas/WishlistItemList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     post:
       operationId: addWishlistItems
@@ -2014,6 +2232,9 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
@@ -2058,6 +2279,7 @@ paths:
               schema: { $ref: '#/components/schemas/WishlistSearchResults' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '500': { $ref: '#/components/responses/InternalServerError' }
@@ -2082,6 +2304,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     put:
       operationId: updateWishlistItem
@@ -2113,6 +2336,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '500': { $ref: '#/components/responses/InternalServerError' }
     delete:
@@ -2129,6 +2355,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /tasks:
@@ -2159,6 +2386,7 @@ paths:
               schema: { $ref: '#/components/schemas/TaskList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /tasks/{name}:
@@ -2192,6 +2420,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
 
   /tasks/{name}/schedules:
@@ -2224,6 +2453,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -2254,6 +2486,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
     delete:
@@ -2271,6 +2506,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -2308,6 +2544,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '429':
           description: >
             The run queue is full. Unlike every other Problem on this
@@ -2337,6 +2574,7 @@ paths:
               schema: { $ref: '#/components/schemas/TaskExecutionList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /tasks/executions/{id}/cancel:
     post:
@@ -2365,6 +2603,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
 
   /tasks/executions/{id}/logs:
     get:
@@ -2397,6 +2636,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '421': { $ref: '#/components/responses/MisdirectedRequest' }
         '500': { $ref: '#/components/responses/InternalServerError' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
@@ -2440,8 +2680,9 @@ components:
       required: false
       description: >
         A directory, relative to the scan folder's root; empty/omitted
-        defaults to the root. Resolved lexically against the root — an
-        absolute path, or one that escapes the root, answers 400.
+        defaults to the root. Resolved against the root with symlinks
+        followed — an absolute path, or one that escapes the root (by `..`
+        or through a symlink), answers 400.
       schema: { type: string }
     ResourceId:
       name: id
@@ -3447,23 +3688,42 @@ components:
       type: object
       description: >
         Aether-owned (not go-bumbu): names the caller's own mintToken
-        session token so logout can best-effort revoke it too. Entirely
-        optional — a missing or malformed body never fails the logout.
+        session token. `logout` best-effort revokes it too, and a missing
+        or malformed body never fails the logout. `logoutOtherDevices`
+        keeps it while revoking the caller's other session tokens; there a
+        malformed body is a 400.
       properties:
         tokenId: { type: string }
+
+    LogoutOthersResponse:
+      type: object
+      description: What "log out other devices" ended.
+      properties:
+        sessionsEnded:
+          type: integer
+          minimum: 0
+          description: Other server-side sessions of the caller that were ended.
+        tokensRevoked:
+          type: integer
+          minimum: 0
+          description: Session tokens (mintToken) of the caller that were revoked.
+      required: [sessionsEnded, tokensRevoked]
 
     ChangePasswordRequest:
       type: object
       description: >
         Aether-owned. The confirm-new-password check is a client concern; the
-        server needs only the current and new values. The new password is
-        capped at bcrypt's 72-byte input limit (a longer one answers 422).
+        server needs only the current and new values. The new password must
+        be at least 8 characters (counted as Unicode code points) and is
+        capped at bcrypt's 72-byte input limit; outside either bound it
+        answers 422.
       properties:
         currentPassword:
           type: string
           description: The caller's current password, re-verified before the change.
         newPassword:
           type: string
+          minLength: 8
           maxLength: 72
       required: [currentPassword, newPassword]
 
@@ -3673,8 +3933,9 @@ components:
         password:
           type: string
           description: >
-            Required (400 if blank). Longer than 72 bytes is rejected with
-            422: bcrypt only hashes a password's first 72 bytes, so a longer
+            Required (400 if blank). Shorter than 8 characters (counted as
+            Unicode code points) is rejected with 422. Longer than 72 bytes is
+            rejected with 422 too: bcrypt only hashes a password's first 72 bytes, so a longer
             input would otherwise silently truncate instead of being
             honoured in full.
         enabled:
@@ -3702,8 +3963,9 @@ components:
         password:
           type: string
           description: >
-            Omitted or blank leaves the password unchanged. Longer than 72
-            bytes is rejected with 422 — see CreateUserRequest.
+            Omitted or blank leaves the password unchanged. Shorter than 8
+            characters or longer than 72 bytes is rejected with 422 — see
+            CreateUserRequest.
         enabled:
           type: boolean
           description: >
@@ -4691,6 +4953,35 @@ components:
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ValidationProblem' }
+    PayloadTooLarge:
+      description: >
+        The request body is over the limit, `payload_too_large`: 1 MiB on
+        every route except the uploads, which cap it themselves (12 MiB for
+        the metadata editor's pictures and artist images). A declared
+        `Content-Length` over the limit is refused before the body is read.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    UnsupportedMediaType:
+      description: >
+        The request body is not of a type the route takes,
+        `unsupported_media_type`: every body must be `application/json`
+        (parameters such as `charset` are fine), except on the two uploads
+        (`POST /metadata/pictures`, `POST /metadata/artist-image`), which take
+        `multipart/form-data` only. A request without a body needs no
+        `Content-Type`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    MisdirectedRequest:
+      description: >
+        Auth method `none` only: the `Host` header names a host the server
+        does not answer to, `host_not_allowed` (the DNS-rebinding guard). The
+        server answers `localhost`, `127.0.0.1`, `::1`, its bind address and
+        `Server.AllowedHosts`; an IPv6 literal matches in any spelling.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
     TooManyRequests:
       description: >
         Too many requests: either a third-party upstream service is
@@ -4704,6 +4995,17 @@ components:
         A third-party upstream service call failed. The same upstream
         classification can also surface as 504 on a timeout (still this
         Problem shape) — see `GatewayTimeout`.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ImageFetchFailed:
+      description: >
+        The image could not be fetched. One answer for every cause — a URL
+        the server refuses to fetch (a host off the endpoint's list, a
+        non-http(s) scheme, an address that is not public) and any upstream
+        failure alike — so the answer cannot be used to probe hosts and ports
+        behind the server: `upstream_error`, detail "Could not fetch the
+        image.". The cause is logged.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
@@ -4721,7 +5023,10 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     Forbidden:
-      description: Authenticated but not permitted (admin required, or the user is disabled).
+      description: >
+        Not permitted: admin required, the user is disabled, or a cross-origin
+        browser request (`Sec-Fetch-Site` cross-site or same-site, or an
+        `Origin` that is neither the server's host nor the desktop player's).
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

@@ -23,6 +23,13 @@ export const sessionLostUnexpectedly = computed(
 )
 
 /**
+ * A line a view leaves for the login view when it signs the user out, shown
+ * above the sign-in form until the next fresh session starts. The toast a view
+ * raises is gone by then: it lives in the layout the login view replaces.
+ */
+export const loginNotice = ref('')
+
+/**
  * Desktop app: the server the user last switched away from. The login view's
  * server step offers it back, so a mistyped or moved address can be corrected
  * rather than typed again. Cleared once another server is saved.

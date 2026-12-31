@@ -556,7 +556,11 @@ function cancel() {
                                     @click="pickCandidate(c)"
                                 >
                                     <span class="tile-art">
-                                        <img :src="c.thumbUrl" :alt="coverDescription(c)" />
+                                        <img
+                                            :src="c.thumbUrl"
+                                            :alt="coverDescription(c)"
+                                            referrerpolicy="no-referrer"
+                                        />
                                         <i
                                             v-if="selectedCandidate?.id === c.id"
                                             class="ms-check-circle tile-check"
@@ -636,7 +640,13 @@ function cancel() {
             />
             <div class="footer-chosen" data-test="picture-chosen">
                 <template v-if="chosen">
-                    <img class="chosen-thumb" :src="chosen.thumbUrl" alt="" />
+                    <!-- A chosen Cover Art Archive candidate is a third-party URL. -->
+                    <img
+                        class="chosen-thumb"
+                        :src="chosen.thumbUrl"
+                        alt=""
+                        referrerpolicy="no-referrer"
+                    />
                     <div class="chosen-text">
                         <span class="chosen-label">{{ chosen.label }}</span>
                         <span v-if="selectedCandidate && candidateMetaLoading" class="chosen-meta"

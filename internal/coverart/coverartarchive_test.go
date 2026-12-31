@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aether-music-player/aether-server/libs/netguard"
 	"github.com/go-bumbu/http/outbound"
 	"golang.org/x/time/rate"
 )
@@ -203,5 +204,47 @@ func TestDownloadImage(t *testing.T) {
 	}
 	if ext != "png" {
 		t.Errorf("want png ext, got %q", ext)
+	}
+}
+
+// The client New builds fetches only from the archive's hosts, and never from
+// a non-public address: an image URL comes from the caller.
+func TestNewRefusesUnsafeImageURLs(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		_, _ = w.Write([]byte("PNGDATA"))
+	}))
+	// Cleanup, not defer: the parallel subtests run after this function returns.
+	t.Cleanup(srv.Close)
+
+	tests := map[string]string{
+		"loopback":          srv.URL + "/cover.png",
+		"host off the list": "https://example.com/cover.png",
+		"non-http scheme":   "file:///etc/passwd",
+	}
+	for name, u := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := New("Aether/test").DownloadImage(context.Background(), u)
+			if !errors.Is(err, netguard.ErrRefused) {
+				t.Fatalf("err = %v, want netguard.ErrRefused", err)
+			}
+		})
+	}
+	t.Cleanup(func() {
+		if n := atomic.LoadInt32(&hits); n != 0 {
+			t.Errorf("loopback server got %d requests, want 0", n)
+		}
+	})
+}
+
+// The archive's image redirect chain (coverartarchive.org -> archive.org ->
+// a storage node) stays on the allowed hosts.
+func TestHostsCoverRedirectChain(t *testing.T) {
+	for _, h := range []string{"coverartarchive.org", "archive.org", "dn711103.ca.archive.org", "ia800.us.archive.org"} {
+		if !netguard.HostAllowed(h, Hosts) {
+			t.Errorf("%s is not allowed", h)
+		}
 	}
 }

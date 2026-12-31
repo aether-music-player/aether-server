@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/artistimage"
 	"github.com/aether-music-player/aether-server/internal/imageinfo"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
+	"github.com/aether-music-player/aether-server/internal/pathguard"
 	"github.com/aether-music-player/aether-server/libs/imageconv"
 )
 
@@ -78,7 +80,9 @@ func (h *ImagesHandler) artistFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	current := ""
 	var meta *imageMetaDTO
-	if img := artistimage.BestInDir(dir); img != "" {
+	// An image that links out of the scan folder is treated as absent: its
+	// size and format are not ours to report (AETHER-42 D1).
+	if img := artistimage.BestInDir(dir); img != "" && pathguard.Within(folder.Path, img) {
 		current = filepath.Base(img)
 		if info, ierr := imageinfo.DescribeFile(img); ierr == nil {
 			m := toImageMeta(info)
@@ -99,21 +103,22 @@ func (h *ImagesHandler) artistFolder(w http.ResponseWriter, r *http.Request) {
 // file directly rather than the DB-resolved cover, so the editor previews exactly
 // what it manages.
 func (h *ImagesHandler) artistImage(w http.ResponseWriter, r *http.Request) {
-	_, abs, status, err := resolveFolderRel(h.Folders, r)
+	folder, abs, status, err := resolveFolderRel(h.Folders, r)
 	if err != nil {
 		h.Problems.Write(w, r, status, codeFor(status), err.Error())
-		return
-	}
-	img := artistimage.BestInDir(abs)
-	if img == "" {
-		http.NotFound(w, r)
 		return
 	}
 	// The editor busts this URL explicitly after each change, so no-cache keeps a
 	// replaced image from lingering in the browser cache.
 	w.Header().Set("Cache-Control", "no-cache")
-	//nolint:gosec // G703: img is BestInDir of a folder confined to the scan folder root by ResolveInRoot, not a request path
-	http.ServeFile(w, r, img)
+	setPictureHeaders(w.Header())
+	// The image file itself may be a symlink out of the scan folder: refuse it,
+	// like every other path the editor touches. Then serve it only when its
+	// bytes decode as an image, typed by the decoded format.
+	img := artistimage.BestInDir(abs)
+	if img == "" || !pathguard.Within(folder.Path, img) || !serveImageFile(w, r, img) {
+		http.NotFound(w, r)
+	}
 }
 
 // artistImageResult is the response of a successful artist-image write.
@@ -135,7 +140,7 @@ type artistImageResult struct {
 func (h *ImagesHandler) setArtistImage(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPictureRequestBytes)
 	if err := r.ParseMultipartForm(pictureMultipartMemory); err != nil { //nolint:gosec // G120: body is bounded by http.MaxBytesReader on the previous line
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid multipart form: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid multipart form")
 		return
 	}
 	if strings.Trim(strings.TrimSpace(r.FormValue("path")), "/") == "" {

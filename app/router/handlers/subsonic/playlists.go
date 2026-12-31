@@ -17,9 +17,19 @@ import (
 // one. An existing-but-invisible playlist answers 70 (not found), not 50 —
 // visibility must not leak which private ids exist.
 func (h *Handler) visiblePlaylist(w http.ResponseWriter, r *http.Request, id uint) (*model.Playlist, bool) {
-	pl, err := h.store.GetPlaylist(id)
-	if err != nil || (pl.Owner != requestOwner(r) && !pl.Public) {
+	pl, ok := h.lookupVisiblePlaylist(requestOwner(r), id)
+	if !ok {
 		writeError(w, 70, "playlist not found")
+		return nil, false
+	}
+	return pl, true
+}
+
+// lookupVisiblePlaylist is visiblePlaylist without the error response, for
+// callers that skip an invisible playlist instead of failing (star).
+func (h *Handler) lookupVisiblePlaylist(owner string, id uint) (*model.Playlist, bool) {
+	pl, err := h.store.GetPlaylist(id)
+	if err != nil || (pl.Owner != owner && !pl.Public) {
 		return nil, false
 	}
 	return pl, true
@@ -366,9 +376,7 @@ func (h *Handler) updatePlaylistCover(w http.ResponseWriter, r *http.Request, id
 // ("coverFile") or a "coverClear" flag, alongside the usual name/comment/public
 // fields. Mirrors updateRadioMultipart in radio.go.
 func (h *Handler) updatePlaylistMultipart(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxCoverRequestBytes)
-	if err := r.ParseMultipartForm(coverMultipartMemory); err != nil { //nolint:gosec // G120: body is bounded by http.MaxBytesReader on the previous line
-		writeError(w, 0, "invalid multipart body")
+	if !parseCoverForm(w, r) {
 		return
 	}
 	idStr := r.Form.Get("playlistId")

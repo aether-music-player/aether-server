@@ -30,7 +30,9 @@ import (
 // apiV0PublicPaths are the /api/v0 routes reachable without a session in
 // native mode: the SPA bootstraps on /me before any login, /health and
 // /version carry nothing sensitive, and login/logout are the way in and out
-// of a session — neither can require one.
+// of a session — neither can require one. Public is not unchecked: login and
+// logout still pass the cross-origin check (crossorigin.go) like every other
+// /api/v0 request.
 var apiV0PublicPaths = map[string]bool{
 	"/api/v0/health":      true,
 	"/api/v0/version":     true,
@@ -42,18 +44,20 @@ var apiV0PublicPaths = map[string]bool{
 // apiV0SessionPath reports whether the route needs a valid session but NOT
 // the admin role — the session-scoped tier between the public bootstrap set
 // and the admin default. Everything here operates strictly on the caller's
-// own data (tokens). A func, not a map like apiV0PublicPaths, because the
-// token CRUD has a {tokenId} path segment.
+// own data (tokens, password, other sessions). A func, not a map like
+// apiV0PublicPaths, because the token CRUD has a {tokenId} path segment.
 func apiV0SessionPath(path string) bool {
 	return path == "/api/v0/auth/token" ||
 		path == "/api/v0/auth/tokens" ||
 		path == "/api/v0/auth/password" ||
+		path == "/api/v0/auth/logout-others" ||
 		strings.HasPrefix(path, "/api/v0/auth/tokens/")
 }
 
 // sessionGuard enforces three tiers on /api/v0 in native mode: (1) public
 // bootstrap (health/version/me/login/logout), (2) session-scoped endpoints
-// where a valid session suffices (personal token mint + CRUD), (3) everything
+// where a valid session suffices (personal token mint + CRUD, own password,
+// log out other devices), (3) everything
 // else defaults to admin-only (users CRUD, libraries, tasks, metadata). The
 // public tier is checked first, the session-scoped tier second; if neither
 // matches the path defaults to admin-only. With auth method "none" the guard
@@ -79,8 +83,10 @@ func (h *MainAppHandler) sessionGuard(next http.Handler) http.Handler {
 		// The DB Enabled flag is aether's kill-switch and it must close sessions
 		// that are ALREADY open, not just future logins: otherwise a disabled
 		// admin keeps its session and can re-enable itself through this very API.
-		// Checked before the session-scoped tier so a disabled user cannot mint
-		// a fresh /rest token either. Mirrors headerGuard in proxy_auth.go.
+		// A disable already ends the user's sessions in the registry; this check
+		// is belt and braces should that revocation fail. Checked before the
+		// session-scoped tier so a disabled user cannot mint a fresh /rest token
+		// either. Mirrors headerGuard in proxy_auth.go.
 		usr, err := h.users.GetUser(data.UserId)
 		if err != nil {
 			// A session pointing at a deleted user authenticates nothing.
@@ -121,9 +127,10 @@ func sessionCaller(r *http.Request) (string, bool) {
 }
 
 // meIdentity resolves the /me caller from the session cookie, nil when there
-// is none. It renews the rolling expiry: the SPA polls /me on boot, which is
-// exactly the "activity" a remember-me session should stay alive on.
-func (h *MainAppHandler) meIdentity(w http.ResponseWriter, r *http.Request) *handlers.MeUser {
+// is none. GetSessData reads the session through the registry's Access, which
+// already renews a remember-me session's rolling expiry: the SPA polls /me on
+// boot, exactly the "activity" such a session should stay alive on.
+func (h *MainAppHandler) meIdentity(_ http.ResponseWriter, r *http.Request) *handlers.MeUser {
 	data, err := h.sessions.GetSessData(r)
 	if err != nil || !data.IsAuthenticated {
 		return nil
@@ -142,11 +149,15 @@ func (h *MainAppHandler) meIdentity(w http.ResponseWriter, r *http.Request) *han
 	if err != nil {
 		return nil
 	}
-	_ = h.sessions.TouchSession(r, w)
 	return &handlers.MeUser{Login: usr.LoginID, Role: role}
 }
 
-func (h *MainAppHandler) attachApiV0(r *mux.Router) {
+func (h *MainAppHandler) attachApiV0(r *mux.Router, co *http.CrossOriginProtection) {
+	// The cross-origin check runs first, in every mode and before any guard,
+	// so a forged browser request is refused before a session is looked up.
+	r.Use(co.Handler)
+	r.Use(requireBodyType(h.problems))
+
 	// Identity for /me and the tokens handler comes from whichever guard the
 	// mode installs: the session cookie (native) or the proxy headers.
 	var identity handlers.MeIdentity
@@ -173,11 +184,16 @@ func (h *MainAppHandler) attachApiV0(r *mux.Router) {
 
 	// Native auth only: login/logout and the users CRUD.
 	if h.users != nil && h.sessions != nil {
-		ah := &authHandler.Handler{Users: h.users, Passwords: h.passwords, Sessions: h.sessions, Tokens: h.tokens, Guard: h.loginGuard, Reauth: h.reauth, Logger: h.logger, Problems: h.problems}
+		ah := &authHandler.Handler{Users: h.users, Passwords: h.passwords, Sessions: h.sessions, Tokens: h.tokens, PATs: h.patStore, Guard: h.loginGuard, Reauth: h.reauth, Logger: h.logger, Problems: h.problems}
+		// Guarded: a nil *session.Service in the interface field would not
+		// read as nil in the handler's check.
+		if h.sessionRegistry != nil {
+			ah.Registry = h.sessionRegistry
+		}
 		ah.Routes(r)
 	}
 	if userManagement {
-		uh := &usersHandler.Handler{Users: h.users, Problems: h.problems}
+		uh := &usersHandler.Handler{Users: h.users, Tokens: h.patStore, Problems: h.problems, Logger: h.logger}
 		uh.Routes(r)
 	}
 	if h.tokens != nil {

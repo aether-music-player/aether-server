@@ -2,6 +2,7 @@ package users_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/aether-music-player/aether-server/app/router/handlers/users"
 	"github.com/glebarez/sqlite"
 	"github.com/go-bumbu/http/problemjson"
+	"github.com/go-bumbu/userauth"
 	"github.com/go-bumbu/userauth/service/user"
 	userstoredb "github.com/go-bumbu/userauth/service/user/store/db"
 	"github.com/gorilla/mux"
@@ -20,6 +22,22 @@ import (
 
 func newTestHandler(t *testing.T) (*user.Service, *mux.Router) {
 	t.Helper()
+	return newTestHandlerWith(t, user.Opts{}, &fakePurger{})
+}
+
+// newTestHandlerWith builds the handler over a fresh user service with opts
+// (DefaultEnabled is forced on) and tokens as its PAT purger.
+func newTestHandlerWith(t *testing.T, opts user.Opts, tokens users.TokenPurger) (*user.Service, *mux.Router) {
+	t.Helper()
+	svc := newUserService(t, opts)
+	h := &users.Handler{Users: svc, Tokens: tokens, Problems: problems.New(false)}
+	r := mux.NewRouter()
+	h.Routes(r)
+	return svc, r
+}
+
+func newUserService(t *testing.T, opts user.Opts) *user.Service {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -28,15 +46,30 @@ func newTestHandler(t *testing.T) (*user.Service, *mux.Router) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := user.NewService(store, user.Opts{DefaultEnabled: true})
+	opts.DefaultEnabled = true
+	svc, err := user.NewService(store, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &users.Handler{Users: svc, Problems: problems.New(false)}
-	r := mux.NewRouter()
-	h.Routes(r)
-	return svc, r
+	return svc
 }
+
+// fakePurger records the users whose PATs were purged and fails with err
+// when it is set.
+type fakePurger struct {
+	calls []string
+	err   error
+}
+
+func (f *fakePurger) PurgeUser(userID string) error {
+	f.calls = append(f.calls, userID)
+	return f.err
+}
+
+// failingRevoker is a session registry that can never end a session.
+type failingRevoker struct{}
+
+func (failingRevoker) RevokeAll(string) (int, error) { return 0, errors.New("registry down") }
 
 // mustCreate creates a user directly in the store and returns its stable UUID,
 // which is what the update/delete routes are addressed by.
@@ -141,7 +174,7 @@ func TestListUsers(t *testing.T) {
 func TestCreateUser(t *testing.T) {
 	t.Run("creates an enabled user by default and returns its id", func(t *testing.T) {
 		store, r := newTestHandler(t)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"secret"}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"secret-pw"}`)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d, body=%s", w.Code, w.Body.String())
 		}
@@ -157,7 +190,7 @@ func TestCreateUser(t *testing.T) {
 		if !usr.Enabled {
 			t.Error("user should be enabled by default")
 		}
-		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("secret")); err != nil {
+		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("secret-pw")); err != nil {
 			t.Errorf("stored hash does not verify the password: %v", err)
 		}
 		if dto["role"] != "user" {
@@ -170,7 +203,7 @@ func TestCreateUser(t *testing.T) {
 
 	t.Run("respects enabled=false", func(t *testing.T) {
 		store, r := newTestHandler(t)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"secret","enabled":false}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"secret-pw","enabled":false}`)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d", w.Code)
 		}
@@ -186,16 +219,18 @@ func TestCreateUser(t *testing.T) {
 	t.Run("rejects missing fields", func(t *testing.T) {
 		_, r := newTestHandler(t)
 		// A missing/empty required field or an undecodable body stays 400;
-		// a password that is present but over bcrypt's 72-byte input cap is
-		// well-formed-but-invalid input, so it answers 422 instead.
+		// a password that is present but shorter than the minimum or over
+		// bcrypt's 72-byte input cap is well-formed-but-invalid input, so it
+		// answers 422 instead.
 		for name, tc := range map[string]struct {
 			body string
 			want int
 		}{
-			"empty login":       {`{"login":"  ","password":"pw"}`, http.StatusBadRequest},
-			"empty password":    {`{"login":"x","password":""}`, http.StatusBadRequest},
-			"invalid json":      {`{`, http.StatusBadRequest},
-			"too long password": {`{"login":"x","password":"` + strings.Repeat("a", 73) + `"}`, http.StatusUnprocessableEntity},
+			"empty login":        {`{"login":"  ","password":"longenough1"}`, http.StatusBadRequest},
+			"empty password":     {`{"login":"x","password":""}`, http.StatusBadRequest},
+			"invalid json":       {`{`, http.StatusBadRequest},
+			"too short password": {`{"login":"x","password":"1234567"}`, http.StatusUnprocessableEntity},
+			"too long password":  {`{"login":"x","password":"` + strings.Repeat("a", 73) + `"}`, http.StatusUnprocessableEntity},
 		} {
 			w := doJSON(t, r, http.MethodPost, "/users", tc.body)
 			if w.Code != tc.want {
@@ -206,13 +241,45 @@ func TestCreateUser(t *testing.T) {
 
 	t.Run("duplicate login conflicts", func(t *testing.T) {
 		_, r := newTestHandler(t)
-		doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"pw"}`)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"pw"}`)
+		doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"longenough1"}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"bob","password":"longenough1"}`)
 		if w.Code != http.StatusConflict {
 			t.Fatalf("expected 409, got %d, body=%s", w.Code, w.Body.String())
 		}
 	})
 }
+
+// ValidPassword counts the minimum in runes (what the user sees) and the
+// maximum in bytes (bcrypt's input limit).
+func TestValidPassword(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pw      string
+		wantErr error // nil means accepted; errAny means any non-nil error
+	}{
+		"empty":                        {"", errAny},
+		"seven characters":             {"1234567", users.ErrPasswordTooShort},
+		"eight characters":             {"12345678", nil},
+		"seven multi-byte runes":       {"ñññññññ", users.ErrPasswordTooShort}, // 14 bytes, 7 runes
+		"eight multi-byte runes":       {"ññññññññ", nil},
+		"72 bytes":                     {strings.Repeat("a", 72), nil},
+		"73 bytes":                     {strings.Repeat("a", 73), users.ErrPasswordTooLong},
+		"37 two-byte runes (74 bytes)": {strings.Repeat("ñ", 37), users.ErrPasswordTooLong},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := users.ValidPassword(tc.pw)
+			switch {
+			case tc.wantErr == nil && err != nil:
+				t.Fatalf("ValidPassword(%q) = %v, want nil", tc.pw, err)
+			case tc.wantErr == errAny && err == nil:
+				t.Fatalf("ValidPassword(%q) = nil, want an error", tc.pw)
+			case tc.wantErr != nil && tc.wantErr != errAny && !errors.Is(err, tc.wantErr):
+				t.Fatalf("ValidPassword(%q) = %v, want %v", tc.pw, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+var errAny = errors.New("any error")
 
 // A token-shaped login is well-formed input that conflicts with a naming
 // rule (the /rest token-auth namespace), so it is rejected as 422, not 400.
@@ -236,7 +303,7 @@ func TestCreateRejectsTokenShapedLogin(t *testing.T) {
 func TestCreateUserRole(t *testing.T) {
 	t.Run("creates an admin via role", func(t *testing.T) {
 		store, r := newTestHandler(t)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"root","password":"secret","role":"admin"}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"root","password":"secret-pw","role":"admin"}`)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d, body=%s", w.Code, w.Body.String())
 		}
@@ -257,7 +324,7 @@ func TestCreateUserRole(t *testing.T) {
 
 	t.Run("rejects an unknown role", func(t *testing.T) {
 		_, r := newTestHandler(t)
-		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"x","password":"pw","role":"superuser"}`)
+		w := doJSON(t, r, http.MethodPost, "/users", `{"login":"x","password":"longenough1","role":"superuser"}`)
 		if w.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("expected 422, got %d, body=%s", w.Code, w.Body.String())
 		}
@@ -278,7 +345,7 @@ func TestUpdateUser(t *testing.T) {
 	t.Run("changes password", func(t *testing.T) {
 		store, r := newTestHandler(t)
 		id := mustCreate(t, store, "alice", "old")
-		w := doJSON(t, r, http.MethodPut, "/users/"+id, `{"password":"new-pw"}`)
+		w := doJSON(t, r, http.MethodPut, "/users/"+id, `{"password":"new-password"}`)
 		if w.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d, body=%s", w.Code, w.Body.String())
 		}
@@ -286,8 +353,34 @@ func TestUpdateUser(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-pw")); err != nil {
+		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")); err != nil {
 			t.Errorf("new password does not verify: %v", err)
+		}
+	})
+
+	// A password under MinPasswordLen is refused with 422 and the stored one
+	// stays; an empty password means "no change", not a too-short one.
+	t.Run("a too-short password is refused, an empty one changes nothing", func(t *testing.T) {
+		store, r := newTestHandler(t)
+		id := mustCreate(t, store, "alice", "old")
+		before, err := store.GetUser(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := doJSON(t, r, http.MethodPut, "/users/"+id, `{"password":"1234567"}`)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("7-character password: expected 422, got %d, body=%s", w.Code, w.Body.String())
+		}
+		w = doJSON(t, r, http.MethodPut, "/users/"+id, `{"password":""}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("empty password: expected 200, got %d, body=%s", w.Code, w.Body.String())
+		}
+		usr, err := store.GetUser(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if usr.HashPw != before.HashPw {
+			t.Error("password hash must be unchanged")
 		}
 	})
 
@@ -337,6 +430,167 @@ func TestUpdateUser(t *testing.T) {
 			t.Fatalf("expected 404, got %d", w.Code)
 		}
 	})
+}
+
+// TestUpdatePasswordPurgesTokens pins D5/D7 on the admin reset: a password in
+// the body removes every PAT of the user, even when ending the sessions
+// failed, and a cleanup failure answers 500 after the password was written,
+// without applying the rest of the body.
+func TestUpdatePasswordPurgesTokens(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		opts       user.Opts
+		purgeErr   error
+		wantStatus int
+		wantPurged bool
+		wantHashed bool // the stored password is now new-password
+	}{
+		{
+			name:       "a password change purges the tokens",
+			body:       `{"password":"new-password"}`,
+			wantStatus: http.StatusOK,
+			wantPurged: true,
+			wantHashed: true,
+		},
+		{
+			name:       "a failed purge answers 500 after the change",
+			body:       `{"password":"new-password","enabled":false,"role":"admin"}`,
+			purgeErr:   errors.New("db down"),
+			wantStatus: http.StatusInternalServerError,
+			wantPurged: true,
+			wantHashed: true,
+		},
+		{
+			name:       "a failed session revocation still purges, then answers 500",
+			body:       `{"password":"new-password","enabled":false,"role":"admin"}`,
+			opts:       user.Opts{OnCredentialChange: []user.SessionRevoker{failingRevoker{}}},
+			wantStatus: http.StatusInternalServerError,
+			wantPurged: true,
+			wantHashed: true,
+		},
+		{
+			name:       "an update without a password purges nothing",
+			body:       `{"enabled":false}`,
+			wantStatus: http.StatusOK,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			purger := &fakePurger{err: tc.purgeErr}
+			store, r := newTestHandlerWith(t, tc.opts, purger)
+			id := mustCreate(t, store, "alice", "old-password")
+
+			w := doJSON(t, r, http.MethodPut, "/users/"+id, tc.body)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d, body=%s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if tc.wantPurged && (len(purger.calls) != 1 || purger.calls[0] != id) {
+				t.Errorf("purged %v, want exactly [%s]", purger.calls, id)
+			}
+			if !tc.wantPurged && len(purger.calls) != 0 {
+				t.Errorf("purged %v, want nothing", purger.calls)
+			}
+			usr, err := store.GetUser(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hashed := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")) == nil
+			if hashed != tc.wantHashed {
+				t.Errorf("new password stored = %v, want %v", hashed, tc.wantHashed)
+			}
+			if tc.wantStatus == http.StatusInternalServerError {
+				if !strings.Contains(w.Body.String(), "password changed") {
+					t.Errorf("body = %s, want it to say the password changed", w.Body.String())
+				}
+				// The rest of the body is not applied after the failure.
+				if !usr.Enabled {
+					t.Error("enabled was applied after the cleanup failure")
+				}
+				if role := mustRole(t, store, id); role != users.RoleUser {
+					t.Errorf("role = %q, want it untouched after the cleanup failure", role)
+				}
+			}
+		})
+	}
+}
+
+// TestSetPassword covers the outcomes of the shared password write: done,
+// written with a failed cleanup (sessions, tokens, or both), and not written.
+func TestSetPassword(t *testing.T) {
+	purgeErr := errors.New("db down")
+	tests := []struct {
+		name        string
+		opts        user.Opts
+		purgeErr    error
+		unknownUser bool
+		wantErrs    []error // errors.Is targets; none means a nil error
+		wantWritten bool
+		wantPurged  bool
+	}{
+		{name: "done", wantWritten: true, wantPurged: true},
+		{
+			name:        "sessions not ended",
+			opts:        user.Opts{OnCredentialChange: []user.SessionRevoker{failingRevoker{}}},
+			wantErrs:    []error{user.ErrSessionRevocationFailed},
+			wantWritten: true,
+			wantPurged:  true,
+		},
+		{
+			name:        "tokens not removed",
+			purgeErr:    purgeErr,
+			wantErrs:    []error{users.ErrTokenPurgeFailed, purgeErr},
+			wantWritten: true,
+			wantPurged:  true,
+		},
+		{
+			name:        "neither",
+			opts:        user.Opts{OnCredentialChange: []user.SessionRevoker{failingRevoker{}}},
+			purgeErr:    purgeErr,
+			wantErrs:    []error{user.ErrSessionRevocationFailed, users.ErrTokenPurgeFailed, purgeErr},
+			wantWritten: true,
+			wantPurged:  true,
+		},
+		{name: "nothing written", unknownUser: true, wantErrs: []error{userauth.ErrUserNotFound}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newUserService(t, tc.opts)
+			id := mustCreate(t, store, "alice", "old-password")
+			target := id
+			if tc.unknownUser {
+				target = "no-such-id"
+			}
+			hash, err := bcrypt.GenerateFromPassword([]byte("new-password"), bcrypt.MinCost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			purger := &fakePurger{err: tc.purgeErr}
+
+			err = users.SetPassword(store, purger, target, string(hash))
+			if len(tc.wantErrs) == 0 && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			for _, want := range tc.wantErrs {
+				if !errors.Is(err, want) {
+					t.Errorf("err = %v, want it to wrap %v", err, want)
+				}
+			}
+			if err != nil && users.PasswordWritten(err) != tc.wantWritten {
+				t.Errorf("PasswordWritten = %v, want %v", !tc.wantWritten, tc.wantWritten)
+			}
+			if got := len(purger.calls) == 1 && purger.calls[0] == target; got != tc.wantPurged {
+				t.Errorf("purged %v, want purged = %v", purger.calls, tc.wantPurged)
+			}
+			usr, err := store.GetUser(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte("new-password")) == nil; got != tc.wantWritten {
+				t.Errorf("new password stored = %v, want %v", got, tc.wantWritten)
+			}
+		})
+	}
 }
 
 func TestUpdateUserRole(t *testing.T) {

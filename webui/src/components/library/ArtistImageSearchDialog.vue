@@ -185,6 +185,7 @@ function lifeSpan(c: MusicBrainzCandidate): string {
                     :key="c.url"
                     data-test="candidate-thumb"
                     :src="c.thumbUrl"
+                    referrerpolicy="no-referrer"
                     loading="lazy"
                     alt="Artist image candidate"
                     class="candidate"

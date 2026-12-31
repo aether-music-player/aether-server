@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { reactive, ref, type Ref } from 'vue'
 import PrimeVue from 'primevue/config'
 import ToastService from 'primevue/toastservice'
@@ -37,7 +37,8 @@ vi.mock('@/composables/useAuth', () => ({
 vi.mock('@/composables/useTokens', () => ({
     useTokens: () => ({ data: ref([]) }),
     useCreateToken: () => ({ mutate: vi.fn(), isPending: ref(false) }),
-    useRevokeToken: () => ({ mutate: vi.fn(), isPending: ref(false), variables: ref(undefined) })
+    useRevokeToken: () => ({ mutate: vi.fn(), isPending: ref(false), variables: ref(undefined) }),
+    useLogoutOtherDevices: () => ({ mutate: vi.fn(), isPending: ref(false) })
 }))
 
 const changePassword = vi.fn()
@@ -46,6 +47,7 @@ vi.mock('@/lib/api/Auth', () => ({
 }))
 
 import UserSettingsView from '@/views/UserSettingsView.vue'
+import { loginNotice } from '@/lib/authState'
 
 const mountView = () =>
     mount(UserSettingsView, {
@@ -65,6 +67,7 @@ beforeEach(() => {
     changePassword.mockReset()
     logoutMutate.mockReset()
     replace.mockClear()
+    loginNotice.value = ''
 })
 
 // Fill and submit the change-password form; returns the wrapper.
@@ -90,6 +93,16 @@ describe('UserSettingsView change password', () => {
         expect(tabs).toContain('Account')
         // The form lives in the Account panel.
         expect(w.find('#panel-account .change-password-form').exists()).toBe(true)
+    })
+
+    it('hints the minimum length under the new password field', () => {
+        currentUser.value = { login: 'bob', role: 'user' }
+        authRequired.value = true
+        const w = mountView()
+        const hint = w.find('#new-password-hint')
+        expect(hint.exists()).toBe(true)
+        expect(hint.text()).toContain('8 characters')
+        expect(w.find('#new-password').attributes('aria-describedby')).toBe('new-password-hint')
     })
 
     it('switches to the Account panel when its tab is clicked', async () => {
@@ -154,6 +167,27 @@ describe('UserSettingsView change password', () => {
         await submitForm(w, 'wrong', 'brand-new-pw', 'brand-new-pw')
         await w.vm.$nextTick()
         expect(logoutMutate).not.toHaveBeenCalled()
+    })
+
+    // In production every problem body is masked, so a 500 cannot say whether the
+    // password was written. The server clears the cookie when it was, so the view
+    // signs out and leaves the explanation for the login view.
+    it('signs out and leaves a may-have-changed notice for the login view on a 500', async () => {
+        currentUser.value = { login: 'bob', role: 'user' }
+        authRequired.value = true
+        changePassword.mockRejectedValue({
+            response: { status: 500, data: { title: 'Internal Server Error' } }
+        })
+        const w = mountView()
+        await submitForm(w, 'secret', 'brand-new-pw', 'brand-new-pw')
+        await flushPromises()
+        expect(logoutMutate).toHaveBeenCalled()
+        expect(loginNotice.value).toContain('Your password may have changed')
+        // Sign out other devices keeps app passwords, so the advice points
+        // at the steps that do remove them.
+        expect(loginNotice.value).toContain('Connected apps')
+        expect(loginNotice.value).toContain('change your password again')
+        expect(loginNotice.value).not.toContain('Sign out other devices')
     })
 
     // The server answers a wrong current password with 403 (not 401), so the

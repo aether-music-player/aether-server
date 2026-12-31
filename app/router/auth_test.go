@@ -16,10 +16,11 @@ import (
 	"github.com/aether-music-player/aether-server/internal/taskrunner"
 	"github.com/glebarez/sqlite"
 	"github.com/go-bumbu/http/problemjson"
-	"github.com/go-bumbu/userauth/auth/cookieauth"
 	loginflow "github.com/go-bumbu/userauth/flow/login"
 	"github.com/go-bumbu/userauth/service/pat"
 	throttlemem "github.com/go-bumbu/userauth/service/throttle/store/memory"
+	"github.com/go-bumbu/userauth/service/user"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -85,31 +86,19 @@ func newNativeAuthRouter(t *testing.T, opts ...routerOpt) (*MainAppHandler, *gor
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, cipher)
-	mkTestUser(t, users, "alice", "secret", usersHandler.AdminGroup)
-	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{
-		Store:         cookieStore,
-		SessionDur:    time.Hour,
-		MaxSessionDur: 24 * time.Hour,
-		AllowRenew:    true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	stores := newTestAuthStores(t, db, cipher)
+	mkTestUser(t, stores.users, "alice", "secret", usersHandler.AdminGroup)
+	mkTestUser(t, stores.users, "bob", "secret")
 	cfg := Cfg{
-		AuthMethod: "native",
-		Users:      users,
-		Passwords:  passwords,
-		Sessions:   sessions,
-		Tokens:     tokens,
-		Store:      store.New(db),
-		DataDir:    t.TempDir(),
+		AuthMethod:      "native",
+		Users:           stores.users,
+		Passwords:       stores.passwords,
+		Sessions:        newTestSessions(t, stores.registry),
+		Tokens:          stores.tokens,
+		PATStore:        stores.pats,
+		SessionRegistry: stores.registry,
+		Store:           store.New(db),
+		DataDir:         t.TempDir(),
 	}
 	for _, opt := range opts {
 		opt(t, &cfg, db)
@@ -126,7 +115,7 @@ func newNativeAuthRouter(t *testing.T, opts ...routerOpt) (*MainAppHandler, *gor
 func doLogin(t *testing.T, h *MainAppHandler, username, password string) (*httptest.ResponseRecorder, func(r *http.Request)) {
 	t.Helper()
 	body := strings.NewReader(`{"username":"` + username + `","password":"` + password + `","sessionRenew":true}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/login", body)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/login", body)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	cookies := w.Result().Cookies()
@@ -166,6 +155,50 @@ func TestLoginRejectsBadCredentials(t *testing.T) {
 		w, _ := doLogin(t, h, tc.user, tc.pw)
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("login %s/%s = %d, want 401", tc.user, tc.pw, w.Code)
+		}
+	}
+}
+
+// An unknown or disabled login must cost about what a known user's wrong
+// password does (one bcrypt compare at the production cost), or response time
+// reveals which accounts exist. Without the dummy compare the unknown and
+// disabled cases answer in about 1% of the known case; the bound below only
+// asks for a quarter, so scheduling noise does not flake it.
+func TestLoginTimingHidesAccountExistence(t *testing.T) {
+	withCostlyUsers := func(t *testing.T, cfg *Cfg, _ *gorm.DB) {
+		t.Helper()
+		hash, err := bcrypt.GenerateFromPassword([]byte("carol-password"), usersHandler.BcryptDifficulty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enabled := true
+		if _, err := cfg.Users.CreateUser(user.Draft{LoginID: "carol", PasswordHash: string(hash), Enabled: &enabled}); err != nil {
+			t.Fatal(err)
+		}
+		dave, err := cfg.Users.CreateUser(user.Draft{LoginID: "dave", PasswordHash: string(hash), Enabled: &enabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Users.SetEnabled(dave.ID, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, _ := newNativeAuthRouter(t, withCostlyUsers)
+	timeLogin := func(login string) time.Duration {
+		start := time.Now()
+		w, _ := doLogin(t, h, login, "wrong-password")
+		elapsed := time.Since(start)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("login %s = %d, want 401", login, w.Code)
+		}
+		return elapsed
+	}
+
+	known := timeLogin("carol")
+	for _, login := range []string{"nobody", "dave"} {
+		if got := timeLogin(login); got < known/4 {
+			t.Errorf("login %s took %v, a known user's wrong password %v: account existence leaks through timing",
+				login, got, known)
 		}
 	}
 }
@@ -342,8 +375,10 @@ func TestSessionOfDeletedUserIsAnonymous(t *testing.T) {
 // Disabling a user is aether's kill-switch, so it must also close the sessions
 // that user already holds — otherwise an open admin session survives the disable
 // and can re-enable the account through the very API it should have lost. The
-// proxy-header guard has always enforced this (TestProxyDisabledUser); the
-// native guard must match.
+// disable revokes every session of the user in the registry, so the old cookie
+// is no session at all (401). The Enabled check in sessionGuard (403) stays as
+// belt and braces; the proxy-header guard enforces the same
+// (TestProxyDisabledUser).
 func TestSessionGuardBlocksDisabledUser(t *testing.T) {
 	h, _ := newNativeAuthRouter(t)
 	_, attach := doLogin(t, h, "alice", "secret")
@@ -370,8 +405,8 @@ func TestSessionGuardBlocksDisabledUser(t *testing.T) {
 	attach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("disabled user on an admin route = %d, want 403", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled user on an admin route = %d, want 401 (session revoked)", w.Code)
 	}
 
 	// The session-scoped tier is guarded too: a disabled user must not be able
@@ -380,8 +415,8 @@ func TestSessionGuardBlocksDisabledUser(t *testing.T) {
 	attach(req)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("disabled user minting a token = %d, want 403", w.Code)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("disabled user minting a token = %d, want 401 (session revoked)", w.Code)
 	}
 }
 
@@ -424,23 +459,38 @@ func TestNativeModeRequiresTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	users, _, _ := newTestAuthStores(t, db, nil)
-	store, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
+	stores := newTestAuthStores(t, db, nil)
+	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: nil, PATStore: stores.pats, SessionRegistry: stores.registry})
+	if err == nil || !strings.Contains(err.Error(), "Tokens") {
+		t.Fatalf("New with native + nil Tokens: err = %v, want the Tokens error", err)
+	}
+}
+
+// Native mode without the PAT store could not remove a user's PATs on a
+// password change, so New fails closed on it too.
+func TestNativeModeRequiresPATStore(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{
-		Store:         store,
-		SessionDur:    time.Hour,
-		MaxSessionDur: 24 * time.Hour,
-	})
+	stores := newTestAuthStores(t, db, nil)
+	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: stores.tokens, SessionRegistry: stores.registry})
+	if err == nil || !strings.Contains(err.Error(), "PATStore") {
+		t.Fatalf("New with native + nil PATStore: err = %v, want the PATStore error", err)
+	}
+}
+
+// Native mode without the session registry could not log out other devices,
+// so New fails closed on it too.
+func TestNativeModeRequiresSessionRegistry(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = New(Cfg{AuthMethod: "native", Users: users, Sessions: sessions, Tokens: nil})
-	if err == nil {
-		t.Fatal("New with native + nil Tokens succeeded, want error")
+	stores := newTestAuthStores(t, db, nil)
+	_, err = New(Cfg{AuthMethod: "native", Users: stores.users, Sessions: newTestSessions(t, stores.registry), Tokens: stores.tokens, PATStore: stores.pats})
+	if err == nil || !strings.Contains(err.Error(), "SessionRegistry") {
+		t.Fatalf("New with native + nil SessionRegistry: err = %v, want the SessionRegistry error", err)
 	}
 }
 

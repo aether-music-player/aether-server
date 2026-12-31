@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/coverart"
 	"github.com/aether-music-player/aether-server/internal/dlcache"
 	"github.com/aether-music-player/aether-server/internal/imagecache"
@@ -252,7 +254,11 @@ func slotMeta(al metadataedit.Album, s metadataedit.Source) *imageMetaDTO {
 // path. 404 when the source cannot be opened (a stale link: the embedded
 // picture was removed, or the folder file no longer exists); 422 on a type
 // or slot value that fails validation (well-formed but invalid); 400 on a
-// missing slot or a bad file reference.
+// missing slot or a bad file reference (one out of the scan folder, a
+// symlink leaving it included). 404 too when the bytes do not decode as a
+// served image format (jpeg/png/gif/webp/bmp): the Content-Type comes from the
+// decoded format, never the file name, and every response carries nosniff and
+// a CSP that forbids running it as a page.
 func (h *ImagesHandler) pictureImage(w http.ResponseWriter, r *http.Request) {
 	// path is absent from this endpoint's query (see the Routes doc comment);
 	// resolveFolderRel tolerates that (an empty path resolves to the scan
@@ -278,6 +284,7 @@ func (h *ImagesHandler) pictureImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache")
+	setPictureHeaders(w.Header())
 
 	_, src, derr := metadataedit.DecodeSource(folder.Path, r.URL.Query())
 	if derr != nil {
@@ -317,11 +324,19 @@ func (h *ImagesHandler) pictureImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Only bytes that decode as an image are served, typed by their decoded
+	// format: a file named .html or .svg, or embedded bytes that are really a
+	// page, would otherwise run as one on the Aether origin. Anything else is
+	// a 404, which also says nothing about what the file holds.
+	served := false
 	if rp.filePath != "" {
-		http.ServeFile(w, r, rp.filePath)
-		return
+		served = serveImageFile(w, r, rp.filePath)
+	} else {
+		served = serveImageBytes(w, rp.data)
 	}
-	writeImage(w, rp.data)
+	if !served {
+		http.NotFound(w, r)
+	}
 }
 
 // maxPictureThumbSize caps the thumbnail size a client can ask for; larger
@@ -356,7 +371,7 @@ func (h *ImagesHandler) servePictureThumb(
 		return false
 	}
 	format := imagecache.FormatForAccept(r.Header.Get("Accept"))
-	path, err := h.Images.Path(imagecache.Request{
+	path, err := h.Images.Path(r.Context(), imagecache.Request{
 		Kind:        pictureThumbKind,
 		Key:         pictureThumbKey(rp),
 		Name:        name,
@@ -438,7 +453,7 @@ type applyPictureResult struct {
 func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPictureRequestBytes)
 	if err := r.ParseMultipartForm(pictureMultipartMemory); err != nil { //nolint:gosec // G120: body is bounded by http.MaxBytesReader on the previous line
-		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "invalid multipart form: "+err.Error())
+		problems.WriteBodyError(h.Problems, w, r, err, "invalid multipart form")
 		return
 	}
 	name := r.FormValue("scan_folder")
@@ -470,10 +485,9 @@ func (h *ImagesHandler) applyPicture(w http.ResponseWriter, r *http.Request) {
 
 	src, status, err := h.pictureImageSource(r)
 	if err != nil {
-		// status 0 marks an upstream download failure: let the upstream mapping
-		// pick the status and the human message.
+		// status 0 marks a failed image_url download.
 		if status == 0 {
-			h.Problems.WriteUpstream(w, r, err, "The image could not be downloaded. Try again in a moment.")
+			writeFetchFailed(w, r, h.Problems, r.FormValue("image_url"), err)
 			return
 		}
 		h.Problems.Write(w, r, status, codeFor(status), err.Error())
@@ -596,12 +610,6 @@ func (h *ImagesHandler) removals(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// writeImage writes raw image bytes with a sniffed image content-type.
-func writeImage(w http.ResponseWriter, data []byte) {
-	w.Header().Set("Content-Type", http.DetectContentType(data))
-	_, _ = w.Write(data)
-}
-
 type pictureCandidateDTO struct {
 	ID       string   `json:"id"`
 	ThumbURL string   `json:"thumbUrl"`
@@ -662,7 +670,7 @@ func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Requ
 		return b, err
 	})
 	if derr != nil {
-		h.Problems.WriteUpstream(w, r, derr, "Cover art could not be loaded right now. Try again in a moment.")
+		writeFetchFailed(w, r, h.Problems, imgURL, derr)
 		return
 	}
 	if len(data) == 0 {
@@ -670,6 +678,18 @@ func (h *ImagesHandler) pictureCandidateInfo(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJPEGMeta(w, r, h.Problems, data)
+}
+
+// fetchFailedDetail is the one answer every failed Cover Art Archive image
+// fetch gets — a refused URL (off the archive's hosts, or leading to a
+// non-public address) and an upstream failure alike — so the answer cannot be
+// used to map hosts and ports behind the server.
+const fetchFailedDetail = "Could not fetch the image."
+
+// writeFetchFailed logs why fetching imgURL failed and answers the generic 502.
+func writeFetchFailed(w http.ResponseWriter, r *http.Request, p *problemjson.Writer, imgURL string, err error) {
+	slog.Warn("image fetch failed", "url", imgURL, "err", err)
+	p.Write(w, r, http.StatusBadGateway, "upstream_error", fetchFailedDetail)
 }
 
 // writeJPEGMeta answers a candidate-info probe: the meta of data once
@@ -703,8 +723,8 @@ func writeConversionError(w http.ResponseWriter, r *http.Request, p *problemjson
 // file part or a downloaded "image_url", as they came: the caller converts.
 //
 // status is the HTTP status to answer with on failure; a zero status alongside
-// a non-nil err means the failure came from the external image host, which the
-// caller maps through problemjson.Writer.WriteUpstream.
+// a non-nil err means the image_url download failed, which the caller answers
+// with writeFetchFailed.
 func (h *ImagesHandler) pictureImageSource(r *http.Request) (data []byte, status int, err error) {
 	if file, _, ferr := r.FormFile("image"); ferr == nil {
 		defer func() { _ = file.Close() }()

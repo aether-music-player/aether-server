@@ -347,6 +347,45 @@ func TestAlbumDeleteFolderPicture_RemovesAcrossDirs(t *testing.T) {
 	}
 }
 
+// TestAlbumMatrix_FolderArtSkipsSymlinkOutOfRoot: a folder picture that is a
+// symlink leaving the scan root is not offered, since opening it is refused
+// (AETHER-42 D1).
+func TestAlbumMatrix_FolderArtSkipsSymlinkOutOfRoot(t *testing.T) {
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "secret.png"), "img")
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "01.flac"), "a")
+	if err := os.Symlink(filepath.Join(outside, "secret.png"), filepath.Join(root, "cover.png")); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+	al, err := metadataedit.ResolveAlbum(root, []string{"01.flac"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if front := findSlot(al.Matrix(context.Background(), nopReader{}), "Front Cover", "folder"); front != nil {
+		t.Fatalf("out-of-root cover offered as %+v, want no folder slot", *front)
+	}
+}
+
+// TestAlbumMatrix_FolderArtOffersSymlinkInsideRoot: a folder picture that is a
+// symlink staying inside the scan root is still offered (AETHER-79).
+func TestAlbumMatrix_FolderArtOffersSymlinkInsideRoot(t *testing.T) {
+	root := t.TempDir()
+	mustMkdir(t, filepath.Join(root, "art"))
+	mustWrite(t, filepath.Join(root, "art", "front.png"), "img")
+	mustWrite(t, filepath.Join(root, "01.flac"), "a")
+	if err := os.Symlink(filepath.Join(root, "art", "front.png"), filepath.Join(root, "cover.png")); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+	al, err := metadataedit.ResolveAlbum(root, []string{"01.flac"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if front := findSlot(al.Matrix(context.Background(), nopReader{}), "Front Cover", "folder"); front == nil {
+		t.Fatal("in-root symlinked cover not offered, want a folder slot")
+	}
+}
+
 // TestAlbumMatrix_FolderArtRepresentativeSkipsUnreadableFirstDir confirms that
 // when the first disc directory names a cover that cannot be read (present on
 // disk but its bytes fail to open), the album's representative folder art is

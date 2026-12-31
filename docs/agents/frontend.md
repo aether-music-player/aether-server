@@ -225,8 +225,11 @@ When a view diverges from these registries, the registry wins.
   not. The query client never retries a 4xx (`shouldRetryQuery`: network
   failures and 5xx only, up to three retries).
 - `lib/api/` — HTTP clients: `client.ts` (axios `apiClient`, `/api/v0`,
-  overridable via `VITE_SERVER_URL_V0` in the browser; in the desktop app it
-  rides the host transport — `adapter: 'fetch'` with `env.fetch` →
+  overridable via `VITE_SERVER_URL_V0` in the browser — but the server refuses
+  `/api/v0` writes from another origin, another port of the same host
+  included (403), so in development use the Vite proxy; every body is JSON
+  or, on the two metadata uploads, `FormData` (anything else is a 415); in
+  the desktop app it rides the host transport — `adapter: 'fetch'` with `env.fetch` →
   `httpFetch` — and an interceptor sets `baseURL` to `${serverUrl}/api/v0` on
   every request, since the server can change while the app runs, and refuses
   to send while none is chosen and in a key session) and `subsonic.ts`
@@ -414,6 +417,20 @@ plus artwork at 96/256/512px), mirrors `isPlaying` into `playbackState`, wires
 play/pause/previoustrack/nexttrack/seekto actions, and updates `setPositionState`
 on duration/seek changes — not on every `currentTime` tick (the browser
 extrapolates between updates).
+
+## Content Security Policy and third-party images
+
+The server sends a CSP on every response (`app/router/securityheaders.go`, see
+[architecture.md](architecture.md)): the SPA's own scripts only (no inline
+`<script>`, no `eval`/`new Function`), inline styles allowed, images and media
+from anywhere over http/https plus `data:`/`blob:`, `fetch`/XHR to the same
+origin only, and no framing. Keep `webui/index.html` free of inline script and
+of a `<meta>` CSP. An `<img>` whose `src` can be a third-party URL — radio
+favicons (`StationSearchDialog`), image-search thumbs
+(`ArtistImageSearchDialog`), Cover Art Archive candidates and the chosen thumb
+(`PicturePickerDialog`) — carries `referrerpolicy="no-referrer"`, so the host
+never learns even the server's origin; the global
+`strict-origin-when-cross-origin` is the floor for everything else.
 
 ## Desktop app mode (`lib/host/`)
 

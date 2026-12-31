@@ -7,7 +7,7 @@ import InputText from 'primevue/inputtext'
 import Password from 'primevue/password'
 import { useAuth } from '@/composables/useAuth'
 import { apiErrorMessage } from '@/lib/apiError'
-import { lastServerUrl, sessionLostUnexpectedly } from '@/lib/authState'
+import { lastServerUrl, loginNotice, sessionLostUnexpectedly } from '@/lib/authState'
 import { isDesktopApp, serverHost, serverUrl, setApiKey, setSessionKind } from '@/lib/host'
 import {
     AetherAnswerError,
@@ -376,6 +376,11 @@ async function onUsePassword() {
                 <p v-if="sessionLostUnexpectedly" class="login-expired">
                     Your session has expired — please sign in again.
                 </p>
+                <!-- Left by the view that signed the user out, e.g. a password
+                     change that answered 500. -->
+                <p v-if="loginNotice" class="login-notice" role="status" data-test="login-notice">
+                    {{ loginNotice }}
+                </p>
 
                 <p v-if="desktopApp && savedServerHost" class="login-server">
                     <span>Server · {{ savedServerHost }}</span>
@@ -612,7 +617,8 @@ async function onUsePassword() {
     font-size: 0.85rem;
 }
 
-/* Why only a key works on this server. */
+/* Why only a key works on this server, or a line left by the view that signed
+   the user out. */
 .login-notice {
     margin: 0;
     font-size: 0.85rem;

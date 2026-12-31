@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { ref, nextTick } from 'vue'
 import PrimeVue from 'primevue/config'
-import { explicitLogout, lastServerUrl, sessionExpired } from '@/lib/authState'
+import { explicitLogout, lastServerUrl, loginNotice, sessionExpired } from '@/lib/authState'
 
 const isPending = ref(false)
 const mutateAsync = vi.fn()
@@ -92,6 +92,7 @@ beforeEach(() => {
     // key card's "revoked" line and count an earlier case's redirect.
     sessionExpired.value = false
     explicitLogout.value = false
+    loginNotice.value = ''
     routerReplace.mockReset()
     needsServer.value = false
     needsApiKey.value = false
@@ -192,6 +193,18 @@ describe('LoginView', () => {
         sessionExpired.value = true
         explicitLogout.value = true
         expect(mountView().find('.login-expired').exists()).toBe(false)
+    })
+
+    // A view that signs the user out can leave a line for this form, such as
+    // the change-password form after a 500 that may have changed the password.
+    it('shows a notice left for the login view', () => {
+        loginNotice.value = 'Your password may have changed.'
+        const w = mountView()
+        expect(w.find('[data-test="login-notice"]').text()).toBe('Your password may have changed.')
+    })
+
+    it('shows no notice when none was left', () => {
+        expect(mountView().find('[data-test="login-notice"]').exists()).toBe(false)
     })
 })
 

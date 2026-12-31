@@ -138,8 +138,13 @@ func (s *Store) starredPlaylists(owner string) ([]model.Playlist, error) {
 		playlistIDs = append(playlistIDs, st.ItemID)
 	}
 
+	// Only playlists the owner may read — their own or public ones, the same rule
+	// as GetPlaylists. A star on a playlist that is (or turned) someone else's
+	// private one stays stored but must not leak its name.
 	var playlists []model.Playlist
-	if err := s.db.Where("id IN ?", playlistIDs).Find(&playlists).Error; err != nil {
+	if err := s.db.Where("id IN ?", playlistIDs).
+		Where("owner = ? OR public = ?", owner, true).
+		Find(&playlists).Error; err != nil {
 		return nil, err
 	}
 
@@ -149,7 +154,7 @@ func (s *Store) starredPlaylists(owner string) ([]model.Playlist, error) {
 	}
 
 	// Re-apply the star order the IN query lost, skipping stars whose
-	// playlist no longer exists.
+	// playlist no longer exists or is not visible to the owner.
 	result := make([]model.Playlist, 0, len(playlists))
 	for _, id := range playlistIDs {
 		if pl, ok := byID[id]; ok {

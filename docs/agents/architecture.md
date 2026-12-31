@@ -32,7 +32,7 @@ in `go.mod`.
                   taskrunner · assetstore · artistimage · coverart ·
                   covergen · identify · albumidentify · metadataedit ·
                   radiobrowser · unidecode
-    libs/ ── acoustid, fpcalc, imageconv (standalone, no aether imports)
+    libs/ ── acoustid, fpcalc, imageconv, netguard (standalone, no aether imports)
 
 - **`app/cmd` is the only composition root.** `server.go` builds everything —
   DB (SQLite WAL, `busy_timeout=5000`, max 10 conns), the scan-folder set
@@ -65,7 +65,7 @@ in `go.mod`.
   `albums(name_norm, album_artist_norm, mb_release_id)` — album identity is
   name+albumartist+MB release, all three normalized/optional).
 - **`libs/` holds packages with zero aether imports** (acoustid, fpcalc,
-  imageconv) — deliberate extraction candidates. Don't import `internal/` from
+  imageconv, netguard) — deliberate extraction candidates. Don't import `internal/` from
   `libs/`.
 - **`libs/imageconv`** turns any decodable image into a JPEG (JPEG passes
   through byte-identical; others are flattened onto white and encoded at
@@ -441,6 +441,27 @@ Degrade rather than fail where a fallback exists: `coverart.List` tries the
 release-group MBID when the release lookup fails, since both describe the same
 album.
 
+**A client that fetches a caller-supplied URL goes through `libs/netguard`.**
+`netguard.NewClient(netguard.Cfg{Hosts, Timeout})`, passed as
+`outbound.Cfg.Client`, is an `*http.Client` whose dialer refuses loopback,
+private, link-local, unspecified, multicast, carrier-grade NAT and reserved
+addresses — checked in `net.Dialer.Control` on the address actually dialled,
+so after DNS resolution and on every redirect (IPv4-mapped IPv6 unmapped
+first) — and that never uses a proxy, so `HTTP_PROXY` cannot bypass the check.
+`Hosts`, when set, also limits every hop to those hosts and their subdomains,
+http/https only. Refusals wrap `netguard.ErrRefused`. The policy is the
+caller's: `internal/coverart` passes `coverart.Hosts` (coverartarchive.org and
+archive.org — its images redirect to archive.org and then to a storage node
+such as `dn711103.ca.archive.org`), `internal/radiobrowser` the dialer alone,
+since a station favicon may live on any public host. There is deliberately no
+config switch to allow LAN addresses. Tests that serve from loopback inject
+`Cfg.Permit` (and a `127.0.0.1` host list) on a client they build themselves;
+`New` never sets it. The endpoints that fetch those URLs —
+`POST /metadata/pictures` (`image_url`), `GET /metadata/pictures/candidate-info`
+and `GET /radiobrowser/favicon` — answer every failure, refused or upstream,
+with the same `502 upstream_error` "Could not fetch the image." and log the
+cause, so the answer cannot be used to scan hosts and ports behind the server.
+
 ## The `/api/v0` error envelope
 
 Every `/api/v0` failure answers RFC 9457 `application/problem+json` — a
@@ -483,6 +504,65 @@ carries — comes from `app/router/requestid.go`'s `requestID` middleware,
 first in the router's middleware chain. Full behavior (dev vs. masked body
 shape, the 504/`upstream_timeout` mapping, the `reason` field) is in
 [api-conventions.md](api-conventions.md).
+
+**Security headers on every response.** `app/router/securityheaders.go`'s
+`SecurityHeaders` wraps the whole mux in `New` (`MainAppHandler.handler`, which
+`ServeHTTP` calls) — not `r.Use`, which runs only on matched routes and would
+miss mux's own 405 — and the observability server's handler too
+(`app/cmd/server.go` `obsHandler`). It sets, before the handler runs:
+`Content-Security-Policy` (`contentSecurityPolicy`: `default-src 'self'`,
+`script-src 'self'`, `style-src 'self' 'unsafe-inline'` for PrimeVue's injected
+theme, `img-src`/`media-src` also `http: https:` for radio favicons, image-search
+thumbs and radio streams, `connect-src 'self'`, `object-src 'none'`,
+`base-uri 'self'`, `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`
+and `Referrer-Policy: strict-origin-when-cross-origin`. Because they are set
+first, a handler's own `Set` replaces them: the metadata editor's pictures keep
+`default-src 'none'; sandbox` (`handlers/metadata/imagesafety.go`). Not
+`no-referrer` globally: it makes browsers send `Origin: null` on the SPA's own
+POSTs, which the `/api/v0` cross-origin check (`newCrossOrigin`) refuses on a
+browser that sends no `Sec-Fetch-Site`; third-party `<img>` tags carry
+`referrerpolicy="no-referrer"` instead (see [frontend.md](frontend.md)). There is
+no `<meta>` CSP in `webui/index.html`: the desktop player sets its window's CSP
+in its own `tauri.conf.json`. A new third-party resource type in the SPA (a
+font, a worker, a fetch to another host) needs this policy widened.
+
+**Request body limit and server timeouts.** `app/router/bodylimit.go`'s
+`limitBody` sits inside `SecurityHeaders`, wrapping the whole mux the same way,
+and caps every request body at 1 MiB (`maxBodyBytes`) with
+`http.MaxBytesReader`. A `Content-Length` over the cap is refused before
+anything reads the body: 413 `payload_too_large` problem+json, except under
+`/rest`, which answers HTTP 200 with the Subsonic envelope, error code 0
+(`subsonic.WriteBodyTooLarge`), because Subsonic clients read any other status
+as a transport failure. A chunked body trips the cap while a handler decodes
+it; every `/api/v0` decode maps the error through
+`problems.WriteBodyError` (413 for `*http.MaxBytesError`, 400 otherwise), and
+the `/rest` cover uploads through `parseCoverForm`. The one exception is
+`POST /api/v0/auth/login`: its handler belongs to go-bumbu/userauth, which
+answers any decode error, an oversized chunked body included, with 400
+`invalid JSON body`; its read is still capped at 1 MiB. The upload routes —
+`uploadRoutes`, one list (`apiV0UploadPaths`, `restUploadEndpoints`) — skip the
+global cap and keep their own: 12 MiB for the metadata editor's pictures and
+artist images, about 6 MB for the `/rest` cover uploads. A new upload route must
+join that list and cap its body itself; until it does, it fails closed at
+1 MiB, and on `/api/v0` its multipart body gets 415 (`requireBodyType` reads
+the same list). Both `http.Server`s (`app/cmd/server.go` `newHTTPServer`) set
+`ReadHeaderTimeout` 5s, `ReadTimeout` 2m (a 12 MiB upload on a slow link) and
+`IdleTimeout` 2m, and deliberately no `WriteTimeout`, which would cut audio
+streams. `ReadTimeout` never cuts a response: net/http lifts the read deadline
+once the request is read, so the stream handlers need nothing of their own.
+
+**Middleware order.** `MainAppHandler.handler` is `wrapRouter`'s
+`SecurityHeaders(hostGuard(limitBody(r)))`, `hostGuard` only when
+`router.Cfg.AllowedHosts` is set (auth `none`: a Host outside it is 421, or the
+Subsonic envelope under `/rest`). Inside the mux the root `r.Use` chain runs
+`requestID` → query masker → the go-bumbu middleware → `jsonErrorEnvelope`, and
+the `/api/v0` subrouter adds, in every mode, the cross-origin check
+(`newCrossOrigin`, 403) → `requireBodyType` (JSON, or multipart on
+`uploadRoutes`, else 415) → `sessionGuard`/`headerGuard`, so a forged request
+is refused before any session lookup. `/rest` gets neither of the two; in
+`none` its write endpoints refuse a cross-site or same-site `Sec-Fetch-Site`
+(`subsonic.WithSameSiteWrites`, error 50). Rules and reasons:
+[authentication.md](authentication.md#cross-origin-requests-content-type-and-host).
 
 **`middleware.Cfg.JsonErrors` must stay `false`.** It wraps *every* error body
 blindly, escaping our JSON into a string field — the client then receives a

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aether-music-player/aether-server/libs/netguard"
 	"github.com/go-bumbu/http/outbound"
 	"golang.org/x/time/rate"
 )
@@ -231,5 +232,24 @@ func TestFetchFaviconRejectsOversized(t *testing.T) {
 	c := testClient(srv.URL, srv.Client())
 	if _, _, err := c.FetchFavicon(context.Background(), srv.URL+"/big.png"); err == nil {
 		t.Fatal("expected an error for an oversized favicon")
+	}
+}
+
+// A favicon URL comes from the caller and may name any host; the client New
+// builds must still never reach a non-public address.
+func TestNewRefusesNonPublicFavicon(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		_, _ = w.Write(pngHeader)
+	}))
+	defer srv.Close()
+
+	_, _, err := New("Aether/test (https://example.com)").FetchFavicon(context.Background(), srv.URL+"/favicon.png")
+	if !errors.Is(err, netguard.ErrRefused) {
+		t.Fatalf("err = %v, want netguard.ErrRefused", err)
+	}
+	if n := atomic.LoadInt32(&hits); n != 0 {
+		t.Fatalf("server got %d requests, want 0", n)
 	}
 }

@@ -5,8 +5,10 @@ package imagecache
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -20,6 +22,8 @@ import (
 	// binary's one "webp" decoder, which libs/imageconv relies on too.
 	"github.com/gen2brain/webp"
 	"golang.org/x/image/draw"
+	"golang.org/x/sync/semaphore"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/aether-music-player/aether-server/libs/imageconv"
 
@@ -73,13 +77,28 @@ type Request struct {
 	Load func() ([]byte, error)
 }
 
+// maxConcurrentDecodes bounds how many source images are loaded and decoded at
+// once. A source at imageconv.MaxPixels takes about 256 MB decoded at 8 bits
+// per channel and about 512 MB as a 16-bit PNG (NRGBA64), so the two slots can
+// hold about 1 GB, and
+// distinct derivatives (every size and format of every entity) each start
+// their own build, so the single flight alone does not bound memory.
+const maxConcurrentDecodes = 2
+
 type Cache struct {
 	root string
+	// flights folds concurrent builds of one derivative, keyed by its path.
+	flights singleflight.Group
+	decodes *semaphore.Weighted
 }
 
 func New(root string) *Cache {
-	return &Cache{root: root}
+	return &Cache{root: root, decodes: semaphore.NewWeighted(maxConcurrentDecodes)}
 }
+
+// errAbandoned marks a build that failed because the request that started it
+// went away, not because of the image.
+var errAbandoned = errors.New("imagecache: build abandoned by its caller")
 
 // Kind/key come from entity identities (assetstore keys, DB IDs, MBIDs); the
 // same guard as assetstore keeps a crafted one from escaping the cache root.
@@ -92,7 +111,12 @@ var nameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // Path returns the filesystem path of the cached derivative, building it on
 // demand. Building one supersedes the entry's derivatives of every other
 // fingerprint, so a changed cover does not leak a set of stale size variants.
-func (c *Cache) Path(req Request) (string, error) {
+//
+// Concurrent calls for one derivative build it once. At most
+// maxConcurrentDecodes builds run at a time; a call waiting for its turn gives
+// up when ctx ends. A source declaring more than imageconv.MaxPixels is refused
+// with imageconv.ErrTooLarge before it is decoded.
+func (c *Cache) Path(ctx context.Context, req Request) (string, error) {
 	dir, err := c.entryDir(req.Kind, req.Key)
 	if err != nil {
 		return "", err
@@ -108,23 +132,88 @@ func (c *Cache) Path(req Request) (string, error) {
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	}
-
-	src, err := req.Load()
-	if err != nil {
-		return "", fmt.Errorf("imagecache: load source: %w", err)
-	}
-	data, err := encode(src, req.Size, req.Format)
+	err = c.buildOnce(ctx, path, func(ctx context.Context) error {
+		return c.build(ctx, req, dir, path, stamp)
+	})
 	if err != nil {
 		return "", err
+	}
+	return path, nil
+}
+
+// buildOnce runs build for path unless a build of it is already in flight, in
+// which case it waits for that one. A caller stops waiting when its own ctx
+// ends; when the build failed only because the caller that started it went
+// away, a caller still waiting starts a new one rather than inherit that
+// cancellation.
+func (c *Cache) buildOnce(ctx context.Context, path string, build func(context.Context) error) error {
+	for {
+		ch := c.flights.DoChan(path, func() (any, error) {
+			err := recoverBuild(ctx, build)
+			if err != nil && ctx.Err() != nil {
+				return nil, fmt.Errorf("%w: %w", errAbandoned, err)
+			}
+			return nil, err
+		})
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("imagecache: %w", ctx.Err())
+		case res := <-ch:
+			if errors.Is(res.Err, errAbandoned) && ctx.Err() == nil {
+				continue
+			}
+			return res.Err
+		}
+	}
+}
+
+// recoverBuild runs build and turns a panic in it into an error. DoChan runs
+// the build on a goroutine of its own and re-panics there, out of reach of
+// net/http's per-request recovery, so a panic in a source loader (tag parsing
+// of a malformed file) or a decoder would otherwise take down the server.
+func recoverBuild(ctx context.Context, build func(context.Context) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("imagecache: build panicked: %v", r)
+		}
+	}()
+	return build(ctx)
+}
+
+// build renders the derivative at path and writes it to the cache. It runs
+// inside the single flight, so it first checks whether the flight before it
+// already wrote the file.
+func (c *Cache) build(ctx context.Context, req Request, dir, path, stamp string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	data, err := c.render(ctx, req)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(dir, 0750); err != nil {
-		return "", fmt.Errorf("imagecache: mkdir: %w", err)
+		return fmt.Errorf("imagecache: mkdir: %w", err)
 	}
 	if err := writeAtomic(dir, path, data); err != nil {
-		return "", err
+		return err
 	}
 	c.sweep(dir, req.Name, stamp)
-	return path, nil
+	return nil
+}
+
+// render loads and encodes the source while holding a decode slot, so the
+// source bytes and the decoded image of at most maxConcurrentDecodes builds are
+// in memory at once.
+func (c *Cache) render(ctx context.Context, req Request) ([]byte, error) {
+	if err := c.decodes.Acquire(ctx, 1); err != nil {
+		return nil, fmt.Errorf("imagecache: wait for a decode slot: %w", err)
+	}
+	defer c.decodes.Release(1)
+	src, err := req.Load()
+	if err != nil {
+		return nil, fmt.Errorf("imagecache: load source: %w", err)
+	}
+	return encode(src, req.Size, req.Format)
 }
 
 // Delete drops every cached derivative of an entity, in every entry, size and
@@ -297,8 +386,12 @@ func (c *Cache) entryDir(kind, key string) (string, error) {
 }
 
 // encode decodes src, scales it to fit a size×size box, and re-encodes it in
-// format.
+// format. A source above imageconv.MaxPixels is refused from its header, before
+// the decode would allocate it.
 func encode(src []byte, size int, format Format) ([]byte, error) {
+	if err := imageconv.CheckSize(src); err != nil {
+		return nil, fmt.Errorf("imagecache: check source: %w", err)
+	}
 	img, _, err := image.Decode(bytes.NewReader(src))
 	if err != nil {
 		return nil, fmt.Errorf("imagecache: decode source: %w", err)

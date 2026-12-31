@@ -36,6 +36,8 @@ import (
 	loginflow "github.com/go-bumbu/userauth/flow/login"
 	"github.com/go-bumbu/userauth/service/password"
 	"github.com/go-bumbu/userauth/service/pat"
+	patdb "github.com/go-bumbu/userauth/service/pat/store/db"
+	"github.com/go-bumbu/userauth/service/session"
 	"github.com/go-bumbu/userauth/service/throttle"
 	"github.com/go-bumbu/userauth/service/user"
 	"github.com/gorilla/mux"
@@ -98,6 +100,14 @@ type Cfg struct {
 	// "native" or "proxy-header". When set, the session-scoped token endpoints
 	// are mounted on /api/v0 and /rest authenticates via OpenSubsonic apiKey.
 	Tokens *pat.Service
+	// PATStore is the store behind Tokens; required when AuthMethod is
+	// "native". A password change (self or admin) removes every PAT of the
+	// user through it.
+	PATStore *patdb.Store
+	// SessionRegistry is the server-side session registry behind Sessions;
+	// required when AuthMethod is "native". "Log out other devices" ends the
+	// caller's other sessions through it.
+	SessionRegistry *session.Service
 	// HeaderAuth validates proxy-injected identity headers; nil unless
 	// AuthMethod is "proxy-header". When set, every /api/v0 route except the
 	// public bootstrap set requires a trusted header identity.
@@ -109,10 +119,17 @@ type Cfg struct {
 	// status + instance + reference only, no internal detail/title/type. Sourced
 	// from Env.Production; default false → verbose (ModeDev).
 	Production bool
+	// AllowedHosts are the Host names the server answers to; empty skips the
+	// Host check. Set in auth none only, where no credential protects the
+	// surface from a DNS-rebound page (see hostGuard).
+	AllowedHosts []string
 }
 
 type MainAppHandler struct {
-	router         *mux.Router
+	router *mux.Router
+	// handler is router wrapped in the middleware that must see every
+	// request, mux's own 404/405 included (see wrapRouter).
+	handler        http.Handler
 	logger         *slog.Logger
 	taskRunner     *taskrunner.Runner
 	reindexBatcher *apptasks.ReindexBatcher
@@ -135,13 +152,16 @@ type MainAppHandler struct {
 	reauth         *throttle.Backoff
 	sessions       *cookieauth.Manager
 	tokens         *pat.Service
-	headerAuth     *headerauth.HeaderHandler
-	adminGroup     string
-	problems       *problemjson.Writer
+	patStore       *patdb.Store
+	// sessionRegistry is the registry behind sessions (native mode only).
+	sessionRegistry *session.Service
+	headerAuth      *headerauth.HeaderHandler
+	adminGroup      string
+	problems        *problemjson.Writer
 }
 
 func (h *MainAppHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h.router.ServeHTTP(w, r)
+	h.handler.ServeHTTP(w, r)
 }
 
 // restAdminChecker reports whether a /rest owner (a login, per requestOwner)
@@ -268,42 +288,41 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	app := MainAppHandler{
-		router:         r,
-		logger:         logger,
-		taskRunner:     cfg.TaskRunner,
-		reindexBatcher: cfg.ReindexBatcher,
-		taskLogGetter:  cfg.TaskLogGetter,
-		scheduler:      cfg.Scheduler,
-		store:          cfg.Store,
-		dataDir:        cfg.DataDir,
-		scanFolders:    cfg.ScanFolders,
-		tagReader:      cfg.TagReader,
-		artistFetcher:  cfg.ArtistFetcher,
-		artistImages:   cfg.ArtistImages,
-		assets:         assetstore.New(filepath.Join(cfg.DataDir, "metadata")),
-		images:         imagecache.New(filepath.Join(cfg.DataDir, ImageCacheDir)),
-		identifier:     cfg.Identifier,
-		identifyOff:    cfg.IdentifyUnavailableReason,
-		authMethod:     cfg.AuthMethod,
-		users:          cfg.Users,
-		passwords:      cfg.Passwords,
-		loginGuard:     cfg.LoginGuard,
-		reauth:         cfg.Reauth,
-		sessions:       cfg.Sessions,
-		tokens:         cfg.Tokens,
-		headerAuth:     cfg.HeaderAuth,
-		adminGroup:     cfg.AdminGroup,
-		problems:       problems.New(cfg.Production),
+		router:          r,
+		logger:          logger,
+		taskRunner:      cfg.TaskRunner,
+		reindexBatcher:  cfg.ReindexBatcher,
+		taskLogGetter:   cfg.TaskLogGetter,
+		scheduler:       cfg.Scheduler,
+		store:           cfg.Store,
+		dataDir:         cfg.DataDir,
+		scanFolders:     cfg.ScanFolders,
+		tagReader:       cfg.TagReader,
+		artistFetcher:   cfg.ArtistFetcher,
+		artistImages:    cfg.ArtistImages,
+		assets:          assetstore.New(filepath.Join(cfg.DataDir, "metadata")),
+		images:          imagecache.New(filepath.Join(cfg.DataDir, ImageCacheDir)),
+		identifier:      cfg.Identifier,
+		identifyOff:     cfg.IdentifyUnavailableReason,
+		authMethod:      cfg.AuthMethod,
+		users:           cfg.Users,
+		passwords:       cfg.Passwords,
+		loginGuard:      cfg.LoginGuard,
+		reauth:          cfg.Reauth,
+		sessions:        cfg.Sessions,
+		tokens:          cfg.Tokens,
+		patStore:        cfg.PATStore,
+		sessionRegistry: cfg.SessionRegistry,
+		headerAuth:      cfg.HeaderAuth,
+		adminGroup:      cfg.AdminGroup,
+		problems:        problems.New(cfg.Production),
 	}
+	app.handler = app.wrapRouter(r, cfg.AllowedHosts)
 	if app.authMethod == "" {
 		app.authMethod = "none"
 	}
-	if app.authMethod == "native" && app.tokens == nil {
-		return nil, fmt.Errorf("auth method native requires Tokens")
-	}
-	if app.authMethod == "proxy-header" &&
-		(app.headerAuth == nil || app.tokens == nil || app.users == nil || app.adminGroup == "") {
-		return nil, fmt.Errorf("auth method proxy-header requires HeaderAuth, Tokens, Users and AdminGroup")
+	if err := app.checkAuthDeps(); err != nil {
+		return nil, err
 	}
 
 	obs, err := metrics.NewObserver(metrics.Cfg{})
@@ -353,7 +372,11 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	r.Use(prodMid.Wrap)
 	r.Use(app.jsonErrorEnvelope)
 
-	app.attachApiV0(app.router.PathPrefix(apiV0MountPrefix).Subrouter())
+	co, err := newCrossOrigin(app.problems)
+	if err != nil {
+		return nil, err
+	}
+	app.attachApiV0(app.router.PathPrefix(apiV0MountPrefix).Subrouter(), co)
 
 	if app.store != nil {
 		identity := app.patIdentityResolver()
@@ -363,8 +386,7 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 		// runs. With no scan folder configured Roots() is empty and the guard
 		// denies every on-disk media path.
 		subsonic.Register(app.router, app.store, app.assets, app.images, identity,
-			subsonic.WithMediaRoots(cfg.ScanFolders.Roots()...),
-			subsonic.WithAdminChecker(app.restAdminChecker()))
+			app.subsonicOptions(cfg.ScanFolders.Roots())...)
 	}
 
 	if err := app.attachSpa(app.router.PathPrefix("/").Subrouter(), "/"); err != nil {
@@ -372,6 +394,54 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	}
 
 	return &app, nil
+}
+
+// wrapRouter wraps the router in the middleware that must see every request,
+// mux's own 404/405 included: SecurityHeaders(hostGuard(limitBody(r))), the
+// Host check only when allowedHosts is set (auth none).
+func (h *MainAppHandler) wrapRouter(r http.Handler, allowedHosts []string) http.Handler {
+	inner := limitBody(h.problems, r)
+	if len(allowedHosts) > 0 {
+		inner = hostGuard(h.problems, allowedHosts, inner)
+	}
+	return SecurityHeaders(inner)
+}
+
+// subsonicOptions configures /rest: media confined to the scan-folder roots,
+// the admin role check and, in auth none, where /rest takes no credential, the
+// gate that refuses cross-site and same-site writes.
+func (h *MainAppHandler) subsonicOptions(mediaRoots []string) []subsonic.Option {
+	opts := []subsonic.Option{
+		subsonic.WithMediaRoots(mediaRoots...),
+		subsonic.WithAdminChecker(h.restAdminChecker()),
+	}
+	if h.authMethod == "none" {
+		opts = append(opts, subsonic.WithSameSiteWrites())
+	}
+	return opts
+}
+
+// checkAuthDeps fails closed when the auth method lacks a dependency it needs:
+// without them /rest would silently open, or a password change, a disable or
+// "log out other devices" could not end what it must.
+func (h *MainAppHandler) checkAuthDeps() error {
+	switch h.authMethod {
+	case "native":
+		if h.tokens == nil {
+			return fmt.Errorf("auth method native requires Tokens")
+		}
+		if h.patStore == nil {
+			return fmt.Errorf("auth method native requires PATStore")
+		}
+		if h.sessionRegistry == nil {
+			return fmt.Errorf("auth method native requires SessionRegistry")
+		}
+	case "proxy-header":
+		if h.headerAuth == nil || h.tokens == nil || h.users == nil || h.adminGroup == "" {
+			return fmt.Errorf("auth method proxy-header requires HeaderAuth, Tokens, Users and AdminGroup")
+		}
+	}
+	return nil
 }
 
 func (h *MainAppHandler) attachSpa(r *mux.Router, path string) error {

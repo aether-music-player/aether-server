@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -11,11 +12,11 @@ import (
 	"github.com/go-bumbu/userauth/service/password"
 	"github.com/go-bumbu/userauth/service/pat"
 	patdb "github.com/go-bumbu/userauth/service/pat/store/db"
+	"github.com/go-bumbu/userauth/service/session"
 	"github.com/go-bumbu/userauth/service/throttle"
 	throttledb "github.com/go-bumbu/userauth/service/throttle/store/db"
 	"github.com/go-bumbu/userauth/service/user"
 	userdb "github.com/go-bumbu/userauth/service/user/store/db"
-	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -28,37 +29,70 @@ const bcryptDifficulty = usersHandler.BcryptDifficulty
 // purgers are the satellite stores Delete cascades into (e.g. the PAT store),
 // so removing a user removes what is keyed on their canonical ID; the CLI,
 // which never deletes, passes none.
-func newUserStore(db *gorm.DB, l *slog.Logger, purgers ...user.Purger) (*user.Service, error) {
+//
+// sessions is the server-side session registry, or nil where there is none
+// (proxy mode). When set, a password change and a disable end every session
+// of the user (OnCredentialChange) and a delete removes them (OnDelete).
+func newUserStore(db *gorm.DB, l *slog.Logger, sessions *session.Service, purgers ...user.Purger) (*user.Service, error) {
 	store, err := userdb.New(db)
 	if err != nil {
 		return nil, err
 	}
+	var revokers []user.SessionRevoker
+	if sessions != nil {
+		// Only a non-nil service goes in: a typed nil inside these interface
+		// slices would panic on the first password change.
+		revokers = append(revokers, sessions)
+		purgers = append(purgers, sessions)
+	}
 	return user.NewService(store, user.Opts{
-		DefaultEnabled: true,
-		OnDelete:       purgers,
-		Logger:         l,
+		DefaultEnabled:     true,
+		OnDelete:           purgers,
+		OnCredentialChange: revokers,
+		Logger:             l,
 	})
 }
+
+// errAdminPasswordRequired refuses to seed the first admin without an explicit
+// password: there is no default, so a fresh server never ships a known
+// credential.
+var errAdminPasswordRequired = errors.New("no users exist yet and no admin password is configured: " +
+	"set AETHER_AUTH_ADMINBOOTSTRAP_PW (or Auth.AdminBootstrap.Pw in the config) to the first admin's " +
+	"password, at least 8 characters, or to a bcrypt hash from `aether user hash`")
 
 // bootstrapAdmin seeds the initial admin from config. It relies on
 // Service.Bootstrap being idempotent: the admin is only created while the store
 // has no users at all, so it is safe to call on every startup and stale config
 // never resurrects deleted accounts. The configured password may be a bcrypt
 // hash (e.g. produced by `aether user hash`) instead of plaintext; a plaintext
-// value is hashed here, since the identity service only stores hashes.
+// value must pass the shared password rule and is hashed here, since the
+// identity service only stores hashes. An empty store with no password is
+// refused (errAdminPasswordRequired) rather than seeded with a default. Once
+// users exist the configured password is not used, so it is neither required,
+// checked nor hashed.
 func bootstrapAdmin(users *user.Service, cfg AuthCfg) (bool, error) {
 	if cfg.AdminBootstrap.User == "" {
 		// Nothing to seed: an operator who configured no admin gets an empty
 		// store rather than a boot failure on an empty login ID.
 		return false, nil
 	}
+	empty, err := users.IsEmpty()
+	if err != nil {
+		return false, fmt.Errorf("bootstrap admin user: %w", err)
+	}
+	if !empty {
+		return false, nil
+	}
+	if cfg.AdminBootstrap.Pw == "" {
+		return false, errAdminPasswordRequired
+	}
 	hash := cfg.AdminBootstrap.Pw
 	if !isBcryptHash(hash) {
-		h, err := bcrypt.GenerateFromPassword([]byte(hash), bcryptDifficulty)
+		h, err := hashNewPassword(hash)
 		if err != nil {
-			return false, fmt.Errorf("hash admin password: %w", err)
+			return false, fmt.Errorf("admin bootstrap password (Auth.AdminBootstrap.Pw): %w", err)
 		}
-		hash = string(h)
+		hash = h
 	}
 	enabled := true
 	seeded, err := users.Bootstrap(user.Draft{
@@ -73,55 +107,76 @@ func bootstrapAdmin(users *user.Service, cfg AuthCfg) (bool, error) {
 	return seeded, nil
 }
 
-// setupNativeAuth creates the identity and password services, seeds the initial
-// admin and builds the cookie session manager when the auth method is native,
-// returning them for the router (users CRUD, login endpoints, /api/v0 session
-// guard). With auth method "none" it returns nils — nothing auth-related is
-// created at all.
-func setupNativeAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (*user.Service, *password.Service, *cookieauth.Manager, *pat.Service, error) {
+// nativeAuth is what setupNativeAuth builds; all nil outside native mode.
+type nativeAuth struct {
+	users     *user.Service
+	passwords *password.Service
+	sessions  *cookieauth.Manager
+	registry  *session.Service
+	tokens    *pat.Service
+	pats      *patdb.Store
+}
+
+// setupNativeAuth creates the identity, password and session services, seeds
+// the initial admin and builds the cookie session manager when the auth method
+// is native, returning them for the router (users CRUD, login endpoints,
+// /api/v0 session guard). With auth method "none" it returns the zero value —
+// nothing auth-related is created at all.
+func setupNativeAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (nativeAuth, error) {
 	if cfg.Method != AuthMethodNative {
-		return nil, nil, nil, nil, nil
+		return nativeAuth{}, nil
 	}
 	patStore, err := patdb.New(db)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("token store: %w", err)
+		return nativeAuth{}, fmt.Errorf("token store: %w", err)
 	}
-	users, err := newUserStore(db, l, patStore)
+	registry, err := newSessionService(db, l)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("user store: %w", err)
+		return nativeAuth{}, err
+	}
+	users, err := newUserStore(db, l, registry, patStore)
+	if err != nil {
+		return nativeAuth{}, fmt.Errorf("user store: %w", err)
 	}
 	passwords, err := password.NewService(password.Opts{Cost: bcryptDifficulty, Rehash: users, Logger: l})
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("password service: %w", err)
+		return nativeAuth{}, fmt.Errorf("password service: %w", err)
 	}
 	seeded, err := bootstrapAdmin(users, cfg)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nativeAuth{}, err
 	}
 	if seeded {
 		l.Info("seeded initial admin user",
 			slog.String("component", "startup"), slog.String("user", cfg.AdminBootstrap.User))
 	}
-	sessions, err := newSessionManager(dataDir, l)
+	sessions, err := newSessionManager(dataDir, registry, l)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("session manager: %w", err)
+		return nativeAuth{}, fmt.Errorf("session manager: %w", err)
 	}
 	tokens, err := newTokenService(patStore, users, dataDir, l)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nativeAuth{}, err
 	}
-	return users, passwords, sessions, tokens, nil
+	return nativeAuth{users: users, passwords: passwords, sessions: sessions, registry: registry, tokens: tokens, pats: patStore}, nil
 }
 
 // authDeps is everything the router needs to enforce the configured auth
 // method. Exactly one mode's fields are populated (or none, for method "none"):
-// Sessions and Passwords are native-only, HeaderAuth proxy-only, and
-// Users/Tokens are the shared halves both authenticated modes build.
+// Sessions, SessionRegistry, PATStore and Passwords are native-only, HeaderAuth
+// proxy-only, and Users/Tokens are the shared halves both authenticated modes
+// build.
 type authDeps struct {
-	Users      *user.Service
-	Passwords  *password.Service
-	Sessions   *cookieauth.Manager
-	Tokens     *pat.Service
+	Users     *user.Service
+	Passwords *password.Service
+	Sessions  *cookieauth.Manager
+	// SessionRegistry is the server-side store behind Sessions; it lists and
+	// revokes a user's sessions.
+	SessionRegistry *session.Service
+	Tokens          *pat.Service
+	// PATStore is the store behind Tokens in native mode; a password change
+	// removes every PAT of the user through it.
+	PATStore   *patdb.Store
 	HeaderAuth *headerauth.HeaderHandler
 	LoginGuard loginflow.Guard
 	Reauth     *throttle.Backoff
@@ -129,9 +184,11 @@ type authDeps struct {
 
 // setupAuth builds the auth dependencies for whichever method is configured.
 // Both setups are consulted because each is a no-op outside its own mode; the
-// method then decides which one's stores win.
-func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (authDeps, error) {
-	users, passwords, sessions, tokens, err := setupNativeAuth(db, dataDir, cfg, l)
+// method then decides which one's stores win. trustedProxies is
+// Server.TrustedProxies, which tells the login throttle whose X-Forwarded-For
+// to believe.
+func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, trustedProxies []string, l *slog.Logger) (authDeps, error) {
+	native, err := setupNativeAuth(db, dataDir, cfg, l)
 	if err != nil {
 		return authDeps{}, err
 	}
@@ -139,10 +196,19 @@ func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (authDe
 	if err != nil {
 		return authDeps{}, err
 	}
+	users, tokens := native.users, native.tokens
 	if cfg.Method == AuthMethodProxyHeader {
 		users, tokens = proxyUsers, proxyTokens
 	}
-	deps := authDeps{Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, HeaderAuth: headerAuth}
+	deps := authDeps{
+		Users:           users,
+		Passwords:       native.passwords,
+		Sessions:        native.sessions,
+		SessionRegistry: native.registry,
+		Tokens:          tokens,
+		PATStore:        native.pats,
+		HeaderAuth:      headerAuth,
+	}
 	// Brute-force backoff applies to native only: proxy-header delegates
 	// credentials to the IdP and "none" has none. The login guard is opt-in
 	// (LoginThrottle config); the change-password re-auth is always throttled
@@ -150,7 +216,7 @@ func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (authDe
 	// so it is not left to configuration.
 	if cfg.Method == AuthMethodNative {
 		if cfg.LoginThrottle.enabled() {
-			guard, err := newLoginThrottle(db)
+			guard, err := newLoginThrottle(db, trustedProxies)
 			if err != nil {
 				return authDeps{}, err
 			}
@@ -165,15 +231,19 @@ func setupAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (authDe
 	return deps, nil
 }
 
-// newLoginThrottle builds the per-account login backoff on the shared aether DB
-// (persistent so the state survives restarts and cannot be reset by crashing
-// the server). It uses the library's escalating-delay defaults.
-func newLoginThrottle(db *gorm.DB) (loginflow.Guard, error) {
+// newLoginThrottle builds the login guard (per IP, per (login, IP), per login;
+// see loginGuard) on the shared aether DB (persistent so the state survives
+// restarts and cannot be reset by crashing the server).
+func newLoginThrottle(db *gorm.DB, trustedProxies []string) (loginflow.Guard, error) {
+	trusted, err := parseTrustedProxies(trustedProxies)
+	if err != nil {
+		return nil, fmt.Errorf("login throttle: %w", err)
+	}
 	store, err := throttledb.New(db)
 	if err != nil {
 		return nil, fmt.Errorf("login throttle store: %w", err)
 	}
-	return loginflow.ThrottleGuard{Throttle: &loginflow.Throttle{Store: store}}, nil
+	return newLoginGuard(store, trusted), nil
 }
 
 // newReauthThrottle builds the per-user backoff for change-password
@@ -217,7 +287,7 @@ func setupProxyAuth(db *gorm.DB, dataDir string, cfg AuthCfg, l *slog.Logger) (*
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("token store: %w", err)
 	}
-	users, err := newUserStore(db, l, patStore)
+	users, err := newUserStore(db, l, nil, patStore) // the proxy owns the session
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("user store: %w", err)
 	}

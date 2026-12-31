@@ -65,7 +65,7 @@ func (h *Handler) browse(w http.ResponseWriter, r *http.Request) {
 			problemjson.FieldError{Pointer: "/path", Detail: "path is outside every configured scan folder"})
 		return
 	}
-	info, err := os.Stat(path)
+	info, err := os.Stat(path) //nolint:gosec // G703: path is cleaned and confined to a scan folder by Folders.Containing; symlinks are listed on purpose
 	if err != nil || !info.IsDir() {
 		h.Problems.Write(w, r, http.StatusBadRequest, "validation_error", "path is not a readable directory")
 		return

@@ -14,7 +14,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/aether-music-player/aether-server/libs/netguard"
 	"github.com/go-bumbu/http/outbound"
 )
 
@@ -32,6 +34,9 @@ const (
 	// maxFaviconBytes caps a proxied favicon download. Matches the 5 MiB cover
 	// limit enforced by the radio-station cover pipeline (subsonic.readCoverFile).
 	maxFaviconBytes = 5 * 1024 * 1024
+
+	// fetchTimeout bounds one request, redirects included (outbound's default).
+	fetchTimeout = 20 * time.Second
 )
 
 // Station is a simplified radio-browser.info search result, carrying only the
@@ -62,6 +67,10 @@ type Client struct {
 // New returns a Client pointed at the shared mirror pool with a conservative
 // rate limit. userAgent should identify this application (radio-browser asks
 // callers to send a descriptive User-Agent).
+//
+// Its requests go only to public addresses (libs/netguard), on every redirect
+// too: a favicon URL comes from the caller and may name any host, so it must
+// not reach the server's own network.
 func New(userAgent string) *Client {
 	return &Client{
 		BaseURL: defaultBaseURL,
@@ -69,6 +78,7 @@ func New(userAgent string) *Client {
 			Service:   serviceName,
 			UserAgent: userAgent,
 			RPS:       float64(requestsPerSecond),
+			Client:    netguard.NewClient(netguard.Cfg{Timeout: fetchTimeout}),
 		}),
 	}
 }

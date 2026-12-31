@@ -97,15 +97,15 @@ func TestPreviewRejectsAnOversizedBody(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d, body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d, body=%s", w.Code, w.Body.String())
 	}
 	var problem problemjson.Details
 	if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil {
 		t.Fatal(err)
 	}
-	if slug := problemjson.Slug(problem.Type); slug != "validation_error" {
-		t.Fatalf("expected slug validation_error, got %q", slug)
+	if slug := problemjson.Slug(problem.Type); slug != "payload_too_large" {
+		t.Fatalf("expected slug payload_too_large, got %q", slug)
 	}
 }
 

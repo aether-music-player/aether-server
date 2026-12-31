@@ -114,7 +114,7 @@ func runServer(configFile string) error {
 	warnScanFolders(l, dataStore, folders)
 	warnDanglingLibraryFilters(l, dataStore, folders)
 
-	auth, err := setupAuth(db, cfg.DataDir, cfg.Auth, l)
+	auth, err := setupAuth(db, cfg.DataDir, cfg.Auth, cfg.Server.TrustedProxies, l)
 	if err != nil {
 		return err
 	}
@@ -225,28 +225,32 @@ func runServer(configFile string) error {
 	}
 
 	routerCfg := router.Cfg{
-		Logger:         l,
-		TaskRunner:     runner,
-		ReindexBatcher: reindexBatcher,
-		TaskLogGetter:  runner,
-		Scheduler:      scheduler,
-		Store:          dataStore,
-		DataDir:        cfg.DataDir,
-		ScanFolders:    folders,
-		TagReader:      tagReader,
-		ArtistFetcher:  artistFetcher,
-		ArtistImages:   artistImages,
-		AuthMethod:     cfg.Auth.Method,
-		Users:          auth.Users,
-		Passwords:      auth.Passwords,
-		LoginGuard:     auth.LoginGuard,
-		Reauth:         auth.Reauth,
-		Sessions:       auth.Sessions,
-		Tokens:         auth.Tokens,
-		HeaderAuth:     auth.HeaderAuth,
-		AdminGroup:     cfg.Auth.ProxyHeader.AdminGroup,
-		Production:     cfg.Env.Production,
+		Logger:          l,
+		TaskRunner:      runner,
+		ReindexBatcher:  reindexBatcher,
+		TaskLogGetter:   runner,
+		Scheduler:       scheduler,
+		Store:           dataStore,
+		DataDir:         cfg.DataDir,
+		ScanFolders:     folders,
+		TagReader:       tagReader,
+		ArtistFetcher:   artistFetcher,
+		ArtistImages:    artistImages,
+		AuthMethod:      cfg.Auth.Method,
+		Users:           auth.Users,
+		Passwords:       auth.Passwords,
+		LoginGuard:      auth.LoginGuard,
+		Reauth:          auth.Reauth,
+		Sessions:        auth.Sessions,
+		Tokens:          auth.Tokens,
+		PATStore:        auth.PATStore,
+		SessionRegistry: auth.SessionRegistry,
+		HeaderAuth:      auth.HeaderAuth,
+		AdminGroup:      cfg.Auth.ProxyHeader.AdminGroup,
+		Production:      cfg.Env.Production,
+		AllowedHosts:    cfg.allowedHosts(),
 	}
+	logAllowedHosts(l, cfg)
 	if identifier != nil {
 		routerCfg.Identifier = identifier
 	} else {
@@ -257,13 +261,31 @@ func runServer(configFile string) error {
 		return fmt.Errorf("unable to initialize main app handler: %v", err)
 	}
 
-	mainSrv := &http.Server{
-		Addr:              cfg.Server.Addr(),
-		Handler:           mainAppHandler,
-		ReadHeaderTimeout: 5 * time.Second,
+	mainSrv := newHTTPServer(cfg.Server.Addr(), mainAppHandler)
+
+	var jobs []func(context.Context)
+	if auth.SessionRegistry != nil {
+		jobs = append(jobs, func(ctx context.Context) {
+			runSessionJanitor(ctx, auth.SessionRegistry, sessionPurgeInterval, l)
+		})
 	}
 
-	return serveWithGracefulShutdown(l, cfg.Obs, mainSrv, scheduler, runner)
+	return serveWithGracefulShutdown(l, cfg.Obs, mainSrv, scheduler, runner, jobs...)
+}
+
+// logAllowedHosts logs the Host names the server answers to in auth none, so
+// an operator who reaches it by another name sees why it answers 421, and says
+// that Server.AllowedHosts is ignored when set in another mode.
+func logAllowedHosts(l *slog.Logger, cfg AppCfg) {
+	if hosts := cfg.allowedHosts(); hosts != nil {
+		l.Info("auth none: answering only to these hosts; add others under Server.AllowedHosts",
+			slog.String("component", "startup"), slog.Any("hosts", hosts))
+		return
+	}
+	if len(cfg.Server.AllowedHosts) > 0 {
+		l.Info("Server.AllowedHosts is ignored: the Host check runs only in auth none",
+			slog.String("component", "startup"), slog.String("auth_method", cfg.Auth.Method))
+	}
 }
 
 // seedDefaultLibrary gives a server with no library the unfiltered "Main", so
@@ -283,8 +305,10 @@ func seedDefaultLibrary(l *slog.Logger, s *store.Store) error {
 
 // serveWithGracefulShutdown runs the main HTTP server (and the optional
 // observability server) until a signal or a server error, then stops the
-// scheduler and drains the task runner within a bounded shutdown window.
-func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server, scheduler *taskrunner.Scheduler, runner *taskrunner.Runner) error {
+// scheduler and drains the task runner within a bounded shutdown window. Each
+// job runs alongside the servers until shutdown cancels its context; it must
+// return then.
+func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server, scheduler *taskrunner.Scheduler, runner *taskrunner.Runner, jobs ...func(context.Context)) error {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
@@ -296,14 +320,13 @@ func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server,
 	g.Go(func() error { return serveHTTP(gctx, mainSrv, l, "server") })
 	// The observability server (health, Prometheus metrics) is opt-in.
 	if obs.Enabled {
-		obsSrv := &http.Server{
-			Addr:              obs.Addr(),
-			Handler:           handlers.Admin(),
-			ReadHeaderTimeout: 5 * time.Second,
-		}
+		obsSrv := newHTTPServer(obs.Addr(), obsHandler())
 		g.Go(func() error { return serveHTTP(gctx, obsSrv, l, "observability") })
 	} else {
 		l.Info("observability server disabled", slog.String("component", "observability"))
+	}
+	for _, job := range jobs {
+		g.Go(func() error { job(gctx); return nil })
 	}
 	g.Go(func() error {
 		<-gctx.Done()
@@ -325,6 +348,12 @@ func serveWithGracefulShutdown(l *slog.Logger, obs obsCfg, mainSrv *http.Server,
 	return g.Wait()
 }
 
+// obsHandler is the observability server's handler: the metrics index and
+// /metrics, with the main server's security headers.
+func obsHandler() http.Handler {
+	return router.SecurityHeaders(handlers.Admin())
+}
+
 // buildArtistFetcher assembles the artist-image provider chain from whatever
 // provider API keys are set. If none are configured it returns nil; callers
 // then leave the dependent handler/service/task features off (the task is
@@ -341,6 +370,22 @@ func buildArtistFetcher(cfg ArtistImagesCfg) *artistimage.Chain {
 		return nil
 	}
 	return artistimage.NewChain(providers...)
+}
+
+// newHTTPServer builds the main and the observability server with the same
+// timeouts. ReadTimeout bounds the whole request, body included, so a slow body
+// cannot hold a connection open; 2 minutes fits a 12 MiB picture upload on a
+// slow link. net/http lifts that read deadline once the request is read, so it
+// never cuts a response. IdleTimeout closes idle keep-alive connections. There
+// is deliberately no WriteTimeout: it would cut every stream longer than it.
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
 }
 
 func serveHTTP(ctx context.Context, srv *http.Server, l *slog.Logger, component string) error {

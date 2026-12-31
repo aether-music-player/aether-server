@@ -23,6 +23,18 @@ describe('HeroHeader', () => {
         expect(w.find('.cover-placeholder').exists()).toBe(false)
     })
 
+    // The cover can be a picked third-party preview (ArtistView's imagePick.previewUrl):
+    // none of the images showing it may send the SPA's URL as a Referer.
+    it('loads every cover image without a Referer', () => {
+        const url = 'https://images.example.org/artist.jpg'
+        const imgs = mountHero({ coverUrl: url, editing: true }).findAll('img')
+        expect(imgs).toHaveLength(3)
+        for (const img of imgs) {
+            expect(img.attributes('src')).toBe(url)
+            expect(img.attributes('referrerpolicy')).toBe('no-referrer')
+        }
+    })
+
     it('renders a placeholder icon when there is no cover', () => {
         const w = mountHero({ coverUrl: null, coverPlaceholderIcon: 'ms-person' })
         expect(w.find('.flip-front img').exists()).toBe(false)

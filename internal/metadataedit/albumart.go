@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/aether-music-player/aether-server/internal/pathguard"
 	"github.com/aether-music-player/aether-server/internal/scanner"
 	"github.com/aether-music-player/aether-server/internal/tags"
 )
@@ -209,7 +210,7 @@ func (a Album) Matrix(_ context.Context, _ tags.Reader) []TypeSlots {
 				Source:       Source{RelPath: a.relOf(embeddedFirst[pt.ID]), Slot: "embedded", TypeID: pt.ID},
 			})
 		}
-		if name, path, mixed, found := folderPictureAcross(a.dirs, pt); found {
+		if name, path, mixed, found := folderPictureAcross(a.root, a.dirs, pt); found {
 			slots = append(slots, SlotState{
 				Slot:   "folder",
 				Detail: name,
@@ -319,16 +320,17 @@ func folderPictureName(dir string, pt PictureType) string {
 // that holds the picture (the album's representative image); mixed is true
 // when the directories do not all hold the same bytes — i.e. one disc folder
 // is missing the art or carries a different image — so the editor can flag
-// it.
-func folderPictureAcross(dirs []string, pt PictureType) (name, path string, mixed, ok bool) {
+// it. A picture that is a symlink leaving root counts as missing (AETHER-42
+// D1): opening it would be refused, so it is never offered.
+func folderPictureAcross(root string, dirs []string, pt PictureType) (name, path string, mixed, ok bool) {
 	var firstSum [sha256.Size]byte
 	for _, dir := range dirs {
 		n := folderPictureName(dir, pt)
-		if n == "" {
+		p := filepath.Join(dir, n)
+		if n == "" || !pathguard.Within(root, p) {
 			mixed = true // this folder lacks the album's art
 			continue
 		}
-		p := filepath.Join(dir, n)
 		sum, serr := fileSum(p)
 		if serr != nil {
 			// Present by name but unreadable: treat it like a folder that

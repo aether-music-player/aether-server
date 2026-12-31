@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -62,9 +63,9 @@ type AuthCfg struct {
 }
 
 // LoginThrottleCfg gates the brute-force backoff on the native login endpoint:
-// after a few failed attempts per login identifier an escalating delay is
-// required, making password guessing infeasible without locking the account
-// out. It applies to method "native" only (proxy-header delegates login to the
+// after failed attempts per client IP, per (login, IP) and per login (see
+// loginGuard) an escalating delay is required, making password guessing
+// infeasible without locking the account out. It applies to method "native" only (proxy-header delegates login to the
 // IdP, "none" has no login). Enabled is a pointer so an omitted, blank or null
 // key keeps the default (enabled) rather than decoding as false; set it to
 // false to turn the protection off.
@@ -77,12 +78,14 @@ func (c LoginThrottleCfg) enabled() bool {
 	return c.Enabled == nil || *c.Enabled
 }
 
-// AdminBootstrapCfg seeds the initial admin user for method "native". Pw may
-// be plaintext or a bcrypt hash (recognized by its "$2" prefix); like every
-// config value it can come from config.yaml, env vars, or an "@<path>" file
-// reference. The admin is only created while the user store is empty
-// (idempotent bootstrap), so changing these values later has no effect on an
-// already-seeded store.
+// AdminBootstrapCfg seeds the initial admin user for method "native". User
+// defaults to "admin"; Pw has no default and may be plaintext (at least 8
+// characters) or a bcrypt hash (recognized by its "$2" prefix); like every
+// config value it can come from config.yaml, env vars
+// (AETHER_AUTH_ADMINBOOTSTRAP_PW), or an "@<path>" file reference. The admin
+// is only created while the user store is empty (idempotent bootstrap), and
+// a native server refuses to start on an empty store without Pw; once seeded,
+// Pw is unused, so changing or removing it has no effect.
 type AdminBootstrapCfg struct {
 	User string
 	Pw   string
@@ -133,6 +136,16 @@ type Env struct {
 type serverCfg struct {
 	BindIp string
 	Port   int
+	// TrustedProxies are the CIDR prefixes (a bare IP is one address) of the
+	// reverse proxies in front of the server. Only from them is
+	// X-Forwarded-For believed when the login throttle keys on the client IP;
+	// empty means the TCP peer is the client.
+	TrustedProxies []string
+	// AllowedHosts are extra host names (or IP literals, no port) the server
+	// answers to in auth none, besides localhost, 127.0.0.1, ::1 and BindIp:
+	// e.g. its LAN name, or the name a proxy forwards. Any other Host header is
+	// refused (DNS rebinding). Ignored in the other auth modes.
+	AllowedHosts []string
 }
 
 func (c serverCfg) Addr() string {
@@ -218,9 +231,10 @@ var defaultCfg = AppCfg{
 	Identify: IdentifyCfg{FingerprintWorkers: 0},
 	Auth: AuthCfg{
 		Method: AuthMethodNone,
+		// No default password: bootstrapAdmin refuses to seed the first
+		// admin until one is configured.
 		AdminBootstrap: AdminBootstrapCfg{
 			User: "admin",
-			Pw:   "admin",
 		},
 		ProxyHeader: ProxyHeaderCfg{
 			UserHeader:   "Remote-User",
@@ -274,6 +288,9 @@ func getAppCfg(file string, mandatory bool) (AppCfg, error) {
 	if _, err := scanFolderSet(cfg.ScanFolders); err != nil {
 		return cfg, err
 	}
+	if err := checkServerCfg(&cfg.Server); err != nil {
+		return cfg, err
+	}
 
 	cfg.Auth.Method = strings.ToLower(strings.TrimSpace(cfg.Auth.Method))
 	if cfg.Auth.Method != AuthMethodNone && cfg.Auth.Method != AuthMethodNative &&
@@ -287,9 +304,8 @@ func getAppCfg(file string, mandatory bool) (AppCfg, error) {
 		if cfg.Auth.AdminBootstrap.User == "" {
 			return cfg, fmt.Errorf("auth method %q requires AdminBootstrap.User", AuthMethodNative)
 		}
-		if cfg.Auth.AdminBootstrap.Pw == "" {
-			return cfg, fmt.Errorf("auth method %q requires AdminBootstrap.Pw", AuthMethodNative)
-		}
+		// Pw is checked by bootstrapAdmin, and only while the user store is
+		// empty: a seeded server runs without it.
 	}
 	if cfg.Auth.Method == AuthMethodProxyHeader {
 		ph := &cfg.Auth.ProxyHeader
@@ -341,8 +357,82 @@ func isWildcardBind(s string) bool {
 	return addr.IsUnspecified()
 }
 
+// checkServerCfg validates the Server lists at config load: TrustedProxies
+// must parse, and every AllowedHosts entry is normalised in place (see
+// normalizeHost) or refused.
+func checkServerCfg(s *serverCfg) error {
+	if _, err := parseTrustedProxies(s.TrustedProxies); err != nil {
+		return fmt.Errorf("config Server.TrustedProxies: %w", err)
+	}
+	for i, h := range s.AllowedHosts {
+		host, err := normalizeHost(h)
+		if err != nil {
+			return fmt.Errorf("config Server.AllowedHosts: %w", err)
+		}
+		s.AllowedHosts[i] = host
+	}
+	return nil
+}
+
+// normalizeHost turns an AllowedHosts entry into the form the Host check
+// compares: trimmed, lowercase, IPv6 brackets and one trailing dot dropped, an
+// IPv6 literal in its canonical form (fe80:0::1 becomes fe80::1). It
+// refuses an empty entry, a scheme, a path, a wildcard, user info and a port:
+// the entries are exact host names and IP literals.
+func normalizeHost(s string) (string, error) {
+	h := strings.ToLower(strings.TrimSpace(s))
+	if strings.ContainsAny(h, "/*@") {
+		return "", fmt.Errorf("invalid host %q: want a bare host name or IP literal", s)
+	}
+	if _, _, err := net.SplitHostPort(h); err == nil {
+		return "", fmt.Errorf("invalid host %q: must not carry a port", s)
+	}
+	bracketed := strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]")
+	if bracketed {
+		h = h[1 : len(h)-1]
+	}
+	h = strings.TrimSuffix(h, ".")
+	if h == "" {
+		return "", fmt.Errorf("invalid host %q: empty", s)
+	}
+	if bracketed || strings.Contains(h, ":") {
+		addr, err := netip.ParseAddr(h)
+		if err != nil || !addr.Is6() {
+			return "", fmt.Errorf("invalid host %q: want a bare host name or IP literal", s)
+		}
+		h = addr.String()
+	}
+	return h, nil
+}
+
+// allowedHosts is the Host check's list: in auth none the loopback names, the
+// bind address and Server.AllowedHosts, de-duplicated; nil in the other modes,
+// where the session cookie or the proxy protects the surface and the router
+// skips the check. Never empty in auth none, which would switch the check off.
+func (c AppCfg) allowedHosts() []string {
+	if c.Auth.Method != AuthMethodNone {
+		return nil
+	}
+	hosts := []string{"localhost", "127.0.0.1", "::1"}
+	if bind, err := normalizeHost(c.Server.BindIp); err == nil {
+		hosts = append(hosts, bind)
+	}
+	hosts = append(hosts, c.Server.AllowedHosts...)
+	out := hosts[:0]
+	seen := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // parseTrustedProxies parses the configured CIDR list. A bare IP is accepted
-// as a single-address prefix (192.168.1.5 == 192.168.1.5/32).
+// as a single-address prefix (192.168.1.5 == 192.168.1.5/32). An IPv4-mapped
+// IPv6 entry is unmapped, since the peers checked against the list are
+// (clientIP, headerauth): ::ffff:10.0.0.1 is 10.0.0.1/32.
 func parseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
 	out := make([]netip.Prefix, 0, len(cidrs))
 	for _, c := range cidrs {
@@ -355,6 +445,7 @@ func parseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
 			if err != nil {
 				return nil, fmt.Errorf("invalid trusted proxy %q: %w", c, err)
 			}
+			addr = addr.Unmap()
 			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
 			continue
 		}
@@ -362,7 +453,18 @@ func parseTrustedProxies(cidrs []string) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid trusted proxy %q: %w", c, err)
 		}
-		out = append(out, p)
+		out = append(out, unmapPrefix(p))
 	}
 	return out, nil
+}
+
+// unmapPrefix turns a prefix inside the IPv4-mapped range ::ffff:0:0/96 into
+// its IPv4 form, dropping the 96 mapped bits. A wider prefix also covers plain
+// IPv6 addresses and stays as written.
+func unmapPrefix(p netip.Prefix) netip.Prefix {
+	const mappedBits = 96
+	if !p.Addr().Is4In6() || p.Bits() < mappedBits {
+		return p
+	}
+	return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-mappedBits).Masked()
 }

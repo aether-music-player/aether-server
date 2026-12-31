@@ -96,6 +96,15 @@ func TestSearchGenres(t *testing.T) {
 	if len(got) != 1 || got[0].Name != "Rock" {
 		t.Fatalf("expected the second match, got %+v", got)
 	}
+
+	// A negative offset reads as 0 instead of panicking on matches[-1:].
+	got, err = s.SearchGenres("rock", 1, -1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Name != "Post-Rock" {
+		t.Fatalf("expected the first match for a negative offset, got %+v", got)
+	}
 }
 
 func TestSearchGenresReportsCounts(t *testing.T) {

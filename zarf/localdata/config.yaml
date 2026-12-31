@@ -5,6 +5,12 @@
 Server:
   Port: 8075
   BindIp: ""
+  # Reverse proxies whose X-Forwarded-For the login throttle believes (see
+  # zarf/packaging/config.yaml). Empty: the connecting peer is the client.
+  TrustedProxies: []
+  # Auth "none" only: extra host names the server answers to, besides
+  # localhost, 127.0.0.1, ::1 and BindIp (see zarf/packaging/config.yaml).
+  AllowedHosts: []
 
 # Observability endpoints (health, Prometheus metrics) on a separate server.
 # Disabled by default; set Enabled to true to start it.
@@ -98,15 +104,15 @@ ScanFolders:
 #
 # --- Method "native": AdminBootstrap seeds the initial admin, only while the
 # user store is empty (idempotent bootstrap) — changing it later has no effect
-# on an already-seeded store. Pw may be plaintext or a bcrypt hash (generate
-# one with `aether user hash`); a value starting with "@" is loaded from that
-# file's content. ---
+# on an already-seeded store. Pw may be plaintext (at least 8 characters) or a
+# bcrypt hash (generate one with `aether user hash`); a value starting with "@"
+# is loaded from that file's content. ---
 #
 # Auth:
 #   Method: "native"
 #   AdminBootstrap:
 #     User: "admin"
-#     Pw: "admin"                   # or "$2y$..." or "@admin.password"
+#     Pw: "adminadmin"              # or "$2y$..." or "@admin.password"
 #
 # --- Method "proxy-header": AdminBootstrap is ignored; the
 # ProxyHeader block configures which headers carry identity and who is
@@ -138,7 +144,7 @@ Auth:
   Method: "native"
   AdminBootstrap:
     User: "admin"
-    Pw: "admin"
+    Pw: "adminadmin"
 #  Method: "proxy-header"
   ProxyHeader:
     UserHeader: "Remote-User"

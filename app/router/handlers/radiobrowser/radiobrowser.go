@@ -8,6 +8,7 @@ package radiobrowser
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -69,10 +70,13 @@ func (h *Handler) searchStations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, results)
 }
 
+// fetchFailedDetail is the one answer every failed favicon fetch gets.
+const fetchFailedDetail = "Could not fetch the image."
+
 // getFavicon proxies GET /radiobrowser/favicon?url= to fetch a station favicon
 // server-side, returning the image bytes. Only PNG/JPEG favicons succeed (see
-// radiobrowser.Client.FetchFavicon); anything else is reported as an upstream
-// error so the caller can skip the cover.
+// radiobrowser.Client.FetchFavicon); anything else answers the generic 502 so
+// the caller can skip the cover. The client refuses non-public addresses.
 func (h *Handler) getFavicon(w http.ResponseWriter, r *http.Request) {
 	u := strings.TrimSpace(r.URL.Query().Get("url"))
 	if u == "" {
@@ -81,7 +85,11 @@ func (h *Handler) getFavicon(w http.ResponseWriter, r *http.Request) {
 	}
 	data, contentType, err := h.Client.FetchFavicon(r.Context(), u)
 	if err != nil {
-		h.Problems.WriteUpstream(w, r, err, "The station logo could not be downloaded.")
+		// One answer for every failure — a refused address, an upstream error, a
+		// body that is no image — so the endpoint cannot map hosts and ports
+		// behind the server. The cause goes to the log.
+		slog.Warn("favicon fetch failed", "url", u, "err", err)
+		h.Problems.Write(w, r, http.StatusBadGateway, "upstream_error", fetchFailedDetail)
 		return
 	}
 	// data is validated PNG/JPEG bytes (FetchFavicon sniffs them); serve it with

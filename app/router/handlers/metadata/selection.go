@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/aether-music-player/aether-server/app/router/handlers/problems"
 	"github.com/aether-music-player/aether-server/internal/metadataedit"
 	"github.com/aether-music-player/aether-server/internal/scanfolder"
 	"github.com/go-bumbu/http/problemjson"
@@ -116,7 +117,7 @@ func decodeSelection(folders *scanfolder.Set, w http.ResponseWriter, r *http.Req
 	r.Body = http.MaxBytesReader(w, r.Body, maxSelectionBodyBytes)
 	var sel pictureSelection
 	if derr := json.NewDecoder(r.Body).Decode(&sel); derr != nil {
-		pw.Write(w, r, http.StatusBadRequest, "validation_error", "invalid JSON: "+derr.Error())
+		problems.WriteBodyError(pw, w, r, derr, "invalid JSON")
 		return nil, pictureSelection{}, false
 	}
 	folder, ok := resolveSelection(folders, w, r, sel.ScanFolder, sel.Paths, 1, maxPaths, pw)

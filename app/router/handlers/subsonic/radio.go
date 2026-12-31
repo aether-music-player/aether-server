@@ -15,6 +15,7 @@ import (
 	"github.com/aether-music-player/aether-server/internal/assetkey"
 	"github.com/aether-music-player/aether-server/internal/assetstore"
 	"github.com/aether-music-player/aether-server/internal/store"
+	"github.com/aether-music-player/aether-server/libs/imageconv"
 )
 
 const (
@@ -82,9 +83,7 @@ func (h *Handler) createRadioQueryString(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) createRadioMultipart(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxCoverRequestBytes)
-	if err := r.ParseMultipartForm(coverMultipartMemory); err != nil {
-		writeError(w, 0, "invalid multipart body")
+	if !parseCoverForm(w, r) {
 		return
 	}
 	name := r.Form.Get("name")
@@ -163,9 +162,7 @@ func (h *Handler) updateRadioQueryString(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) updateRadioMultipart(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxCoverRequestBytes)
-	if err := r.ParseMultipartForm(coverMultipartMemory); err != nil {
-		writeError(w, 0, "invalid multipart body")
+	if !parseCoverForm(w, r) {
 		return
 	}
 	idStr := r.Form.Get("id")
@@ -341,13 +338,22 @@ func readCoverFile(r *http.Request) ([]byte, string, error) {
 	if len(sniff) > 512 {
 		sniff = sniff[:512]
 	}
-	ct := http.DetectContentType(sniff)
-	switch ct {
+	var ext string
+	switch ct := http.DetectContentType(sniff); ct {
 	case "image/png":
-		return data, "png", nil
+		ext = "png"
 	case "image/jpeg":
-		return data, "jpg", nil
+		ext = "jpg"
 	default:
 		return nil, "", fmt.Errorf("unsupported image format (%s)", ct)
 	}
+	// The bytes are stored as they came and decoded on every getCoverArt size,
+	// so a header claiming a huge image is refused here, before it is stored.
+	if err := imageconv.CheckSize(data); err != nil {
+		if errors.Is(err, imageconv.ErrTooLarge) {
+			return nil, "", fmt.Errorf("cover image too large (max %d pixels)", imageconv.MaxPixels)
+		}
+		return nil, "", fmt.Errorf("cover file is not a readable image")
+	}
+	return data, ext, nil
 }

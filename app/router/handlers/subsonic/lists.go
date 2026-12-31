@@ -14,11 +14,8 @@ func (h *Handler) getAlbumList2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 10, "missing type parameter")
 		return
 	}
-	size := paramInt(r, "size", 10)
-	offset := paramInt(r, "offset", 0)
-	if size > 500 {
-		size = 500
-	}
+	size := paramSize(r, "size", 10)
+	offset := paramOffset(r, "offset")
 	owner := requestOwner(r)
 	scope, ok := h.libraryScope(w, r)
 	if !ok {
@@ -57,10 +54,7 @@ func (h *Handler) getAlbumList2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getRandomSongs(w http.ResponseWriter, r *http.Request) {
-	size := paramInt(r, "size", 10)
-	if size > 500 {
-		size = 500
-	}
+	size := paramSize(r, "size", 10)
 	scope, ok := h.libraryScope(w, r)
 	if !ok {
 		return
@@ -91,8 +85,8 @@ func (h *Handler) getSongsByGenre(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 10, "missing genre parameter")
 		return
 	}
-	count := paramInt(r, "count", 10)
-	offset := paramInt(r, "offset", 0)
+	count := paramSize(r, "count", 10)
+	offset := paramOffset(r, "offset")
 	scope, ok := h.libraryScope(w, r)
 	if !ok {
 		return

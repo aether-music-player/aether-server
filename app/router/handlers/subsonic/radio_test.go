@@ -521,9 +521,15 @@ func TestCreateInternetRadioStationMultipartOversize(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTP status = %d, want 200: /rest answers errors in the envelope", resp.StatusCode)
+	}
 	env := decodeRadio(t, resp)
 	if env.SubsonicResponse.Status != "failed" {
 		t.Fatalf("expected failed, got %+v", env.SubsonicResponse)
+	}
+	if e := env.SubsonicResponse.Error; e.Code != 0 || e.Message != "request body too large" {
+		t.Fatalf("error = %+v, want code 0 \"request body too large\"", e)
 	}
 }
 

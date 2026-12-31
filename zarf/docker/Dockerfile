@@ -1,7 +1,10 @@
 # Aether container image. Built by goreleaser (dockers_v2 in .goreleaser.yaml),
 # which places the prebuilt static binary at $TARGETPLATFORM/aether in the
 # build context — this file does not compile anything.
-FROM alpine:3.22
+#
+# The base is pinned by its multi-arch index digest (the tag is kept for
+# readers); Dependabot (.github/dependabot.yml) bumps it.
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
 # Optional runtime tools, same as the .deb's Recommends:
 #   ffmpeg      ffprobe, the fallback tag reader (internal/tags/ffprobe.go)

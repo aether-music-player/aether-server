@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	authHandler "github.com/aether-music-player/aether-server/app/router/handlers/auth"
 	"github.com/go-bumbu/userauth/service/throttle"
 	throttlemem "github.com/go-bumbu/userauth/service/throttle/store/memory"
 	"gorm.io/gorm"
@@ -18,7 +19,7 @@ import (
 func doChangePassword(t *testing.T, h *MainAppHandler, attach func(*http.Request), current, next string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := strings.NewReader(`{"currentPassword":"` + current + `","newPassword":"` + next + `"}`)
-	req := httptest.NewRequest(http.MethodPut, "/api/v0/auth/password", body)
+	req := jsonRequest(http.MethodPut, "/api/v0/auth/password", body)
 	if attach != nil {
 		attach(req)
 	}
@@ -86,6 +87,37 @@ func TestChangePasswordUpdatesCredential(t *testing.T) {
 	}
 }
 
+// When the password is written but its cleanup fails (here the PAT purge),
+// the change answers 500 saying the password did change (D7), and still
+// clears the caller's session cookie: the new password is the one that works.
+func TestChangePasswordReportsAFailedCleanup(t *testing.T) {
+	h, db := newNativeAuthRouter(t)
+	_, attach := doLogin(t, h, "bob", "secret")
+	if err := db.Migrator().DropTable("user_pats"); err != nil {
+		t.Fatal(err)
+	}
+
+	w := doChangePassword(t, h, attach, "secret", "brand-new-pw")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("change password = %d, want 500: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "password changed") {
+		t.Errorf("body = %s, want it to say the password changed", w.Body.String())
+	}
+	cleared := false
+	for _, c := range w.Result().Cookies() {
+		if c.Name == authHandler.SessionCookieName && c.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Errorf("the 500 did not clear the session cookie: %v", w.Result().Cookies())
+	}
+	if wl, _ := doLogin(t, h, "bob", "brand-new-pw"); wl.Code != http.StatusOK {
+		t.Errorf("login with the new password = %d, want 200", wl.Code)
+	}
+}
+
 // A wrong current password is refused with 403 (not 401) and leaves the
 // credential untouched. 403 is deliberate: the session is still valid, so a
 // 401 would make the SPA treat it as an expired session and sign the caller
@@ -119,7 +151,7 @@ func TestChangePasswordRequiresSession(t *testing.T) {
 }
 
 // The new password runs through the same validation as the admin CRUD: empty
-// is a 400 missing field, over-length is a 422 validation problem.
+// is a 400 missing field, too short or over-length is a 422 validation problem.
 func TestChangePasswordValidatesNewPassword(t *testing.T) {
 	h, _ := newNativeAuthRouter(t)
 	_, attach := doLogin(t, h, "bob", "secret")
@@ -129,6 +161,9 @@ func TestChangePasswordValidatesNewPassword(t *testing.T) {
 	}
 	if w := doChangePassword(t, h, attach, "secret", strings.Repeat("x", 73)); w.Code != http.StatusUnprocessableEntity {
 		t.Errorf("over-length new password = %d, want 422: %s", w.Code, w.Body.String())
+	}
+	if w := doChangePassword(t, h, attach, "secret", "1234567"); w.Code != http.StatusUnprocessableEntity {
+		t.Errorf("too-short new password = %d, want 422: %s", w.Code, w.Body.String())
 	}
 	// A rejected new password never touches the stored credential.
 	if wl, _ := doLogin(t, h, "bob", "secret"); wl.Code != http.StatusOK {

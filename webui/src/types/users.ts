@@ -27,6 +27,14 @@ export interface LoginResponse {
     next?: string[]
 }
 
+/** POST /api/v0/auth/logout-others success body. */
+export interface LogoutOthersResponse {
+    /** Other sessions (signed-in browsers and devices) that were ended. */
+    sessionsEnded: number
+    /** Other Aether app (spa) tokens that were revoked. */
+    tokensRevoked: number
+}
+
 /**
  * The two user verticals: admins are members of the server's admin group,
  * regular users have no group membership.
@@ -41,6 +49,12 @@ export interface User {
     enabled: boolean
     role: UserRole
 }
+
+/**
+ * The shortest password the server accepts (its ValidPassword rule, counted in
+ * characters). Shown as a hint; the server enforces it with a 422.
+ */
+export const MIN_PASSWORD_LENGTH = 8
 
 export interface CreateUserInput {
     login: string

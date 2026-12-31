@@ -109,6 +109,7 @@ function hideBrokenImage(e: Event) {
                     <img
                         v-if="s.favicon"
                         :src="s.favicon"
+                        referrerpolicy="no-referrer"
                         class="result-favicon"
                         alt=""
                         @error="hideBrokenImage"

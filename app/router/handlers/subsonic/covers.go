@@ -25,9 +25,7 @@ func (h *Handler) updateManualCover(
 		writeError(w, 0, endpoint+" requires a multipart request")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxCoverRequestBytes)
-	if err := r.ParseMultipartForm(coverMultipartMemory); err != nil { //nolint:gosec // G120: body is bounded by http.MaxBytesReader on the previous line
-		writeError(w, 0, "invalid multipart body")
+	if !parseCoverForm(w, r) {
 		return
 	}
 	idStr := r.Form.Get("id")

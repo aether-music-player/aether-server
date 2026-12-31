@@ -16,7 +16,6 @@ import (
 	"github.com/aether-music-player/aether-server/internal/model"
 	"github.com/aether-music-player/aether-server/internal/store"
 	"github.com/glebarez/sqlite"
-	"github.com/go-bumbu/userauth/auth/cookieauth"
 	"github.com/go-bumbu/userauth/service/pat"
 	"gorm.io/gorm"
 )
@@ -60,7 +59,7 @@ func mintBody(t *testing.T, h *MainAppHandler, attach func(*http.Request), paylo
 	if payload != nil {
 		reader = bytes.NewReader(payload)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/token", reader)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/token", reader)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -297,7 +296,7 @@ func TestMintRejectsMissingOrMalformedDeviceID(t *testing.T) {
 		if body != "" {
 			reader = strings.NewReader(body)
 		}
-		req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/token", reader)
+		req := jsonRequest(http.MethodPost, "/api/v0/auth/token", reader)
 		attach(req)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -398,7 +397,7 @@ func TestListTokensReportsKinds(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 	doMintDevice(t, h, attach, "browser-a", "Firefox on Linux") // creates a session token
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens",
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens",
 		strings.NewReader(`{"name":"Symfonium on phone"}`))
 	attach(req)
 	w := httptest.NewRecorder()
@@ -451,7 +450,7 @@ func TestRevokeTokenOwnerScoped(t *testing.T) {
 	h, _ := newNativeAuthRouter(t)
 	_, bobAttach := doLogin(t, h, "bob", "secret")
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens",
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens",
 		strings.NewReader(`{"name":"phone"}`))
 	bobAttach(req)
 	w := httptest.NewRecorder()
@@ -490,7 +489,7 @@ func TestCreateTokenValidation(t *testing.T) {
 		`{"name":""}`,
 		`{"name":"x","expiresAt":"2020-01-01T00:00:00Z"}`,
 	} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(body))
+		req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(body))
 		attach(req)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -507,7 +506,7 @@ func TestLogoutRevokesSpaToken(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 	minted := doMint(t, h, attach)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/logout",
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/logout",
 		strings.NewReader(`{"tokenId":"`+minted.TokenID+`"}`))
 	attach(req)
 	w := httptest.NewRecorder()
@@ -547,18 +546,11 @@ func newRestAuthRouter(t *testing.T) (*MainAppHandler, *gorm.DB) {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{Store: cookieStore, SessionDur: time.Hour, MaxSessionDur: 24 * time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
+	sessions := newTestSessions(t, stores.registry)
+	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -638,18 +630,11 @@ func TestRestAuthenticatesWithApiKey(t *testing.T) {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{Store: cookieStore, SessionDur: time.Hour, MaxSessionDur: 24 * time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
+	sessions := newTestSessions(t, stores.registry)
+	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -693,19 +678,12 @@ func TestRestVerifierIOErrorReturnsCode0(t *testing.T) {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{Store: cookieStore, SessionDur: time.Hour, MaxSessionDur: 24 * time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sessions := newTestSessions(t, stores.registry)
 	// Build router with NO logger to ensure nil-logger safety.
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
+	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -743,18 +721,11 @@ func TestRestApiKeyMaskedInLogs(t *testing.T) {
 	if err := model.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	users, passwords, tokens := newTestAuthStores(t, db, nil)
+	stores := newTestAuthStores(t, db, nil)
+	users, passwords, tokens := stores.users, stores.passwords, stores.tokens
 	mkTestUser(t, users, "bob", "secret")
-	cookieStore, err := cookieauth.NewCookieStore(make([]byte, 64), make([]byte, 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cookieStore.Options.Secure = false
-	sessions, err := cookieauth.New(cookieauth.Cfg{Store: cookieStore, SessionDur: time.Hour, MaxSessionDur: 24 * time.Hour})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
+	sessions := newTestSessions(t, stores.registry)
+	h, err := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -765,7 +736,7 @@ func TestRestApiKeyMaskedInLogs(t *testing.T) {
 
 	// Wrap the handler to capture RequestURI as it passes through middleware.
 	var capturedURI string
-	maskedHandler, _ := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens,
+	maskedHandler, _ := New(Cfg{AuthMethod: "native", Users: users, Passwords: passwords, Sessions: sessions, Tokens: tokens, PATStore: stores.pats, SessionRegistry: stores.registry,
 		Store: store.New(db), DataDir: t.TempDir()})
 	// Inject a test middleware at the end to capture RequestURI after masking.
 	maskedHandler.router.Use(func(next http.Handler) http.Handler {
@@ -804,7 +775,7 @@ func TestCreateUserTokenReturnsCredentialPair(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 
 	body := strings.NewReader(`{"name":"phone","type":"usertoken"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", body)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", body)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -840,7 +811,7 @@ func TestCreateApikeyTokenOmitsCredentialPair(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 
 	body := strings.NewReader(`{"name":"scripted"}`) // type omitted = apikey
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", body)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", body)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -867,7 +838,7 @@ func TestCreateTokenRejectsUnknownType(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 
 	body := strings.NewReader(`{"name":"x","type":"banana"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", body)
+	req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", body)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -881,7 +852,7 @@ func TestListReportsTokenType(t *testing.T) {
 	_, attach := doLogin(t, h, "bob", "secret")
 
 	for _, payload := range []string{`{"name":"a","type":"apikey"}`, `{"name":"b","type":"usertoken"}`} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(payload))
+		req := jsonRequest(http.MethodPost, "/api/v0/auth/tokens", strings.NewReader(payload))
 		attach(req)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)

@@ -32,7 +32,7 @@ func TestContractWishlist(t *testing.T) {
 
 	send := func(method, path string, body []byte) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, "/api/v0"+path, bytes.NewReader(body))
+		req := jsonRequest(method, "/api/v0"+path, bytes.NewReader(body))
 		admin(req)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)

@@ -124,6 +124,32 @@ func TestToJPEG_TooLarge(t *testing.T) {
 	}
 }
 
+func TestCheckSize(t *testing.T) {
+	small := encodeWith(t, func(b *bytes.Buffer, i image.Image) error { return png.Encode(b, i) }, opaque(4, 4))
+	tests := []struct {
+		name string
+		data []byte
+		want error
+	}{
+		{"small image", small, nil},
+		{"at the cap", bigHeaderPNG(t, 8000, 8000), nil},
+		{"one row over the cap", bigHeaderPNG(t, 10000, 6401), imageconv.ErrTooLarge},
+		{"65535 square", bigHeaderPNG(t, 65535, 65535), imageconv.ErrTooLarge},
+		{"not an image", []byte("hello"), imageconv.ErrUndecodable},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := imageconv.CheckSize(tc.data)
+			if tc.want == nil && err != nil {
+				t.Fatalf("err = %v, want nil", err)
+			}
+			if tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestToJPEG_JPEGTooLarge(t *testing.T) {
 	in := encodeWith(t, func(b *bytes.Buffer, i image.Image) error {
 		return jpeg.Encode(b, i, nil)

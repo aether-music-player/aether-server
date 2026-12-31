@@ -14,6 +14,20 @@ Server:
   # 127.0.0.1 when a reverse proxy (nginx/Traefik/Caddy, optionally with
   # Authelia) on the same host fronts the server.
   BindIp: ""
+  # Reverse proxies in front of the server (CIDRs; a bare IP is one address).
+  # The native login throttle keys on the client IP and believes
+  # X-Forwarded-For only from these peers, read from the right. Empty means
+  # the connecting peer is the client, which behind a proxy puts every login
+  # in one per-IP bucket. List both loopback forms for a co-located proxy.
+  # Separate from Auth.ProxyHeader.TrustedProxies (identity headers).
+  TrustedProxies: []
+  # TrustedProxies:
+  #   - 127.0.0.1
+  #   - ::1
+  # Auth "none" only: extra host names (or IPs, no port) the server answers
+  # to, besides localhost, 127.0.0.1, ::1 and BindIp; any other Host gets 421.
+  # List the LAN name, or the public name a proxy forwards, e.g. music.lan.
+  AllowedHosts: []
 
 # Observability endpoints (health, metrics). Off by default; when enabled, keep
 # it off the public interface.
@@ -101,9 +115,10 @@ DataDir: "/var/lib/aether"
 #
 # --- Method "native": AdminBootstrap seeds the initial admin, only while the
 # user store is empty (idempotent bootstrap) — changing it later has no effect
-# on an already-seeded store. Prefer a bcrypt hash over a plaintext password in
-# this world-readable file (generate one with `aether user hash`), or reference
-# a root-only file. ---
+# on an already-seeded store. Pw has no default: on an empty store the server
+# refuses to start without it. Prefer a bcrypt hash over a plaintext password
+# (at least 8 characters) in this world-readable file (generate one with
+# `aether user hash`), or reference a root-only file. ---
 #
 # Auth:
 #   Method: "native"
@@ -140,7 +155,6 @@ Auth:
   Method: "none"
   AdminBootstrap:
     User: "admin"
-    Pw: "admin"
 
 Env:
   LogLevel: "info"

@@ -78,6 +78,15 @@ describe('StationSearchDialog', () => {
         expect(wrapper.emitted('update:visible')?.[0]).toEqual([false])
     })
 
+    // Favicons come from the stations' own hosts: they must not learn the SPA's URL.
+    it('loads station favicons without a Referer', () => {
+        rbState.results.value = [station]
+        const wrapper = mount(StationSearchDialog, { props: { visible: true }, global: { stubs } })
+        const favicon = wrapper.find('.result-favicon')
+        expect(favicon.attributes('src')).toBe(station.favicon)
+        expect(favicon.attributes('referrerpolicy')).toBe('no-referrer')
+    })
+
     it('shows a hint before searching and "No matches" after an empty search', async () => {
         const wrapper = mount(StationSearchDialog, { props: { visible: true }, global: { stubs } })
         expect(wrapper.find('.hint').exists()).toBe(true)

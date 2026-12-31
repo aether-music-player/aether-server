@@ -29,6 +29,11 @@ All responses go through `writeResponse` / `writeError` (`response.go`),
 which wrap payloads in `{"subsonic-response": {status, version: "1.16.1",
 type: "Aether", serverVersion, openSubsonic: true, ...}}`. Do not write JSON
 directly from a handler. Errors use Subsonic numeric codes via `writeError`.
+A request body over a limit is no exception: HTTP 200, status failed, error
+code 0, "request body too large" — from the router's global 1 MiB limit
+(`WriteBodyTooLarge`, the one exported writer) and from the cover uploads' own
+cap (`parseCoverForm`). Only the cover-upload endpoints skip the global limit
+(the router's `restUploadEndpoints`).
 
 ## The ID scheme (load-bearing)
 
@@ -61,6 +66,12 @@ returned type itself. `starItems` (`annotation.go`) is the reference — see bel
 - `albumId` and `artistId` are *typed* parameters, so an id of another kind is
   dropped rather than starring the row with that numeric id under the
   parameter's own type.
+- **A playlist star respects playlist visibility.** Playlist ids are
+  sequential, so `star` silently skips a playlist the caller cannot read
+  (`lookupVisiblePlaylist`: not theirs and not public) and still answers ok,
+  and `starredPlaylists` (`store/star.go`) returns only the owner's own or
+  public playlists — a star whose playlist turned private stays stored but is
+  hidden. `unstar` is unchecked so such a stale star can still be cleared.
 - **Every response carrying an artist, album, song or playlist emits `starred`**
   as an RFC3339 timestamp, and **omits the key entirely when unstarred** —
   clients test for presence, so never write `""` or `null`. `AlbumID3`,
@@ -306,7 +317,14 @@ response shape was a deliberate design decision, so the reasoning is recorded he
 
 Helpers in `subsonic.go` — use them instead of raw query reads:
 `paramStr`, `paramInt(default)`, `paramStrSlice`, `paramBoolPtr` (nil =
-absent, distinguishes "not provided" from `false`), and the handler method
+absent, distinguishes "not provided" from `false`), `paramSize(default)` and
+`paramOffset` — **every page size or result count goes through `paramSize`**,
+clamped to `[0, maxPageSize]` (500: `getAlbumList2` and `getRandomSongs` size,
+`getSongsByGenre` count, every `search3` count incl. `genreCount`), and every
+offset through `paramOffset` (floored at 0, no upper limit, so paging the
+whole catalog still works). A raw `paramInt` size would let `-1` reach GORM,
+where `Limit(-1)` means no limit. Regression: `TestListSizesAreClampedToZeroAndCap`.
+And the handler method
 `libraryScope(w, r) (scope, ok)` (`musicFolderId` → the library's *compiled
 filters* — `store.LibraryScope(lib)` = `store.ScopeOf(lib.Filters)`; absent =
 the zero, cross-library scope; an unknown id = a scope matching nothing, so the
@@ -450,6 +468,12 @@ display-sized, re-encoded derivative from `internal/imagecache`, cached under
   than answering 500, which would leave a broken image in every grid cell.
 - Aspect ratio is preserved (`size` is a bounding box) and sources smaller than
   the box are never upscaled.
+- **Decoding is bounded.** A source whose header declares more than
+  `imageconv.MaxPixels` (64 MP) is refused before decode (`imageconv.CheckSize`),
+  and so is a `coverFile` upload, before it is stored. `Cache.Path` takes the
+  request context, builds each derivative once however many requests ask for it
+  (singleflight on its path) and decodes at most two sources at once, the
+  waiters giving up when their request does.
 - Responses carry `Cache-Control: no-cache` plus an ETag over the served file's
   path+size+mtime, with `Last-Modified` deliberately omitted so falling back to
   an *older* file still invalidates.
@@ -493,8 +517,21 @@ Asset-store and generated covers bypass the guard by construction
 (`coverMeta.coverManaged`): aether wrote them under the data dir, outside every
 scan folder root, so guarding them would refuse every uploaded cover. The
 metadata editor's paths are the other case — request-supplied and relative, so
-they are validated by `metadataedit.ResolveInRoot` instead. If you change
-where a served path comes from, that justification must still hold.
+they are validated by `metadataedit.ResolveInRoot` instead, which checks them
+lexically and again with symlinks resolved (`pathguard.Within`), so a link that
+leaves the scan folder is refused for reads, tag and picture writes and deletes
+alike — whatever the folder's `FollowSymlinks` says, as playback refuses it. If
+you change where a served path comes from, that justification must still hold.
+
+**The editor serves only decoded images.** `GET /metadata/pictures/image` and
+`GET /metadata/artist-image` serve a file or embedded picture only when
+`image.DecodeConfig` recognises it as jpeg/png/gif/webp/bmp, typed by that
+decoded format (`imagesafety.go`); anything else — `.html`, `.svg`, embedded
+bytes that are really a page — is a 404. Both set `X-Content-Type-Options:
+nosniff` and `Content-Security-Policy: default-src 'none'; sandbox` on the
+response itself, so the global header policy, which must allow the SPA, never
+decides what an admin-opened picture link can do. Never hand an editor path to
+`http.ServeFile`: it types by extension.
 
 ## Authentication (current state)
 
@@ -548,7 +585,14 @@ presented via `t`/`p` — the login password never works on `/rest`; clients sho
 show "configure a token"), 43 (`apiKey` mixed with `u`/`p`/`t`/`s`), 44 (invalid
 key), 0 (verifier I/O failure). Credential values (`apiKey`/`t`/`s`/`p`) are
 masked (`param=***`) in the request log's `RequestURI`. Auth "none"
-(dev/trusted-LAN mode) keeps the fixed owner `"admin"` and `/rest` open. Full
+(dev/trusted-LAN mode) keeps the fixed owner `"admin"` and `/rest` open, with
+two guards since no credential protects it: the write endpoints (those
+`Register` mounts through `registerWrite`) refuse a browser request marked
+`Sec-Fetch-Site: cross-site` or `same-site` with error 50 "cross-site request
+refused" (`subsonic.WithSameSiteWrites`; a new write endpoint goes through
+`registerWrite`, `TestEveryWriteEndpointIsGated` pins it), and a `Host` outside
+`Server.AllowedHosts` and the loopback names gets the envelope with error 0
+"host not allowed" (`subsonic.WriteHostNotAllowed`), HTTP 200 as ever. Full
 model, including the SPA lifecycle and the Authelia trusted-header deployment,
 in [authentication.md](authentication.md).
 
