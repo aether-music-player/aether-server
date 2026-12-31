@@ -30,7 +30,9 @@ import (
 // apiV0PublicPaths are the /api/v0 routes reachable without a session in
 // native mode: the SPA bootstraps on /me before any login, /health and
 // /version carry nothing sensitive, and login/logout are the way in and out
-// of a session — neither can require one.
+// of a session — neither can require one. Public is not unchecked: login and
+// logout still pass the cross-origin check (crossorigin.go) like every other
+// /api/v0 request.
 var apiV0PublicPaths = map[string]bool{
 	"/api/v0/health":      true,
 	"/api/v0/version":     true,
@@ -150,7 +152,11 @@ func (h *MainAppHandler) meIdentity(_ http.ResponseWriter, r *http.Request) *han
 	return &handlers.MeUser{Login: usr.LoginID, Role: role}
 }
 
-func (h *MainAppHandler) attachApiV0(r *mux.Router) {
+func (h *MainAppHandler) attachApiV0(r *mux.Router, co *http.CrossOriginProtection) {
+	// The cross-origin check runs first, in every mode and before any guard,
+	// so a forged browser request is refused before a session is looked up.
+	r.Use(co.Handler)
+
 	// Identity for /me and the tokens handler comes from whichever guard the
 	// mode installs: the session cookie (native) or the proxy headers.
 	var identity handlers.MeIdentity

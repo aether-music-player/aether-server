@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -79,7 +80,7 @@ func newMaximalAPIV0Router(t *testing.T) *mux.Router {
 		identifier:      identify.New(nil, nil),
 	}
 	r := mux.NewRouter()
-	h.attachApiV0(r.PathPrefix(apiV0MountPrefix).Subrouter())
+	h.attachApiV0(r.PathPrefix(apiV0MountPrefix).Subrouter(), http.NewCrossOriginProtection())
 	return r
 }
 

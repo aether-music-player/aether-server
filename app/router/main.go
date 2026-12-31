@@ -368,7 +368,11 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 	r.Use(prodMid.Wrap)
 	r.Use(app.jsonErrorEnvelope)
 
-	app.attachApiV0(app.router.PathPrefix(apiV0MountPrefix).Subrouter())
+	co, err := newCrossOrigin(app.problems)
+	if err != nil {
+		return nil, err
+	}
+	app.attachApiV0(app.router.PathPrefix(apiV0MountPrefix).Subrouter(), co)
 
 	if app.store != nil {
 		identity := app.patIdentityResolver()
