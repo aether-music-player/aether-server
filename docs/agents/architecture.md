@@ -534,7 +534,10 @@ anything reads the body: 413 `payload_too_large` problem+json, except under
 as a transport failure. A chunked body trips the cap while a handler decodes
 it; every `/api/v0` decode maps the error through
 `problems.WriteBodyError` (413 for `*http.MaxBytesError`, 400 otherwise), and
-the `/rest` cover uploads through `parseCoverForm`. The upload routes —
+the `/rest` cover uploads through `parseCoverForm`. The one exception is
+`POST /api/v0/auth/login`: its handler belongs to go-bumbu/userauth, which
+answers any decode error, an oversized chunked body included, with 400
+`invalid JSON body`; its read is still capped at 1 MiB. The upload routes —
 `uploadRoutes`, one list (`apiV0UploadPaths`, `restUploadEndpoints`) — skip the
 global cap and keep their own: 12 MiB for the metadata editor's pictures and
 artist images, about 6 MB for the `/rest` cover uploads. A new upload route must
