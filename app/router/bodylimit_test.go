@@ -226,10 +226,10 @@ func noisePNG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
-// The metadata editor's picture upload keeps its own 12 MiB cap: a 10 MiB
-// image saves.
-func TestPictureUploadOverTheGlobalLimitSaves(t *testing.T) {
-	root := t.TempDir()
+// newScanFolderRouter builds a native-auth router whose one scan folder,
+// "Music", is root, holding Album/a.flac.
+func newScanFolderRouter(t *testing.T, root string) *MainAppHandler {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(root, "Album"), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -245,15 +245,15 @@ func TestPictureUploadOverTheGlobalLimitSaves(t *testing.T) {
 		cfg.ScanFolders = set
 		cfg.TagReader = noopTagReader{}
 	})
-	_, attach := doLogin(t, h, "alice", "secret")
+	return h
+}
 
-	img := noisePNG(t, 1900, 1900)
-	if len(img) < 10<<20 {
-		t.Fatalf("image is %d bytes, want at least 10 MiB", len(img))
-	}
+// imageForm builds a multipart body with fields and img as the "image" part.
+func imageForm(t *testing.T, fields map[string]string, img []byte) (*bytes.Buffer, string) {
+	t.Helper()
 	body := &bytes.Buffer{}
 	form := multipart.NewWriter(body)
-	for k, v := range map[string]string{"scan_folder": "Music", "slot": "folder", "paths": "Album/a.flac"} {
+	for k, v := range fields {
 		if err := form.WriteField(k, v); err != nil {
 			t.Fatal(err)
 		}
@@ -268,8 +268,23 @@ func TestPictureUploadOverTheGlobalLimitSaves(t *testing.T) {
 	if err := form.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return body, form.FormDataContentType()
+}
+
+// The metadata editor's picture upload keeps its own 12 MiB cap: a 10 MiB
+// image saves.
+func TestPictureUploadOverTheGlobalLimitSaves(t *testing.T) {
+	root := t.TempDir()
+	h := newScanFolderRouter(t, root)
+	_, attach := doLogin(t, h, "alice", "secret")
+
+	img := noisePNG(t, 1900, 1900)
+	if len(img) < 10<<20 {
+		t.Fatalf("image is %d bytes, want at least 10 MiB", len(img))
+	}
+	body, contentType := imageForm(t, map[string]string{"scan_folder": "Music", "slot": "folder", "paths": "Album/a.flac"}, img)
 	req := httptest.NewRequest(http.MethodPost, "/api/v0/metadata/pictures", body)
-	req.Header.Set("Content-Type", form.FormDataContentType())
+	req.Header.Set("Content-Type", contentType)
 	attach(req)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
@@ -279,5 +294,91 @@ func TestPictureUploadOverTheGlobalLimitSaves(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "Album", "cover.jpg")); err != nil {
 		t.Fatalf("the picture was not saved: %v", err)
+	}
+}
+
+// The artist-image upload is an upload route too: a 2 MiB portrait saves.
+func TestArtistImageUploadOverTheGlobalLimitSaves(t *testing.T) {
+	root := t.TempDir()
+	h := newScanFolderRouter(t, root)
+	_, attach := doLogin(t, h, "alice", "secret")
+
+	img := noisePNG(t, 850, 850)
+	if len(img) <= twoMiB {
+		t.Fatalf("image is %d bytes, want over 2 MiB", len(img))
+	}
+	body, contentType := imageForm(t, map[string]string{"scan_folder": "Music", "path": "Album"}, img)
+	req := httptest.NewRequest(http.MethodPost, "/api/v0/metadata/artist-image", body)
+	req.Header.Set("Content-Type", contentType)
+	attach(req)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /metadata/artist-image with 2 MiB = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "Album", "artist.jpg")); err != nil {
+		t.Fatalf("the portrait was not saved: %v", err)
+	}
+}
+
+// boundedReader serves a body from r and counts the bytes handed out.
+type boundedReader struct {
+	r io.Reader
+	n int
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.n += n
+	return n, err
+}
+
+// The login handler is go-bumbu/userauth's: it answers a chunked oversized
+// body with 400 "invalid JSON body", not 413, but still reads no more than the
+// 1 MiB cap (http.MaxBytesReader reads at most one byte past it).
+func TestChunkedOversizedLoginIsRefusedBounded(t *testing.T) {
+	h, _ := newNativeAuthRouter(t)
+	body := &boundedReader{r: strings.NewReader(`{"username":"` + strings.Repeat("a", twoMiB) + `","password":"x"}`)}
+	req := httptest.NewRequest(http.MethodPost, "/api/v0/auth/login", io.NopCloser(body))
+	req.ContentLength = -1
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("chunked POST /auth/login with 2 MiB = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "invalid JSON body") {
+		t.Errorf("body = %s, want \"invalid JSON body\"", w.Body.String())
+	}
+	if body.n > maxBodyBytes+1 {
+		t.Errorf("read %d bytes of the body, want at most %d", body.n, maxBodyBytes+1)
+	}
+}
+
+// Only POST makes a /rest upload endpoint an upload route: any other method
+// gets the global cap, answered with the envelope, code 0, unread (D6).
+func TestRestUploadEndpointNonPostGetsTheGlobalLimit(t *testing.T) {
+	h := newNoAuthRestRouter(t)
+	for _, method := range []string{http.MethodPut, http.MethodGet} {
+		t.Run(method, func(t *testing.T) {
+			body := &countingReader{}
+			req := httptest.NewRequest(method, "/rest/updateAlbum.view?f=json", body)
+			req.ContentLength = twoMiB
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("HTTP status = %d, want 200", w.Code)
+			}
+			status, code, msg := subsonicError(t, w)
+			if status != "failed" || code != 0 || msg != "request body too large" {
+				t.Fatalf("envelope = %s/%d/%q, want failed/0/\"request body too large\"", status, code, msg)
+			}
+			if body.n != 0 {
+				t.Errorf("read %d bytes of the body, want none", body.n)
+			}
+		})
 	}
 }
