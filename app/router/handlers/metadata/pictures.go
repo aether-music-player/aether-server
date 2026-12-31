@@ -356,7 +356,7 @@ func (h *ImagesHandler) servePictureThumb(
 		return false
 	}
 	format := imagecache.FormatForAccept(r.Header.Get("Accept"))
-	path, err := h.Images.Path(imagecache.Request{
+	path, err := h.Images.Path(r.Context(), imagecache.Request{
 		Kind:        pictureThumbKind,
 		Key:         pictureThumbKey(rp),
 		Name:        name,

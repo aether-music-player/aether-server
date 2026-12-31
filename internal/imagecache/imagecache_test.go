@@ -34,7 +34,7 @@ func TestPathScalesSourceToRequestedSize(t *testing.T) {
 	c := imagecache.New(t.TempDir())
 	src := pngBytes(t, 800, 800)
 
-	p, err := c.Path(imagecache.Request{
+	p, err := c.Path(t.Context(), imagecache.Request{
 		Kind:   "album",
 		Key:    "1",
 		Name:   "cover",
@@ -73,7 +73,7 @@ func TestPathPreservesAspectRatio(t *testing.T) {
 	c := imagecache.New(t.TempDir())
 	src := pngBytes(t, 1600, 900)
 
-	p, err := c.Path(imagecache.Request{
+	p, err := c.Path(t.Context(), imagecache.Request{
 		Kind:   "artist",
 		Key:    "7",
 		Name:   "cover",
@@ -96,7 +96,7 @@ func TestPathDoesNotUpscaleSmallSource(t *testing.T) {
 	c := imagecache.New(t.TempDir())
 	src := pngBytes(t, 120, 120)
 
-	p, err := c.Path(imagecache.Request{
+	p, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "2", Name: "cover", Size: 200, Format: imagecache.FormatWebP,
 		Load: func() ([]byte, error) { return src, nil },
 	})
@@ -116,13 +116,13 @@ func TestPathEncodesJPEGVariant(t *testing.T) {
 	src := pngBytes(t, 800, 800)
 	load := func() ([]byte, error) { return src, nil }
 
-	webpPath, err := c.Path(imagecache.Request{
+	webpPath, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "3", Name: "cover", Size: 200, Format: imagecache.FormatWebP, Load: load,
 	})
 	if err != nil {
 		t.Fatalf("Path(webp): %v", err)
 	}
-	jpegPath, err := c.Path(imagecache.Request{
+	jpegPath, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "3", Name: "cover", Size: 200, Format: imagecache.FormatJPEG, Load: load,
 	})
 	if err != nil {
@@ -152,7 +152,7 @@ func TestPathJPEGFlattensTransparencyOntoWhite(t *testing.T) {
 	}
 	src := buf.Bytes()
 
-	p, err := c.Path(imagecache.Request{
+	p, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "9", Name: "cover", Size: 32, Format: imagecache.FormatJPEG,
 		Load: func() ([]byte, error) { return src, nil },
 	})
@@ -179,11 +179,11 @@ func TestPathReusesCachedDerivative(t *testing.T) {
 		Load: func() ([]byte, error) { loads++; return src, nil },
 	}
 
-	first, err := c.Path(req)
+	first, err := c.Path(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Path (first): %v", err)
 	}
-	second, err := c.Path(req)
+	second, err := c.Path(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Path (second): %v", err)
 	}
@@ -201,7 +201,7 @@ func TestPathRejectsUndecodableSource(t *testing.T) {
 	root := t.TempDir()
 	c := imagecache.New(root)
 
-	_, err := c.Path(imagecache.Request{
+	_, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "5", Name: "cover", Size: 200, Format: imagecache.FormatWebP,
 		Load: func() ([]byte, error) { return []byte("not an image"), nil },
 	})
@@ -222,7 +222,7 @@ func TestPathRebuildsWhenSourceFingerprintChanges(t *testing.T) {
 	tall := pngBytes(t, 400, 800)
 	wide := pngBytes(t, 800, 400)
 
-	first, err := c.Path(imagecache.Request{
+	first, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "6", Name: "cover", Size: 200, Format: imagecache.FormatWebP,
 		Fingerprint: "v1",
 		Load:        func() ([]byte, error) { return tall, nil },
@@ -230,7 +230,7 @@ func TestPathRebuildsWhenSourceFingerprintChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Path (first): %v", err)
 	}
-	second, err := c.Path(imagecache.Request{
+	second, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "6", Name: "cover", Size: 200, Format: imagecache.FormatWebP,
 		Fingerprint: "v2",
 		Load:        func() ([]byte, error) { return wide, nil },
@@ -255,14 +255,14 @@ func TestPathRemovesDerivativesOfSupersededFingerprint(t *testing.T) {
 	src := pngBytes(t, 800, 800)
 
 	for _, size := range []int{80, 200} {
-		if _, err := c.Path(imagecache.Request{
+		if _, err := c.Path(t.Context(), imagecache.Request{
 			Kind: "album", Key: "7", Name: "cover", Size: size, Format: imagecache.FormatWebP,
 			Fingerprint: "v1", Load: func() ([]byte, error) { return src, nil },
 		}); err != nil {
 			t.Fatalf("Path(size=%d): %v", size, err)
 		}
 	}
-	if _, err := c.Path(imagecache.Request{
+	if _, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "7", Name: "cover", Size: 200, Format: imagecache.FormatWebP,
 		Fingerprint: "v2", Load: func() ([]byte, error) { return src, nil },
 	}); err != nil {
@@ -290,20 +290,20 @@ func TestPathKeepsOtherNamedEntries(t *testing.T) {
 	src := pngBytes(t, 800, 800)
 	load := func() ([]byte, error) { return src, nil }
 
-	back, err := c.Path(imagecache.Request{
+	back, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "8", Name: "back", Size: 200, Format: imagecache.FormatWebP,
 		Fingerprint: "b1", Load: load,
 	})
 	if err != nil {
 		t.Fatalf("Path(back): %v", err)
 	}
-	if _, err := c.Path(imagecache.Request{
+	if _, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "8", Name: "cover", Size: 200, Format: imagecache.FormatWebP,
 		Fingerprint: "c1", Load: load,
 	}); err != nil {
 		t.Fatalf("Path(cover): %v", err)
 	}
-	if _, err := c.Path(imagecache.Request{
+	if _, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "album", Key: "8", Name: "cover", Size: 200, Format: imagecache.FormatWebP,
 		Fingerprint: "c2", Load: load,
 	}); err != nil {
@@ -324,14 +324,14 @@ func TestDeleteRemovesEveryDerivativeOfTheEntity(t *testing.T) {
 	load := func() ([]byte, error) { return src, nil }
 
 	for _, size := range []int{80, 200} {
-		if _, err := c.Path(imagecache.Request{
+		if _, err := c.Path(t.Context(), imagecache.Request{
 			Kind: "artist", Key: "9", Name: "cover", Size: size, Format: imagecache.FormatWebP,
 			Fingerprint: "v1", Load: load,
 		}); err != nil {
 			t.Fatalf("Path(size=%d): %v", size, err)
 		}
 	}
-	kept, err := c.Path(imagecache.Request{
+	kept, err := c.Path(t.Context(), imagecache.Request{
 		Kind: "artist", Key: "10", Name: "cover", Size: 80, Format: imagecache.FormatWebP,
 		Fingerprint: "v1", Load: load,
 	})

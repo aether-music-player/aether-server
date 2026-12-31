@@ -463,6 +463,12 @@ display-sized, re-encoded derivative from `internal/imagecache`, cached under
   than answering 500, which would leave a broken image in every grid cell.
 - Aspect ratio is preserved (`size` is a bounding box) and sources smaller than
   the box are never upscaled.
+- **Decoding is bounded.** A source whose header declares more than
+  `imageconv.MaxPixels` (64 MP) is refused before decode (`imageconv.CheckSize`),
+  and so is a `coverFile` upload, before it is stored. `Cache.Path` takes the
+  request context, builds each derivative once however many requests ask for it
+  (singleflight on its path) and decodes at most two sources at once, the
+  waiters giving up when their request does.
 - Responses carry `Cache-Control: no-cache` plus an ETag over the served file's
   path+size+mtime, with `Last-Modified` deliberately omitted so falling back to
   an *older* file still invalidates.

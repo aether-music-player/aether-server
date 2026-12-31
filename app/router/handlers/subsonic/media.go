@@ -303,7 +303,7 @@ func (h *Handler) getCoverArt(w http.ResponseWriter, r *http.Request) {
 	// every grid cell the entity appears in, so a lower-precedence source — in
 	// the worst case the generated cover — takes over.
 	for _, src := range sources {
-		path, err := h.images.Path(imagecache.Request{
+		path, err := h.images.Path(r.Context(), imagecache.Request{
 			Kind:        src.kind,
 			Key:         src.key,
 			Name:        src.name,
