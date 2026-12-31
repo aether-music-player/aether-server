@@ -96,6 +96,9 @@ type Handler struct {
 	// into a scan folder. nil only when WithMediaRoots was not given at all —
 	// this package's tests; production always gives it.
 	mediaGuard *pathguard.Guard
+	// sameSiteWrites makes the write endpoints refuse a request a browser
+	// marks cross-site or same-site (WithSameSiteWrites).
+	sameSiteWrites bool
 }
 
 // Option customizes the /rest handler at registration time.
@@ -121,6 +124,32 @@ func WithAdminChecker(admin AdminChecker) Option {
 func WithMediaRoots(roots ...string) Option {
 	return func(h *Handler) {
 		h.mediaGuard = pathguard.New(roots...)
+	}
+}
+
+// WithSameSiteWrites makes every write endpoint (those registered with
+// registerWrite) refuse, with error 50, a request whose Sec-Fetch-Site is
+// cross-site or same-site, whatever its method: Subsonic writes are often GET,
+// so a page the operator visits could otherwise fire them blind. For auth
+// "none" only, where /rest takes no credential; in the other modes the token
+// in the request is the protection, and reads stay open in every mode because
+// the desktop player loads covers and streams cross-site. Requests without
+// Sec-Fetch-Site (Subsonic apps, the player's Rust transport) pass.
+func WithSameSiteWrites() Option {
+	return func(h *Handler) {
+		h.sameSiteWrites = true
+	}
+}
+
+// refuseCrossSite wraps a write endpoint for WithSameSiteWrites.
+func refuseCrossSite(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Sec-Fetch-Site") {
+		case "cross-site", "same-site":
+			writeError(w, 50, "cross-site request refused")
+			return
+		}
+		fn.ServeHTTP(w, r)
 	}
 }
 
@@ -169,6 +198,15 @@ func Register(r *mux.Router, s *store.Store, assets *assetstore.Store, images *i
 		sub.HandleFunc("/"+name, fn)
 		sub.HandleFunc("/"+name+".view", fn)
 	}
+	// registerWrite registers an endpoint that changes state. Every write goes
+	// through it, so WithSameSiteWrites gates them all (pinned by
+	// TestEveryWriteEndpointIsGated).
+	registerWrite := func(name string, fn http.HandlerFunc) {
+		if h.sameSiteWrites {
+			fn = refuseCrossSite(fn)
+		}
+		register(name, fn)
+	}
 
 	// System
 	register("ping", h.ping)
@@ -193,13 +231,13 @@ func Register(r *mux.Router, s *store.Store, assets *assetstore.Store, images *i
 	register("getGrouping", h.getGrouping)
 
 	// Artists (cover-art extension; no standard updateArtist endpoint exists)
-	register("updateArtist", h.updateArtist)
+	registerWrite("updateArtist", h.updateArtist)
 
 	// Genres (genreCoverArt extension; no standard updateGenre endpoint exists)
-	register("updateGenre", h.updateGenre)
+	registerWrite("updateGenre", h.updateGenre)
 
 	// Albums (albumCoverArt extension; no standard updateAlbum endpoint exists)
-	register("updateAlbum", h.updateAlbum)
+	registerWrite("updateAlbum", h.updateAlbum)
 
 	// Lists
 	register("getAlbumList2", h.getAlbumList2)
@@ -226,28 +264,28 @@ func Register(r *mux.Router, s *store.Store, assets *assetstore.Store, images *i
 	// Playlists
 	register("getPlaylists", h.getPlaylists)
 	register("getPlaylist", h.getPlaylist)
-	register("createPlaylist", h.createPlaylist)
-	register("updatePlaylist", h.updatePlaylist)
-	register("deletePlaylist", h.deletePlaylist)
+	registerWrite("createPlaylist", h.createPlaylist)
+	registerWrite("updatePlaylist", h.updatePlaylist)
+	registerWrite("deletePlaylist", h.deletePlaylist)
 
 	// Play queue (savePlayQueue/getPlayQueue are spec; the ByIndex pair is the
 	// "indexBasedQueue" extension — both read and write the SAME stored queue)
-	register("savePlayQueue", h.savePlayQueue)
+	registerWrite("savePlayQueue", h.savePlayQueue)
 	register("getPlayQueue", h.getPlayQueue)
-	register("savePlayQueueByIndex", h.savePlayQueueByIndex)
+	registerWrite("savePlayQueueByIndex", h.savePlayQueueByIndex)
 	register("getPlayQueueByIndex", h.getPlayQueueByIndex)
 
 	// Annotation
-	register("star", h.star)
-	register("unstar", h.unstar)
-	register("scrobble", h.scrobble)
-	register("setRating", h.setRating)
+	registerWrite("star", h.star)
+	registerWrite("unstar", h.unstar)
+	registerWrite("scrobble", h.scrobble)
+	registerWrite("setRating", h.setRating)
 
 	// Internet Radio
 	register("getInternetRadioStations", h.getInternetRadioStations)
-	register("createInternetRadioStation", h.createInternetRadioStation)
-	register("updateInternetRadioStation", h.updateInternetRadioStation)
-	register("deleteInternetRadioStation", h.deleteInternetRadioStation)
+	registerWrite("createInternetRadioStation", h.createInternetRadioStation)
+	registerWrite("updateInternetRadioStation", h.updateInternetRadioStation)
+	registerWrite("deleteInternetRadioStation", h.deleteInternetRadioStation)
 }
 
 func encodeArtistID(id uint) string   { return fmt.Sprintf("ar-%d", id) }

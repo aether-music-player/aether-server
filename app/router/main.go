@@ -386,8 +386,7 @@ func New(cfg Cfg) (*MainAppHandler, error) {
 		// runs. With no scan folder configured Roots() is empty and the guard
 		// denies every on-disk media path.
 		subsonic.Register(app.router, app.store, app.assets, app.images, identity,
-			subsonic.WithMediaRoots(cfg.ScanFolders.Roots()...),
-			subsonic.WithAdminChecker(app.restAdminChecker()))
+			app.subsonicOptions(cfg.ScanFolders.Roots())...)
 	}
 
 	if err := app.attachSpa(app.router.PathPrefix("/").Subrouter(), "/"); err != nil {
@@ -406,6 +405,20 @@ func (h *MainAppHandler) wrapRouter(r http.Handler, allowedHosts []string) http.
 		inner = hostGuard(h.problems, allowedHosts, inner)
 	}
 	return SecurityHeaders(inner)
+}
+
+// subsonicOptions configures /rest: media confined to the scan-folder roots,
+// the admin role check and, in auth none, where /rest takes no credential, the
+// gate that refuses cross-site and same-site writes.
+func (h *MainAppHandler) subsonicOptions(mediaRoots []string) []subsonic.Option {
+	opts := []subsonic.Option{
+		subsonic.WithMediaRoots(mediaRoots...),
+		subsonic.WithAdminChecker(h.restAdminChecker()),
+	}
+	if h.authMethod == "none" {
+		opts = append(opts, subsonic.WithSameSiteWrites())
+	}
+	return opts
 }
 
 // checkAuthDeps fails closed when the auth method lacks a dependency it needs:
