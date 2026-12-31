@@ -69,145 +69,152 @@ func assertAdminGroup(t *testing.T, users *user.Service, id string) {
 }
 
 func TestBootstrapAdmin(t *testing.T) {
-	t.Run("seeds admin with plaintext password", func(t *testing.T) {
-		users, err := newUserStore(openTestDB(t), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: testAdminPw}}
+	t.Run("seeds admin with plaintext password", testBootstrapSeedsPlaintext)
+	t.Run("refuses a too-short plaintext password", testBootstrapRefusesShortPassword)
+	t.Run("refuses to seed an empty store without a password", testBootstrapRefusesMissingPassword)
+	t.Run("needs no password once users exist", testBootstrapNeedsNoPasswordWithUsers)
+	t.Run("stores a pre-hashed password as-is", testBootstrapStoresPrehashed)
+	t.Run("is a no-op once users exist", testBootstrapNoopWithUsers)
+}
 
-		seeded, err := bootstrapAdmin(users, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !seeded {
-			t.Fatal("expected first bootstrap to seed the store")
-		}
-		usr, err := users.GetUserByLogin("admin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !usr.Enabled {
-			t.Error("bootstrapped admin should be enabled")
-		}
-		if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte(testAdminPw)); err != nil {
-			t.Errorf("stored hash does not verify the configured password: %v", err)
-		}
-		assertAdminGroup(t, users, usr.ID)
-	})
+func testBootstrapSeedsPlaintext(t *testing.T) {
+	users, err := newUserStore(openTestDB(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: testAdminPw}}
 
-	t.Run("refuses a too-short plaintext password", func(t *testing.T) {
-		users, err := newUserStore(openTestDB(t), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: "admin"}}
+	seeded, err := bootstrapAdmin(users, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !seeded {
+		t.Fatal("expected first bootstrap to seed the store")
+	}
+	usr, err := users.GetUserByLogin("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !usr.Enabled {
+		t.Error("bootstrapped admin should be enabled")
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(usr.HashPw), []byte(testAdminPw)); err != nil {
+		t.Errorf("stored hash does not verify the configured password: %v", err)
+	}
+	assertAdminGroup(t, users, usr.ID)
+}
 
-		seeded, err := bootstrapAdmin(users, cfg)
-		if !errors.Is(err, usersHandler.ErrPasswordTooShort) {
-			t.Fatalf("expected ErrPasswordTooShort, got %v", err)
-		}
-		if seeded {
-			t.Error("a refused bootstrap must not report a seeded store")
-		}
-		if _, err := users.GetUserByLogin("admin"); err == nil {
-			t.Error("a refused bootstrap must not create the admin")
-		}
-	})
+func testBootstrapRefusesShortPassword(t *testing.T) {
+	users, err := newUserStore(openTestDB(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: "admin"}}
 
-	t.Run("refuses to seed an empty store without a password", func(t *testing.T) {
-		users, err := newUserStore(openTestDB(t), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin"}}
+	seeded, err := bootstrapAdmin(users, cfg)
+	if !errors.Is(err, usersHandler.ErrPasswordTooShort) {
+		t.Fatalf("expected ErrPasswordTooShort, got %v", err)
+	}
+	if seeded {
+		t.Error("a refused bootstrap must not report a seeded store")
+	}
+	if _, err := users.GetUserByLogin("admin"); err == nil {
+		t.Error("a refused bootstrap must not create the admin")
+	}
+}
 
-		seeded, err := bootstrapAdmin(users, cfg)
-		if !errors.Is(err, errAdminPasswordRequired) {
-			t.Fatalf("expected errAdminPasswordRequired, got %v", err)
-		}
-		if !strings.Contains(err.Error(), "AETHER_AUTH_ADMINBOOTSTRAP_PW") {
-			t.Errorf("the error must name the env var to set, got %q", err)
-		}
-		if seeded {
-			t.Error("a refused bootstrap must not report a seeded store")
-		}
-		if empty, err := users.IsEmpty(); err != nil || !empty {
-			t.Errorf("a refused bootstrap must leave the store empty (empty=%v, err=%v)", empty, err)
-		}
-	})
+func testBootstrapRefusesMissingPassword(t *testing.T) {
+	users, err := newUserStore(openTestDB(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin"}}
 
-	t.Run("needs no password once users exist", func(t *testing.T) {
-		users, err := newUserStore(openTestDB(t), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		createUser(t, users, "someone", "pw")
-		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin"}}
+	seeded, err := bootstrapAdmin(users, cfg)
+	if !errors.Is(err, errAdminPasswordRequired) {
+		t.Fatalf("expected errAdminPasswordRequired, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "AETHER_AUTH_ADMINBOOTSTRAP_PW") {
+		t.Errorf("the error must name the env var to set, got %q", err)
+	}
+	if seeded {
+		t.Error("a refused bootstrap must not report a seeded store")
+	}
+	if empty, err := users.IsEmpty(); err != nil || !empty {
+		t.Errorf("a refused bootstrap must leave the store empty (empty=%v, err=%v)", empty, err)
+	}
+}
 
-		seeded, err := bootstrapAdmin(users, cfg)
-		if err != nil {
-			t.Fatalf("a seeded store must start without a bootstrap password, got %v", err)
-		}
-		if seeded {
-			t.Error("bootstrap must be a no-op while any user exists")
-		}
-	})
+func testBootstrapNeedsNoPasswordWithUsers(t *testing.T) {
+	users, err := newUserStore(openTestDB(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createUser(t, users, "someone", "pw")
+	cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin"}}
 
-	t.Run("stores a pre-hashed password as-is", func(t *testing.T) {
-		users, err := newUserStore(openTestDB(t), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hash, err := bcrypt.GenerateFromPassword([]byte("s3cret"), bcrypt.MinCost)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: string(hash)}}
+	seeded, err := bootstrapAdmin(users, cfg)
+	if err != nil {
+		t.Fatalf("a seeded store must start without a bootstrap password, got %v", err)
+	}
+	if seeded {
+		t.Error("bootstrap must be a no-op while any user exists")
+	}
+}
 
-		if _, err := bootstrapAdmin(users, cfg); err != nil {
-			t.Fatal(err)
-		}
-		usr, err := users.GetUserByLogin("admin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if usr.HashPw != string(hash) {
-			t.Errorf("pre-hashed password was not stored verbatim: got %q", usr.HashPw)
-		}
-	})
+func testBootstrapStoresPrehashed(t *testing.T) {
+	users, err := newUserStore(openTestDB(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte("s3cret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: string(hash)}}
 
-	t.Run("is a no-op once users exist", func(t *testing.T) {
-		users, err := newUserStore(openTestDB(t), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: testAdminPw}}
-		if _, err := bootstrapAdmin(users, cfg); err != nil {
-			t.Fatal(err)
-		}
-		// deleting the seeded admin and re-bootstrapping must not resurrect it
-		// once another user exists
-		createUser(t, users, "other", "pw")
-		admin, err := users.GetUserByLogin("admin")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := users.Delete(admin.ID); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := bootstrapAdmin(users, cfg); err != nil {
+		t.Fatal(err)
+	}
+	usr, err := users.GetUserByLogin("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usr.HashPw != string(hash) {
+		t.Errorf("pre-hashed password was not stored verbatim: got %q", usr.HashPw)
+	}
+}
 
-		seeded, err := bootstrapAdmin(users, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if seeded {
-			t.Error("bootstrap must be a no-op while any user exists")
-		}
-		if _, err := users.GetUserByLogin("admin"); err == nil {
-			t.Error("deleted admin must not be resurrected")
-		}
-	})
+func testBootstrapNoopWithUsers(t *testing.T) {
+	users, err := newUserStore(openTestDB(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := AuthCfg{Method: AuthMethodNative, AdminBootstrap: AdminBootstrapCfg{User: "admin", Pw: testAdminPw}}
+	if _, err := bootstrapAdmin(users, cfg); err != nil {
+		t.Fatal(err)
+	}
+	// deleting the seeded admin and re-bootstrapping must not resurrect it
+	// once another user exists
+	createUser(t, users, "other", "pw")
+	admin, err := users.GetUserByLogin("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.Delete(admin.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	seeded, err := bootstrapAdmin(users, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seeded {
+		t.Error("bootstrap must be a no-op while any user exists")
+	}
+	if _, err := users.GetUserByLogin("admin"); err == nil {
+		t.Error("deleted admin must not be resurrected")
+	}
 }
 
 // TestSetupAuthLoginThrottle checks that the LoginThrottle config flag governs
